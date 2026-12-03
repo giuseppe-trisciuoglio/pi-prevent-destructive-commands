@@ -4,20 +4,20 @@ import { forEachPositionalArg } from "./rules/args";
 import { type CheckResult, SAFE } from "./rules/types";
 import { tokenize } from "./tokenizer";
 
-export interface CommandToken<T extends string | null> {
+export interface CommandToken<T> {
 	token: string;
 	index: number;
 	currentCwd: T;
 	startsCommand: boolean;
 }
 
-export interface CommandTokenCursor<T extends string | null> extends Iterable<CommandToken<T>> {
+export interface CommandTokenCursor<T> extends Iterable<CommandToken<T>> {
 	next(): CommandToken<T> | undefined;
 	setCurrentCwd(cwd: T): void;
 	skipTo(index: number): void;
 }
 
-export function createCommandTokenCursor<T extends string | null>(
+export function createCommandTokenCursor<T>(
 	tokens: readonly string[],
 	cwd: T,
 ): CommandTokenCursor<T> {

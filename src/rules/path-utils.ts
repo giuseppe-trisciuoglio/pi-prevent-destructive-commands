@@ -7,7 +7,7 @@ import { realpathSync } from "node:fs";
 import { isAbsolute, normalize, resolve } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { SKILL_ROOT_RELATIVE_PATHS } from "../config";
-import { globLeavesPrefix, hasGlobMagic, hasShellVariable, splitGlobPattern } from "./glob";
+import { expandBraces, globLeavesPrefix, hasBraceList, hasGlobMagic, hasShellVariable, splitGlobPattern } from "./glob";
 import { type CheckResult, SAFE, block } from "./types";
 
 export type PathAccess = "read" | "write" | "redirect";
@@ -130,6 +130,24 @@ function checkGlobBoundary(
 }
 
 /**
+ * Runs `check` on every word the comma brace lists of `p` expand to
+ * (`{..,}/x` is `../x` and `/x`), and blocks when one of them is unsafe.
+ */
+export function checkBraceExpansions(p: string, check: (expansion: string) => CheckResult): CheckResult {
+	const expansions = expandBraces(p);
+	if (expansions === null) {
+		return block(`brace expansion ${JSON.stringify(p)} is too large to verify against the working directory`);
+	}
+	for (const expansion of expansions) {
+		const r = check(expansion);
+		if (r.dangerous) {
+			return block(`${JSON.stringify(p)} expands to ${JSON.stringify(expansion)} — ${r.reason}`);
+		}
+	}
+	return SAFE;
+}
+
+/**
  * Checks whether `p` falls outside the safe boundary directory.
  *
  * `resolveCwd` is used only to turn a relative `p` into an absolute path
@@ -147,6 +165,9 @@ export function isOutsideCwd(
 		return block(
 			`path contains a variable that cannot be resolved statically: ${JSON.stringify(p)}`,
 		);
+	}
+	if (hasBraceList(p)) {
+		return checkBraceExpansions(p, (expansion) => isOutsideCwd(expansion, resolveCwd, boundaryCwd, access));
 	}
 	if (hasGlobMagic(p)) {
 		return checkGlobBoundary(p, resolveCwd, boundaryCwd, access);

@@ -83,6 +83,18 @@ const cases: CheckCase[] = [
 		note: "cd target is a variable: effective cwd becomes unresolvable, so subsequent rm is blocked conservatively",
 	},
 
+	{ command: "echo cd a/b && rm -rf ../../x/y", expectBlocked: true, note: "cd as an argument does not shift the cwd" },
+	{ command: "cd nope/a; rm -rf ../../x/y", expectBlocked: true, note: "an unchained cd may have failed" },
+	{ command: "cd a/b || true; rm -rf ../../x/y", expectBlocked: true, note: "cd guarded by || true may have failed" },
+	{ command: "cd a && true; rm -rf ../../x/y", expectBlocked: true, note: "certainty ends with the && chain" },
+	{ command: "cd .'.' && rm -rf other/x", expectBlocked: true, note: "quote-concatenated cd target" },
+	{ command: "cd\nrm -rf Documents/x", expectBlocked: true, note: "bare cd on its own line goes home" },
+	{ command: "rm -rf {..,}/x", expectBlocked: true, note: "brace expansion to .." },
+	{ command: "rm -rf src/{a,b}", expectBlocked: false, note: "brace expansion inside cwd" },
+	{ command: "cd a && cd b && rm ../../x/y", expectBlocked: false, note: "chained cds stay inside cwd" },
+	{ command: "cd dist || exit 1; rm ../x/y", expectBlocked: false, note: "cd || exit is certain" },
+	{ command: "cd dist; rm build.js", expectBlocked: false, note: "unchained cd, target inside from both directories" },
+
 	// ─── Docker ───────────────────────────────────────────────────────────────
 	{ command: "docker rm abc", expectBlocked: true },
 	{ command: "docker rmi img:latest", expectBlocked: true },

@@ -15,6 +15,14 @@ import {
 	shellCommandScript,
 } from "./command-analysis";
 import {
+	type CwdState,
+	applyCd,
+	atCommandStart,
+	initialCwdState,
+	isCommandPosition,
+	parseCdOperands,
+} from "./cwd-tracking";
+import {
 	DELEGATION_COMMANDS,
 	FILE_READING_COMMANDS,
 	FIND_EXEC_FLAGS,
@@ -110,41 +118,40 @@ export function checkTokens(
 		);
 	}
 
-	const cursor = createCommandTokenCursor<string | null>(tokens, cwd);
+	const cursor = createCommandTokenCursor<CwdState<string | null>>(tokens, initialCwdState<string | null>(cwd));
 
-	for (const { token, index: i, currentCwd } of cursor) {
+	for (const entry of cursor) {
+		const { token, index: i, startsCommand } = entry;
+		let state = entry.currentCwd;
+		if (startsCommand) {
+			state = atCommandStart(tokens, i, state);
+			cursor.setCurrentCwd(state);
+		}
+		// Every directory the shell may be in here (see `cwd-tracking.ts`); `null` is unknown.
+		const cwds = state.cwds;
+		const knownCwds = cwds.map((candidate) => candidate ?? cwd);
+		const forEachCwd = (check: (candidate: string) => CheckResult): CheckResult => {
+			for (const candidate of knownCwds) {
+				const r = check(candidate);
+				if (r.dangerous) return r;
+			}
+			return SAFE;
+		};
 
-		// `cd`: updates the effective cwd used to resolve relative paths for
-		// path-sensitive commands later in this same chain.
-		if (token === "cd") {
-			let j = i + 1;
-			let target: string | null = null;
-			let found = false;
-			while (j < tokens.length) {
-				const arg = tokens[j];
-				if (!arg || SHELL_OPERATORS.has(arg)) break;
-				if (arg.startsWith("-") && arg !== "-") {
-					j++;
-					continue;
-				}
-				target = arg;
-				found = true;
-				j++;
-				break;
-			}
-			let nextCwd = currentCwd;
-			if (currentCwd === null) {
-				// Already unknown — stays unknown.
-			} else if (!found) {
-				nextCwd = resolvePath("~", currentCwd);
-			} else if (target === "-") {
-				// `cd -` (previous directory): not statically knowable.
-				nextCwd = null;
-			} else if (target !== null) {
-				nextCwd = resolvePath(target, currentCwd);
-			}
-			cursor.setCurrentCwd(nextCwd);
-			cursor.skipTo(j);
+		// `cd`: updates the candidate cwds used to resolve relative paths for
+		// path-sensitive commands later in this same chain. An argument that
+		// merely reads `cd` (`echo cd a/b`) is not a directory change.
+		if (token === "cd" && isCommandPosition(tokens, i)) {
+			const cd = parseCdOperands(tokens, i);
+			const next = applyCd<string | null>(tokens, i, cd.end, state, (candidate) => {
+				if (candidate === null) return null;
+				// `cd -`, `cd +N` and `cd a b` are not statically knowable.
+				if (cd.previous || cd.stackEntry || cd.operands > 1) return null;
+				if (cd.target === null) return resolvePath("~", candidate);
+				return resolvePath(cd.target, candidate);
+			});
+			cursor.setCurrentCwd(next);
+			cursor.skipTo(cd.end);
 			continue;
 		}
 
@@ -155,13 +162,15 @@ export function checkTokens(
 
 		// Quoted-command wrappers: the first positional argument is a command
 		if (QUOTED_COMMAND_WRAPPERS.has(token)) {
-			const result = checkQuotedCommandWrapper(
-				tokens,
-				i,
-				currentCwd ?? cwd,
-				depth,
-				(command, nestedCwd, nestedDepth) =>
-					checkCommand(command, nestedCwd, nestedDepth, boundaryCwd, options),
+			const result = forEachCwd((candidate) =>
+				checkQuotedCommandWrapper(
+					tokens,
+					i,
+					candidate,
+					depth,
+					(command, nestedCwd, nestedDepth) =>
+						checkCommand(command, nestedCwd, nestedDepth, boundaryCwd, options),
+				),
 			);
 			if (result.dangerous) return result;
 			continue;
@@ -171,7 +180,7 @@ export function checkTokens(
 		if (SHELL_COMMANDS.has(token)) {
 			const script = shellCommandScript(tokens, i);
 			if (script !== undefined) {
-				const result = checkCommand(script, currentCwd ?? cwd, depth + 1, boundaryCwd, options);
+				const result = forEachCwd((candidate) => checkCommand(script, candidate, depth + 1, boundaryCwd, options));
 				if (result.dangerous) return result;
 			}
 			continue;
@@ -188,12 +197,12 @@ export function checkTokens(
 			}
 			while (j < tokens.length && !tokens[j]!.startsWith("-")) {
 				const startPath = tokens[j]!;
-				if (currentCwd === null || SHELL_OPERATORS.has(startPath)) {
+				if (cwds.includes(null) || SHELL_OPERATORS.has(startPath)) {
 					return block(
 						`cannot verify ${JSON.stringify("find")}'s search root: a preceding "cd" changed the working directory to a location that could not be statically resolved`,
 					);
 				}
-				const r = isOutsideCwd(startPath, currentCwd, boundaryCwd);
+				const r = forEachCwd((candidate) => isOutsideCwd(startPath, candidate, boundaryCwd));
 				if (r.dangerous) {
 					return block(
 						`${JSON.stringify("find")} searches outside the working directory — ${r.reason}`,
@@ -207,14 +216,8 @@ export function checkTokens(
 					while (end < tokens.length && !["\\;", "+", ";"].includes(tokens[end])) {
 						end++;
 					}
-					const r = checkTokens(
-						tokens.slice(j + 1, end),
-						currentCwd ?? cwd,
-						depth + 1,
-						false,
-						boundaryCwd,
-						options,
-					);
+					const delegate = tokens.slice(j + 1, end);
+					const r = forEachCwd((candidate) => checkTokens(delegate, candidate, depth + 1, false, boundaryCwd, options));
 					if (r.dangerous) return r;
 				}
 				j++;
@@ -226,14 +229,8 @@ export function checkTokens(
 		// arrive via stdin at runtime, invisible to static token analysis.
 		if (DELEGATION_COMMANDS.has(token)) {
 			if (i + 1 < tokens.length) {
-				const r = checkTokens(
-					tokens.slice(i + 1),
-					currentCwd ?? cwd,
-					depth + 1,
-					true,
-					boundaryCwd,
-					options,
-				);
+				const delegate = tokens.slice(i + 1);
+				const r = forEachCwd((candidate) => checkTokens(delegate, candidate, depth + 1, true, boundaryCwd, options));
 				if (r.dangerous) return r;
 			}
 			continue;
@@ -252,7 +249,7 @@ export function checkTokens(
 		}
 
 		if (token === "gh") {
-			const r = checkGh(tokens, i, currentCwd ?? cwd);
+			const r = forEachCwd((candidate) => checkGh(tokens, i, candidate));
 			if (r.dangerous) return r;
 			continue;
 		}
@@ -268,13 +265,15 @@ export function checkTokens(
 		// Generic HTTP clients: destructive requests to GitHub API hosts. Not a
 		// `continue`: the client may also be subject to the rules below.
 		if (HTTP_CLIENT_COMMANDS.has(token)) {
-			const r = checkHttpClient(tokens, i, currentCwd ?? cwd);
+			const r = forEachCwd((candidate) => checkHttpClient(tokens, i, candidate));
 			if (r.dangerous) return r;
 		}
 
 		if (token === "git") {
-			const r = checkGit(tokens, i, options.gitGuardsEnabled, currentCwd);
-			if (r.dangerous) return r;
+			for (const candidate of cwds) {
+				const r = checkGit(tokens, i, options.gitGuardsEnabled, candidate);
+				if (r.dangerous) return r;
+			}
 			continue;
 		}
 
@@ -285,12 +284,12 @@ export function checkTokens(
 		}
 
 		if (PATH_SENSITIVE_COMMANDS.has(token)) {
-			if (currentCwd === null) {
+			if (cwds.includes(null)) {
 				return block(
 					`cannot verify ${JSON.stringify(token)}'s target: a preceding "cd" changed the working directory to a location that could not be statically resolved`,
 				);
 			}
-			const r = checkPathSensitive(tokens, i, token, currentCwd, boundaryCwd, stdinArgs);
+			const r = forEachCwd((candidate) => checkPathSensitive(tokens, i, token, candidate, boundaryCwd, stdinArgs));
 			if (r.dangerous) return r;
 			continue;
 		}

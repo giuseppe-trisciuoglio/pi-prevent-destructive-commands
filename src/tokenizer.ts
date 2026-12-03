@@ -37,15 +37,42 @@ export function isAttachedValue(tokens: readonly string[], index: number): boole
 	return attachedValues.get(tokens)?.has(index) ?? false;
 }
 
-/** `tokens.slice(start)`, keeping the attached-value information of the source array. */
+/** Per token array: indices of tokens written right after the previous one, with no whitespace or operator between (`.'.'`). */
+const gluedTokens = new WeakMap<readonly string[], Set<number>>();
+
+/** Whether `tokens[index]` continues the shell word of `tokens[index - 1]`. */
+export function isGluedToPrevious(tokens: readonly string[], index: number): boolean {
+	return gluedTokens.get(tokens)?.has(index) ?? false;
+}
+
+/**
+ * The shell word starting at `tokens[index]`: the token joined with the tokens glued after it.
+ * `end` is the index after the last token of the word.
+ */
+export function joinedWord(tokens: readonly string[], index: number): { word: string; end: number } {
+	let word = tokens[index] ?? "";
+	let end = index + 1;
+	while (end < tokens.length && isGluedToPrevious(tokens, end)) {
+		word += tokens[end];
+		end++;
+	}
+	return { word, end };
+}
+
+/** `tokens.slice(start)`, keeping the attached-value and glued-token information of the source array. */
 export function sliceTokens(tokens: readonly string[], start: number): string[] {
 	const result = tokens.slice(start);
-	const source = attachedValues.get(tokens);
-	if (source !== undefined) {
-		attachedValues.set(result, new Set([...source].filter((index) => index >= start).map((index) => index - start)));
+	for (const map of [attachedValues, gluedTokens]) {
+		const source = map.get(tokens);
+		if (source !== undefined) {
+			map.set(result, new Set([...source].filter((index) => index >= start).map((index) => index - start)));
+		}
 	}
 	return result;
 }
+
+/** Tokens after which a newline does not end the command (or would only repeat a separator). */
+const NEWLINE_CONTINUES_AFTER: ReadonlySet<string> = new Set(["&&", "||", "|", ";", "(", "&"]);
 
 /**
  * Tokenizes a shell command string into an array of tokens.
@@ -54,6 +81,8 @@ export function sliceTokens(tokens: readonly string[], start: number): string[] 
  * - Double-quoted strings ("...") support \ escapes.
  * - Unquoted tokens are split on whitespace.
  * - Shell operators (|, &&, ||, ;, etc.) are always separate tokens.
+ * - An unquoted newline ends the command and becomes a `;` token, unless the
+ *   line ends with an operator; backslash-newline is a line continuation.
  *
  * @param input - The raw shell command string.
  * @returns Array of tokens, preserving quotes and structure.
@@ -62,15 +91,28 @@ export function tokenize(input: string): string[] {
 	const tokens: string[] = [];
 	const attached = new Set<number>();
 	attachedValues.set(tokens, attached);
+	const glued = new Set<number>();
+	gluedTokens.set(tokens, glued);
 	let current = "";
 	let i = 0;
+	/** Whether the last pushed token ends exactly at `input[i]`. */
+	let adjacent = false;
+	let currentGlued = false;
 
-	function flush() {
+	function flush(): boolean {
 		if (current.length > 0) {
 			if (/`|\$[({]/.test(current)) expandableTokens.add(current);
+			if (currentGlued) glued.add(tokens.length);
 			tokens.push(current);
 			current = "";
+			return true;
 		}
+		return false;
+	}
+
+	function append(text: string) {
+		if (current === "") currentGlued = adjacent;
+		current += text;
 	}
 
 	function readOperator(): boolean {
@@ -80,6 +122,7 @@ export function tokenize(input: string): string[] {
 			flush();
 			tokens.push(twoChar);
 			i += 2;
+			adjacent = false;
 			return true;
 		}
 		const oneChar = input[i];
@@ -87,6 +130,7 @@ export function tokenize(input: string): string[] {
 			flush();
 			tokens.push(oneChar);
 			i++;
+			adjacent = false;
 			return true;
 		}
 		return false;
@@ -107,7 +151,7 @@ export function tokenize(input: string): string[] {
 		let expands = false;
 		while (i < input.length && input[i] !== quote) {
 			if (quote === '"' && input[i] === "\\" && i + 1 < input.length) {
-				text += input[i + 1];
+				if (input[i + 1] !== "\n") text += input[i + 1];
 				i += 2;
 				continue;
 			}
@@ -132,7 +176,7 @@ export function tokenize(input: string): string[] {
 			const isAttached = /^-.*=$/.test(current);
 			const startsWord = current === "";
 			if (isAttached) attached.add(tokens.length + 1);
-			flush();
+			if (flush()) adjacent = true;
 			let segment = readQuoted();
 			let value = segment.text;
 			let expands = segment.expands;
@@ -157,26 +201,33 @@ export function tokenize(input: string): string[] {
 				}
 			}
 			if (expands) expandableTokens.add(value);
+			if (adjacent) glued.add(tokens.length);
 			tokens.push(value);
+			adjacent = true;
 			continue;
 		}
 
 		// Backslash escape outside quotes
 		if (ch === "\\" && i + 1 < input.length) {
-			current += input[i + 1];
+			// Backslash-newline is a line continuation: both characters disappear.
+			if (input[i + 1] !== "\n") append(input[i + 1]!);
 			i += 2;
 			continue;
 		}
 
-		// Whitespace separates tokens
+		// Whitespace separates tokens; a newline also ends the command.
 		if (/\s/.test(ch)) {
 			flush();
+			adjacent = false;
+			if (ch === "\n" && tokens.length > 0 && !NEWLINE_CONTINUES_AFTER.has(tokens[tokens.length - 1]!)) {
+				tokens.push(";");
+			}
 			i++;
 			continue;
 		}
 
 		// Regular character
-		current += ch;
+		append(ch);
 		i++;
 	}
 

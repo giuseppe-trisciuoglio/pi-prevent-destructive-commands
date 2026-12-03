@@ -1,0 +1,191 @@
+/**
+ * Tracking of the working directory across `cd` in a command line.
+ *
+ * A `cd` cannot be assumed to take effect: it may fail, run in a pipeline or
+ * in the background, or be skipped by `||`. The tracker therefore keeps a set
+ * of *candidate* directories; a path is safe only when it is safe for every
+ * candidate. A `cd` replaces the candidates only for the `&&` chain that
+ * follows it (the next command runs only when it succeeded); when that chain
+ * ends, the directories it started from become candidates again.
+ */
+
+import { SHELL_OPERATORS, WRAPPER_COMMANDS } from "./config";
+import { COMMAND_SEPARATORS } from "./token-segments";
+import { joinedWord } from "./tokenizer";
+
+export interface CwdState<T> {
+	/** Directories the shell may be in at this point. */
+	readonly cwds: readonly T[];
+	/** Every directory the current `&&` chain may have been in, `cwds` included. */
+	readonly chain: readonly T[];
+}
+
+export function initialCwdState<T>(cwd: T): CwdState<T> {
+	return { cwds: [cwd], chain: [cwd] };
+}
+
+function union<T>(a: readonly T[], b: readonly T[]): readonly T[] {
+	const result = [...a];
+	for (const item of b) {
+		if (!result.includes(item)) result.push(item);
+	}
+	return result;
+}
+
+const REDIRECT_OPERATORS: ReadonlySet<string> = new Set([">", "<", ">>", "<<", "2>", "2>>"]);
+
+/** Whether `tokens[index]` separates commands; the `&` of `2>&1` and `&>` does not. */
+function isControlOperator(tokens: readonly string[], index: number): boolean {
+	const token = tokens[index]!;
+	if (!COMMAND_SEPARATORS.has(token)) return false;
+	if (token === "&") {
+		if (REDIRECT_OPERATORS.has(tokens[index - 1] ?? "")) return false;
+		if (tokens[index + 1] === ">" || tokens[index + 1] === ">>") return false;
+	}
+	return true;
+}
+
+/** The nearest command separator before `index`, or `null` at the start of the line. */
+export function controlOperatorBefore(tokens: readonly string[], index: number): string | null {
+	for (let i = index - 1; i >= 0; i--) {
+		if (isControlOperator(tokens, i)) return tokens[i]!;
+	}
+	return null;
+}
+
+/** The nearest command separator at or after `index`, or `null` at the end of the line. */
+export function controlOperatorAfter(tokens: readonly string[], index: number): string | null {
+	for (let i = index; i < tokens.length; i++) {
+		if (isControlOperator(tokens, i)) return tokens[i]!;
+	}
+	return null;
+}
+
+/** Words that may precede a command name without being the command themselves. */
+const COMMAND_PREFIX_WORDS: ReadonlySet<string> = new Set([
+	...WRAPPER_COMMANDS,
+	"builtin",
+	"command",
+	"eval",
+	"exec",
+	"then",
+	"do",
+	"else",
+	"elif",
+	"if",
+	"while",
+	"until",
+	"{",
+	"!",
+]);
+
+const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
+
+/**
+ * Whether `tokens[index]` is a command name: the first word of a command, or
+ * preceded only by keywords, wrappers and variable assignments. An argument
+ * that merely reads `cd` (`echo cd a/b`) is not.
+ */
+export function isCommandPosition(tokens: readonly string[], index: number): boolean {
+	for (let i = index - 1; i >= 0; i--) {
+		const token = tokens[i]!;
+		if (SHELL_OPERATORS.has(token)) return true;
+		if (COMMAND_PREFIX_WORDS.has(token)) continue;
+		if (ASSIGNMENT.test(token)) {
+			// The value of `VAR='a b'` is a separate token glued to `VAR=`.
+			continue;
+		}
+		if (i > 0 && ASSIGNMENT.test(tokens[i - 1]!) && tokens[i - 1]!.endsWith("=")) continue;
+		return false;
+	}
+	return true;
+}
+
+export interface CdOperands {
+	/** The directory operand as one shell word, or `null` when there is none. */
+	target: string | null;
+	/** Number of non-option operands. */
+	operands: number;
+	/** `cd -`. */
+	previous: boolean;
+	/** `cd +N` / `cd -N`: an entry of the directory stack. */
+	stackEntry: boolean;
+	/** Index after the last operand. */
+	end: number;
+}
+
+/** Parses the operands of the `cd`/`pushd` at `tokens[index]`, up to the next operator. */
+export function parseCdOperands(tokens: readonly string[], index: number): CdOperands {
+	let j = index + 1;
+	let target: string | null = null;
+	let operands = 0;
+	let previous = false;
+	let stackEntry = false;
+	while (j < tokens.length) {
+		const arg = tokens[j];
+		if (arg === undefined || SHELL_OPERATORS.has(arg)) break;
+		const { word, end } = joinedWord(tokens, j);
+		j = end;
+		if (word === "") continue;
+		if (word === "-") {
+			previous = true;
+			operands++;
+			continue;
+		}
+		if (/^[+-]\d+$/.test(word)) {
+			stackEntry = true;
+			operands++;
+			continue;
+		}
+		if (word.startsWith("-")) continue;
+		if (target === null) target = word;
+		operands++;
+	}
+	return { target, operands, previous, stackEntry, end: j };
+}
+
+/**
+ * Called at the first word of every command: when the previous `&&` chain has
+ * ended, the directories it may have been in become candidates again.
+ */
+export function atCommandStart<T>(tokens: readonly string[], index: number, state: CwdState<T>): CwdState<T> {
+	const operator = controlOperatorBefore(tokens, index);
+	// A pipeline is part of its `&&` chain: `cd a && x | y` runs `y` only after the `cd`.
+	if (operator === null || operator === "&&" || operator === "|") return state;
+	if (operator === "(") return { cwds: state.cwds, chain: state.cwds };
+	const cwds = union(state.cwds, state.chain);
+	return { cwds, chain: cwds };
+}
+
+/** Whether the command ending at `end` is followed by `|| exit [n]` or `|| return [n]`. */
+function isFollowedByExit(tokens: readonly string[], end: number): boolean {
+	let i = end;
+	while (i < tokens.length && !isControlOperator(tokens, i)) i++;
+	if (tokens[i] !== "||") return false;
+	if (tokens[i + 1] !== "exit" && tokens[i + 1] !== "return") return false;
+	const after = tokens[i + 2];
+	if (after === undefined || SHELL_OPERATORS.has(after)) return true;
+	const last = tokens[i + 3];
+	return /^\d+$/.test(after) && (last === undefined || SHELL_OPERATORS.has(last));
+}
+
+/**
+ * The state after the `cd` at `tokens[index]` whose operands end at `end`.
+ * `resolve` maps one candidate directory to the directory `cd` would move to.
+ */
+export function applyCd<T>(
+	tokens: readonly string[],
+	index: number,
+	end: number,
+	state: CwdState<T>,
+	resolve: (cwd: T) => T,
+): CwdState<T> {
+	const moved = union([], state.cwds.map(resolve));
+	const before = controlOperatorBefore(tokens, index);
+	const reached = before === null || before === ";" || before === "&&" || before === "(";
+	// `cd dir || exit`: the shell does not go on when the `cd` failed.
+	if (reached && isFollowedByExit(tokens, end)) return { cwds: moved, chain: moved };
+	const certain = reached && controlOperatorAfter(tokens, end) === "&&";
+	const cwds = certain ? moved : union(state.cwds, moved);
+	return { cwds, chain: union(state.chain, moved) };
+}

@@ -14,11 +14,26 @@ import {
 	SHELL_OPERATORS,
 	WRITE_REDIRECT_OPERATORS,
 } from "../config";
-import { hasGlobMagic, hasShellVariable } from "./glob";
-import { isExpandableToken, resetExpandableTokens, sliceTokens } from "../tokenizer";
+import {
+	type CwdState,
+	applyCd,
+	atCommandStart,
+	initialCwdState,
+	isCommandPosition,
+	parseCdOperands,
+} from "../cwd-tracking";
+import { hasBraceList, hasGlobMagic, hasShellVariable } from "./glob";
+import { isExpandableToken, isGluedToPrevious, joinedWord, resetExpandableTokens, sliceTokens } from "../tokenizer";
 import { classifyProgramOperands, extractProgramLiterals, type ProgramLanguage } from "./program-operands";
 import { isAbsolute } from "node:path";
-import { isOutsideCwd, isSkillPath, isSystemTempRoot, type PathAccess, resolvePath } from "./path-utils";
+import {
+	checkBraceExpansions,
+	isOutsideCwd,
+	isSkillPath,
+	isSystemTempRoot,
+	type PathAccess,
+	resolvePath,
+} from "./path-utils";
 import { type CheckResult, SAFE, block } from "./types";
 
 export type WorkdirAccess = PathAccess;
@@ -366,6 +381,7 @@ function looksLikePath(token: string): boolean {
 	if (token === "(" || token === ")" || token === "{}" || token === "." || token === "..") return true;
 	if (token.includes("/")) return true;
 	if (token.startsWith("~")) return true;
+	if (hasBraceList(token)) return true;
 	if (token.startsWith("./") || token.startsWith("../")) return true;
 	return false;
 }
@@ -443,6 +459,9 @@ function checkCommandPath(
 	boundaryCwd: string,
 	access: WorkdirAccess = "read",
 ): CheckResult {
+	if (hasBraceList(p) && !hasShellVariable(p.replace(TMPDIR_REFERENCE, ""))) {
+		return checkBraceExpansions(p, (expansion) => checkCommandPath(expansion, resolveCwd, boundaryCwd, access));
+	}
 	const expanded = expandTmpdir(p);
 	if (typeof expanded !== "string") return expanded;
 	const result = checkPathInsideWorkdir(expanded, resolveCwd, boundaryCwd, access);
@@ -562,6 +581,15 @@ function checkProgramLiteral(literal: string, cwd: string, boundaryCwd: string, 
 	return SAFE;
 }
 
+const UNCERTAIN_CD_HINT =
+	' (a preceding "cd" is not certain to take effect, so the path is also resolved from the directory before it — chain the commands with "&&")';
+
+/** `CDPATH=…` or `CDPATH+=…`, alone or after `export`/`declare`. */
+const CDPATH_ASSIGNMENT = /^CDPATH\+?=/;
+
+/** A quoted command string that changes directory: `cd ..`, `x; cd ..`, `then cd ..`. */
+const RUNS_CD = /(?:^|[;&|({]\s*|\b(?:then|do|else|eval|builtin|command)\s+)(?:cd|pushd)(?:\s|$)/;
+
 function checkCommandTokens(
 	tokens: string[],
 	cwd: string,
@@ -580,9 +608,36 @@ function checkCommandTokens(
 	const nonFileScriptIndices = new Set<number>();
 	const patternIndices = new Set<number>();
 	const programIndices = new Map<number, ProgramLanguage>();
-	const cursor = createCommandTokenCursor(tokens, cwd);
+	const cursor = createCommandTokenCursor<CwdState<string>>(tokens, initialCwdState(cwd));
+	/** Every directory a `cd`/`pushd` of this command line may have moved to: where `popd` can return. */
+	let visited: readonly string[] = [cwd];
+	const checkedAsWord = new Set<number>();
 
-	for (const { token, index: i, currentCwd, startsCommand } of cursor) {
+	for (const entry of cursor) {
+		const { token, index: i, startsCommand } = entry;
+		let state = entry.currentCwd;
+		if (startsCommand) {
+			state = atCommandStart(tokens, i, state);
+			cursor.setCurrentCwd(state);
+		}
+		// Every directory the shell may be in here (see `cwd-tracking.ts`): a check must pass for all of them.
+		const cwds = state.cwds;
+		const forEachCwd = (check: (candidate: string) => CheckResult): CheckResult => {
+			let failure: CheckResult | undefined;
+			let passes = 0;
+			for (const candidate of cwds) {
+				const r = check(candidate);
+				if (r.dangerous) failure ??= r;
+				else passes++;
+			}
+			if (failure === undefined) return SAFE;
+			return passes > 0 ? block(`${failure.reason}${UNCERTAIN_CD_HINT}`) : failure;
+		};
+		const checkPath = (p: string, access: WorkdirAccess): CheckResult =>
+			forEachCwd((candidate) => checkCommandPath(p, candidate, boundaryCwd, access));
+		const checkNested = (command: string): CheckResult =>
+			forEachCwd((candidate) => checkCommandWorkdir(command, candidate, depth + 1));
+
 		if (startsCommand) {
 			const operands = classifyProgramOperands(tokens, i);
 			if (operands !== null) {
@@ -601,7 +656,7 @@ function checkCommandTokens(
 			const literals = extractProgramLiterals(programText(token), language);
 			if (literals !== null) {
 				for (const literal of literals) {
-					const r = checkProgramLiteral(literal, currentCwd, boundaryCwd, depth);
+					const r = forEachCwd((candidate) => checkProgramLiteral(literal, candidate, boundaryCwd, depth));
 					if (r.dangerous) return r;
 				}
 				continue;
@@ -620,57 +675,108 @@ function checkCommandTokens(
 				nonFileScriptIndices.add(index);
 			}
 			for (const path of operands.scriptFilePaths) {
-				const result = checkCommandPath(path, currentCwd, boundaryCwd, "read");
+				const result = checkPath(path, "read");
 				if (result.dangerous) return result;
 			}
 		}
 
-		if (token === "cd") {
-			let j = i + 1;
-			let target: string | null = null;
-			while (j < tokens.length) {
-				const arg = tokens[j];
-				if (!arg || SHELL_OPERATORS.has(arg)) break;
-				if (arg === "-") {
-					return block(`"cd -" changes to a directory that cannot be statically resolved`);
+		if (CDPATH_ASSIGNMENT.test(token) || (token === "CDPATH" && tokens[i - 1] !== "unset")) {
+			return block(`the command sets CDPATH, which makes "cd" resolve relative targets outside the working directory`);
+		}
+
+		// `.'.'` is the single shell word `..`: check a word written as adjacent segments as a whole.
+		if (!isGluedToPrevious(tokens, i) && isGluedToPrevious(tokens, i + 1)) {
+			const { word, end } = joinedWord(tokens, i);
+			let skipped = false;
+			let written = false;
+			for (let k = i; k < end; k++) {
+				if (
+					patternIndices.has(k) ||
+					programIndices.has(k) ||
+					nonFileScriptIndices.has(k) ||
+					gitMessageIndices.has(k) ||
+					endpointIndices.has(k)
+				) {
+					skipped = true;
 				}
-				if (arg.startsWith("-")) {
-					j++;
-					continue;
-				}
-				target = arg;
-				j++;
-				break;
+				if (writeTargets.has(k)) written = true;
 			}
+			// `VAR="/etc/x"` is left to the fragment checks: its value is a path of its own.
+			const isAssignment = /^[A-Za-z_][A-Za-z0-9_]*\+?=/.test(word);
+			if (!skipped && !isAssignment && !/\s/.test(word) && !word.includes("://") && looksLikePath(word)) {
+				const r = checkPath(word, redirectTargets.has(i) ? "redirect" : written ? "write" : "read");
+				if (r.dangerous) return r;
+				// The fragments are not paths of their own: `sr'c'/a.ts` does not name `/a.ts`.
+				for (let k = i; k < end; k++) checkedAsWord.add(k);
+			}
+		}
+
+		// An argument that merely reads `cd` (`echo cd a/b`) is not a directory change.
+		if ((token === "cd" || token === "pushd") && isCommandPosition(tokens, i)) {
+			const cd = parseCdOperands(tokens, i);
+			if (cd.previous) {
+				return block(`"${token} -" changes to a directory that cannot be statically resolved`);
+			}
+			if (cd.stackEntry) {
+				return block(`"${token}" with a directory stack entry (+N/-N) changes to a directory that cannot be statically resolved`);
+			}
+			if (cd.operands > 1) {
+				return block(`"${token}" with more than one operand changes to a directory that cannot be statically resolved`);
+			}
+			const target = cd.target;
 			if (target === null) {
-				return block(`"cd" without a target moves to the home directory, outside the working directory`);
+				return block(
+					token === "cd"
+						? `"cd" without a target moves to the home directory, outside the working directory`
+						: `"pushd" without a directory changes to a directory that cannot be statically resolved`,
+				);
 			}
-			const inside = checkCommandPath(target, currentCwd, boundaryCwd, "read");
+			if (target.includes("`")) {
+				return block(`"${token}" target contains a command substitution that cannot be resolved statically: ${JSON.stringify(target)}`);
+			}
+			if (process.env.CDPATH && !/^(?:\/|~|\.\.?(?:\/|$)|\$)/.test(target)) {
+				return block(
+					`CDPATH is set in the environment, so "${token} ${target}" may resolve outside the working directory — write the target as "./${target}"`,
+				);
+			}
+			const inside = checkPath(target, "read");
 			if (inside.dangerous) {
-				return block(`"cd" leaves the working directory — ${inside.reason}`);
+				return block(`"${token}" leaves the working directory — ${inside.reason}`);
 			}
 			const expandedTarget = expandTmpdir(target);
-			cursor.setCurrentCwd(resolvePath(typeof expandedTarget === "string" ? expandedTarget : target, currentCwd) ?? currentCwd);
-			cursor.skipTo(j);
+			const literalTarget = typeof expandedTarget === "string" ? expandedTarget : target;
+			const next = applyCd(tokens, i, cd.end, state, (candidate) => resolvePath(literalTarget, candidate) ?? candidate);
+			visited = [...new Set([...visited, ...next.chain])];
+			cursor.setCurrentCwd(next);
+			cursor.skipTo(cd.end);
+			continue;
+		}
+
+		// `popd` returns to a directory of the stack: any directory visited so far.
+		if (token === "popd" && isCommandPosition(tokens, i)) {
+			const all = [...new Set([...cwds, ...visited])];
+			cursor.setCurrentCwd({ cwds: all, chain: [...new Set([...state.chain, ...all])] });
 			continue;
 		}
 
 		if (SHELL_COMMANDS.has(token)) {
 			const script = shellCommandScript(tokens, i);
 			if (script !== undefined) {
-				const result = checkCommandWorkdir(script, currentCwd, depth + 1);
+				const result = checkNested(script);
 				if (result.dangerous) return result;
 			}
 			continue;
 		}
 
 		if (QUOTED_COMMAND_WRAPPERS.has(token)) {
-			const result = checkQuotedCommandWrapper(
-				tokens,
-				i,
-				currentCwd,
-				depth,
-				(command, nestedCwd, nestedDepth) => checkCommandWorkdir(command, nestedCwd, nestedDepth),
+			const result = forEachCwd((candidate) =>
+				checkQuotedCommandWrapper(
+					tokens,
+					i,
+					candidate,
+					depth,
+					(command, nestedCwd, nestedDepth) => checkCommandWorkdir(command, nestedCwd, nestedDepth),
+				),
 			);
 			if (result.dangerous) return result;
 			continue;
@@ -678,7 +784,8 @@ function checkCommandTokens(
 
 		if (DELEGATION_COMMANDS.has(token)) {
 			if (i + 1 < tokens.length) {
-				const r = checkCommandTokens(sliceTokens(tokens, i + 1), currentCwd, depth + 1, boundaryCwd);
+				const delegate = sliceTokens(tokens, i + 1);
+				const r = forEachCwd((candidate) => checkCommandTokens(delegate, candidate, depth + 1, boundaryCwd));
 				if (r.dangerous) return r;
 			}
 			continue;
@@ -692,7 +799,7 @@ function checkCommandTokens(
 
 		const atFile = atFilePaths.get(i);
 		if (atFile !== undefined) {
-			const r = checkCommandPath(atFile, currentCwd, boundaryCwd, "read");
+			const r = checkPath(atFile, "read");
 			if (r.dangerous) return r;
 			continue;
 		}
@@ -700,7 +807,7 @@ function checkCommandTokens(
 		if (token.startsWith("--template=")) {
 			const templatePath = token.slice("--template=".length);
 			if (templatePath) {
-				const r = checkCommandPath(templatePath, currentCwd, boundaryCwd, "read");
+				const r = checkPath(templatePath, "read");
 				if (r.dangerous) return r;
 			}
 			continue;
@@ -712,19 +819,31 @@ function checkCommandTokens(
 			if (FREE_TEXT_LONG_OPTIONS.has(name) || value.includes("://")) continue;
 			if (looksLikePath(value)) {
 				const access: WorkdirAccess = OUTPUT_LONG_OPTIONS.has(name) ? "redirect" : "read";
-				const r = checkCommandPath(value, currentCwd, boundaryCwd, access);
+				const r = checkPath(value, access);
 				if (r.dangerous) return r;
 			}
 			continue;
 		}
 
-		if (/\s/.test(token) && token.includes("/")) {
-			const r = checkCommandWorkdir(token, currentCwd, depth + 1);
+		// `make -C..`, `tar -C/`: the directory attached to `-C` is a path.
+		const attachedDirectory = /^-C(.*\D.*)$/s.exec(token);
+		if (attachedDirectory) {
+			const r = checkPath(attachedDirectory[1]!, "read");
 			if (r.dangerous) return r;
 			continue;
 		}
 
-		if (looksLikePath(token)) {
+		if (/\s/.test(token) && (token.includes("/") || RUNS_CD.test(token))) {
+			const r = checkNested(token);
+			if (r.dangerous) return r;
+			continue;
+		}
+
+		if (depth === 0 && token.includes("`") && isExpandableToken(token) && looksLikePath(token)) {
+			return block(`path contains a command substitution that cannot be resolved statically: ${JSON.stringify(token)}`);
+		}
+
+		if (looksLikePath(token) && !checkedAsWord.has(i)) {
 			const isDiscardSink =
 				redirectTargets.has(i) || (outputOptionTargets.has(i) && !writeTargets.has(i));
 			const access: WorkdirAccess = isDiscardSink
@@ -732,7 +851,7 @@ function checkCommandTokens(
 				: writeTargets.has(i)
 					? "write"
 					: "read";
-			const r = checkCommandPath(token, currentCwd, boundaryCwd, access);
+			const r = checkPath(token, access);
 			if (r.dangerous) return r;
 			continue;
 		}
