@@ -23,6 +23,7 @@ import { tokenize } from "./tokenizer";
 import { checkCommandWorkdir, checkToolInputWorkdir } from "./rules/workdir-guard";
 import { registerGitGuardsCommand } from "./git-guards-command";
 import { readOnlyBlockResult, registerReadOnlyCommand } from "./read-only-command";
+import { mcpGuardBlockResult, registerMcpGuardCommand } from "./mcp-guard-command";
 import { registerNetworkGuardCommand } from "./network-guard-command";
 import { registerWorkdirGuardCommand } from "./workdir-guard-command";
 
@@ -59,6 +60,7 @@ export default function (pi: ExtensionAPI) {
 	registerReadOnlyCommand(pi);
 	registerWorkdirGuardCommand(pi);
 	registerNetworkGuardCommand(pi);
+	registerMcpGuardCommand(pi);
 
 	pi.on("tool_call", async (event, ctx) => {
 		const projectConfig = ctx.cwd
@@ -68,6 +70,11 @@ export default function (pi: ExtensionAPI) {
 		const readOnlyBlock = readOnlyBlockResult(event.toolName, projectConfig);
 		if (readOnlyBlock) {
 			return readOnlyBlock;
+		}
+
+		const mcpBlock = mcpGuardBlockResult(event.toolName, projectConfig);
+		if (mcpBlock) {
+			return mcpBlock;
 		}
 
 		// The per-project opt-out file is user-only: the agent must never create

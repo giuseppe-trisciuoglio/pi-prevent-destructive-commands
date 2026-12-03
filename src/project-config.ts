@@ -19,6 +19,7 @@ export interface ProjectConfig {
 	readOnly: boolean;
 	disableWorkdirGuard: boolean;
 	disableNetworkGuard: boolean;
+	disableMcpGuard: boolean;
 }
 
 export const DEFAULT_PROJECT_CONFIG: ProjectConfig = {
@@ -27,6 +28,7 @@ export const DEFAULT_PROJECT_CONFIG: ProjectConfig = {
 	readOnly: false,
 	disableWorkdirGuard: false,
 	disableNetworkGuard: false,
+	disableMcpGuard: false,
 };
 
 /** Absolute path of the project configuration file for a given cwd. */
@@ -71,6 +73,7 @@ export function loadProjectConfig(cwd: string): ProjectConfig {
 				readOnly: fields.readOnly === true,
 				disableWorkdirGuard: fields.disableWorkdirGuard === true,
 				disableNetworkGuard: fields.disableNetworkGuard === true,
+				disableMcpGuard: fields.disableMcpGuard === true,
 			};
 		}
 	} catch {
