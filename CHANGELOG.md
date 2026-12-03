@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- MCP guard: MCP tool calls (`mcp__<server>__<tool>`, `list_mcp_resources`, `list_mcp_resource_templates`, `read_mcp_resource` and the `mcp` proxy tool of `pi-mcp-adapter`) are blocked unless the user authorizes them for the project with `/mcp-guard off` or `"disableMcpGuard": true` in `.pi/prevent-destructive-commands.json`. **Behavior change**: projects that use MCP servers must run `/mcp-guard off` once. See issue #69 and `docs/adr/0017-mcp-guard.md`.
+
 ### Fixed
 
 - The workdir guard and the destructive-command checker no longer let a command leave the working directory through `cd` edge cases. `cd` and `pushd` count as directory changes only as a command name, so `echo cd a/b && rm -rf ../../x/y` is blocked. A `cd` is trusted only inside the `&&` chain that follows it (or after `cd dir || exit`): `cd nope/a; rm -rf ../../x/y`, `cd a/b || true; …`, `cd a/b & …` and `cd a/b | …` are blocked because later paths are also resolved from the directory before the `cd`. Words written as adjacent quoted segments are checked as one word (`cd .'.'`, `ls .'.'`), an unquoted newline separates commands (`cd<newline>rm -rf Documents/x`), and backslash-newline is a line continuation. Also blocked: command strings that run `cd` (`eval 'cd ..'`, `alias up='cd ..'`), `CDPATH` assignments, comma brace expansions that leave the workdir (`rm -rf {..,}/x`, `cat {/etc/passwd,}`), backticks in a path (``cd `pwd`/..``), a directory attached to `-C` (`make -C..`, `tar -C/`), `cd +N`, `cd a b` and `pushd` without a directory. `pushd dir` is tracked like `cd`; after `popd` every visited directory is considered. Behaviour change: `cd sub; cmd ../x` is now blocked with a hint to chain with `&&`. See issue #67 and `docs/adr/0016-cd-tracking.md`.

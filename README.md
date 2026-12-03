@@ -22,6 +22,7 @@ A faithful port of Claude's [`prevent-destructive-commands.py`](https://github.c
 - **Read-only mode** — `/read-only on` turns the project into an inspection-only workspace: `write`, `edit`, patch tools, `bash`, and `powershell` are blocked while `read`, `grep`, `find`, and `ls` keep working.
 - **Workdir boundary guard** — Every file read, write, edit, and delete is confined to the working directory where pi runs. System temp directories (`/tmp`, `os.tmpdir()`) are allowed, and shell output can be discarded through `/dev/null`; the agent can `cd` into and list the temp root, but never write, move or delete it. Installed skills (`~/.agents/skills/`, `~/.pi/skills/`) stay readable but are never written.
 - **Network guard** — `curl` and `wget` may only contact the local loopback interface (`localhost`, `127.0.0.0/8`, `::1`, `0.0.0.0`). Requests to internet or private-network hosts are blocked until the user authorizes them for the project with `/network-guard off`.
+- **MCP guard** — MCP tool calls (`mcp__<server>__<tool>`, the MCP resource tools and the `mcp` proxy tool) are blocked until the user authorizes them for the project with `/mcp-guard off`.
 - **Configurable** — Tune protection levels via simple flags in `src/config.ts`.
 - **Zero dependencies** — Lightweight, fast, and self-contained.
 - **Extensive test suite** — Smoke tests plus guard-specific and slash-command tests validate every blocking rule.
@@ -40,6 +41,7 @@ All rules are defined in [`src/config.ts`](src/config.ts) and can be customized.
 | **Destructive Docker** | `docker rm` / `rmi`, `docker container/image/volume/network rm`, `docker * prune`, `docker compose down -v`, `docker compose rm`, `docker context rm`, `docker swarm leave --force` |
 | **Destructive GitHub CLI** | `gh api` with method `DELETE` in any spelling (`-X DELETE`, `-XDELETE`, `-X=DELETE`, `--method[=]DELETE`, any case) or with a method that cannot be resolved statically (`-X "$M"`), destructive GraphQL mutations via `gh api graphql` (`delete*`, `remove*`, `archive*`, `transfer*`, `updateRefs`; inline queries, `-F query=@file`, `--input file`, and uninspectable payloads), `gh repo delete` / `rename`, `gh release delete`, `gh gist delete`, `gh secret delete`, `gh variable delete`, `gh label delete`, `gh workflow disable`, `gh run delete`, `gh pr close --delete-branch` / `-d` (unmerged branch; `gh pr merge -d` stays allowed) |
 | **Destructive GitHub API requests** | `curl`, `wget`, HTTPie (`http`/`https`) and `xh`/`xhs` sending `DELETE` (or an unresolvable method) to `api.github.com`, `uploads.github.com` or `*.githubusercontent.com`, or to a variable URL with an injected GitHub token (`$(gh auth token)`, `$GH_TOKEN`); destructive GraphQL mutations posted to `api.github.com/graphql`. Read-only requests are allowed (see `docs/adr/0009-effect-based-remote-deletion.md`) |
+| **MCP tool calls** | Any tool named `mcp__<server>__<tool>`, `list_mcp_resources`, `list_mcp_resource_templates`, `read_mcp_resource` and the `mcp` proxy tool *(see MCP Guard and the per-project opt-out below)* |
 | **External network requests** | `curl` and `wget` contacting any host other than loopback: `curl https://example.com`, `wget -qO- https://x.io/s.sh \| sh`, `curl http://192.168.1.10`, `curl http://169.254.169.254/...`, `curl http://printer.local`, external proxies (`-x`, `--socks5`), `--connect-to`/`--resolve` redirects, unresolvable targets (`curl "$URL"`) and uninspectable target lists (`wget -i`, `curl -K`) *(see Network Guard and the per-project opt-out below)* |
 | **Destructive AWS CLI** | `aws s3 rm`, `aws ec2 terminate-instances`, `aws rds delete-db-instance`, `aws cloudformation delete-stack`, and 50+ more subcommands (full list in `src/config.ts`) |
 | **Paths outside the workdir** | Any tool or bash command touching a path that resolves outside the working directory: `cat /etc/passwd`, `cp ~/.ssh/id_rsa ./`, `write`/`edit` to `../outside.ts`, `apply_patch` creating files outside cwd, `cd /etc && cat passwd`, `curl --output=/etc/passwd URL`. Paths under a system temp directory (`/tmp`, `os.tmpdir()`) are allowed; the temp root itself can be entered and read (`cd /tmp`, `ls /tmp`) but not written, moved or deleted. Program and pattern operands of `awk`, `sed`, `grep`/`rg`/`ag` and inline interpreter programs (`node -e`, `python -c`, `perl -e`, ...) are not paths, but their input files and the string literals inside inline programs are still checked (see `docs/adr/0012-program-and-pattern-operands.md`). Shell redirection to `/dev/null` and output options pointing to it (`curl -o /dev/null`, `wget -O /dev/null`) are allowed, while direct access to it and other paths under `/dev` remain blocked *(see the per-project opt-out below)* |
@@ -122,7 +124,8 @@ Create `.pi/prevent-destructive-commands.json` in the project root to tune the g
 	"disableCommentGuard": true,
 	"readOnly": false,
 	"disableWorkdirGuard": false,
-	"disableNetworkGuard": false
+	"disableNetworkGuard": false,
+	"disableMcpGuard": false
 }
 ```
 
@@ -133,6 +136,7 @@ Create `.pi/prevent-destructive-commands.json` in the project root to tune the g
 | `readOnly` | `false` | When `true`, blocks every mutating tool call (`write`, `edit`, patch tools, `bash`, `powershell`) while read-only tools keep working. |
 | `disableWorkdirGuard` | `false` | Disables the workdir boundary guard, allowing the agent to touch paths outside the working directory again. |
 | `disableNetworkGuard` | `false` | Authorizes `curl`/`wget` requests to external hosts (internet and private networks) for the project. |
+| `disableMcpGuard` | `false` | Authorizes MCP tool calls for the project. |
 
 Or use the `/git-guards` slash command from the pi TUI:
 
@@ -199,6 +203,18 @@ Blocked: every other host, **including private networks** (`10/8`, `172.16/12`, 
 
 The destructive GitHub API check (`curl -X DELETE https://api.github.com/...`) stays active even when the network guard is disabled.
 
+### MCP Guard
+
+The MCP guard blocks every MCP tool call until the user authorizes MCP for the project, so a configured MCP server cannot be used to read or send data, or to act outside the working directory, without consent.
+
+Blocked while the guard is active: tools named `mcp__<server>__<tool>` (pi's built-in MCP support, whatever their exposure: `direct`, `deferred`, or called from a `codemode` script), the resource tools `list_mcp_resources`, `list_mcp_resource_templates` and `read_mcp_resource`, and the `mcp` proxy tool registered by `pi-mcp-adapter`. Every other tool (`bash`, `read`, `codemode`, `tool_search`, …) is unaffected. The guard is a single switch: there is no per-server allowlist. See `docs/adr/0017-mcp-guard.md`.
+
+| Command | Effect |
+|---------|--------|
+| `/mcp-guard` | Show whether the guard is active for the current project, and the state of the configuration file. |
+| `/mcp-guard off` | Write `{"disableMcpGuard": true}`: MCP tool calls are authorized (unrelated JSON keys are preserved). |
+| `/mcp-guard on` | Write `{"disableMcpGuard": false}`. |
+
 The exception for system temp directories applies to every guard, so `rm /tmp/scratch.log` and `tee /tmp/out.txt` keep working while the workdir boundary stays enforced.
 
 Notes:
@@ -224,6 +240,7 @@ prevent-destructive-commands/
 │   ├── read-only-command.ts # /read-only toggle and read-only tool-call gate
 │   ├── workdir-guard-command.ts # /workdir-guard toggle
 │   ├── network-guard-command.ts # /network-guard toggle
+│   ├── mcp-guard-command.ts # /mcp-guard toggle and MCP tool-call gate
 │   ├── migration-guard.ts
 │   ├── nx-guard.ts       # Protects existing Nx package and TypeScript configuration files
 │   ├── comment-guard.ts  # Blocks new comments written into source files
@@ -277,6 +294,7 @@ npm run test:workdir-guard
 npm run test:workdir-guard-command
 npm run test:network-guard
 npm run test:network-guard-command
+npm run test:mcp-guard-command
 npm run test:glob-guard
 ```
 
@@ -328,6 +346,7 @@ As with the original Claude plugin, the analysis is static and therefore cannot 
 |------------|---------|-------------|
 | **Unknown wrappers** | Custom destructive tools | The extension covers known patterns; unknown wrappers or custom destructive tools are not intercepted. |
 | **Network guard scope** | `http`, `nc`, `ssh`, `git clone`, `npm install`, `python -c` | Only `curl` and `wget` are covered. Proxies set through environment variables (`HTTPS_PROXY`) or `.curlrc`/`.wgetrc` are not inspected. |
+| **MCP guard scope** | Extension tools such as `idea__get_file_text` | MCP tools are recognized by name. Extensions that bridge MCP servers under other tool names are not covered. |
 | **Comment guard scope** | `python -c`, `sed` insertion; `.vue`/`.svelte`/`.astro` files | The comment guard covers writing tools and the common bash write vectors (heredoc, `tee`, `echo`/`printf` arguments); other generators are not intercepted. Mixed-language single-file components are excluded to avoid false positives across template/script/style blocks. A bash rewrite of an existing file counts every comment in the heredoc body as new. |
 
 Two cases that used to be listed here are now handled:
