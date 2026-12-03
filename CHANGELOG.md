@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-03
+
 ### Added
 
 - MCP guard: MCP tool calls (`mcp__<server>__<tool>`, `list_mcp_resources`, `list_mcp_resource_templates`, `read_mcp_resource` and the `mcp` proxy tool of `pi-mcp-adapter`) are blocked unless the user authorizes them for the project with `/mcp-guard off` or `"disableMcpGuard": true` in `.pi/prevent-destructive-commands.json`. **Behavior change**: projects that use MCP servers must run `/mcp-guard off` once. See issue #69 and `docs/adr/0017-mcp-guard.md`.
@@ -148,7 +150,9 @@ Cumulative entry: these changes were released across 1.2.1–1.4.7 and were not 
 - No interactive confirmation — protection works in non-interactive modes (`-p`, JSON, RPC).
 - Maximum nesting depth limit (5) to prevent obfuscation attacks.
 
-[Unreleased]: https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/compare/v1.6.0...HEAD
+
+[1.6.0]: https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/compare/v1.5.0...v1.6.0
 
 [1.5.0]: https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/compare/v1.4.10...v1.5.0
 
