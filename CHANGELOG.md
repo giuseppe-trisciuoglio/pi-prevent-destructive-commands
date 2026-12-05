@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Git guard: `git stash drop` / `clear`, `git restore` (blocked unless index-only: `--staged`/`-S` without `--worktree`/`-W`), `git checkout -- <path>` and `git checkout .`, `git reflog delete`, `git prune`, `git push --mirror` / `--prune` and `git remote rm` / `remove` are blocked, also when the git add/commit/push guard is disabled. Safe forms (`git stash list`, `git restore --staged .`, `git checkout main`, `git worktree prune`, `git remote prune`, `git fetch --prune`, `git remote -v`) stay allowed, and the new checks only look at the git command's own arguments (up to the first shell operator). See issue #72.
+
 ### Fixed
 
 - The legacy standalone `docker-compose` binary is now checked like `docker compose`: `docker-compose down -v` and `docker-compose rm` (with or without `-f`) are blocked, while `docker-compose down`, `up`, `ps` and `logs` stay allowed. See issue #75.

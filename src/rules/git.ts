@@ -160,6 +160,72 @@ function checkWorktreeRemove(args: string[], baseDir: string | null): CheckResul
 	return SAFE;
 }
 
+/** Arguments of the git command itself: everything up to the first shell operator. */
+function ownArguments(rest: string[]): string[] {
+	const end = rest.findIndex((t) => SHELL_OPERATORS.has(t));
+	return end === -1 ? rest : rest.slice(0, end);
+}
+
+/** First argument that is not an option, or `undefined`. */
+function firstPositional(args: string[]): string | undefined {
+	return args.find((a) => !a.startsWith("-"));
+}
+
+/**
+ * Whether `git restore` options (before any `--`) make it touch the working
+ * tree: it does unless `--staged`/`-S` is given without `--worktree`/`-W`.
+ */
+function restoreTouchesWorktree(args: string[]): boolean {
+	let staged = false;
+	let worktree = false;
+	for (const arg of args) {
+		if (arg === "--") break;
+		if (arg === "--staged") staged = true;
+		// git accepts unambiguous long-option abbreviations (`--w`, `--work`, ...).
+		else if (/^--w(o(r(k(t(r(ee?)?)?)?)?)?)?$/.test(arg)) worktree = true;
+		else if (/^-[A-Za-z]+$/.test(arg)) {
+			if (arg.includes("S")) staged = true;
+			if (arg.includes("W")) worktree = true;
+		}
+	}
+	return !staged || worktree;
+}
+
+/** Whether `git checkout` args restore paths: `-- <pathspec>...` or the pathspec `.`. */
+function checkoutRestoresPaths(args: string[]): boolean {
+	const dashes = args.indexOf("--");
+	if (dashes !== -1) return dashes < args.length - 1;
+	return args.includes(".");
+}
+
+/** Checks the destructive forms of stash, restore, checkout, reflog, prune and remote. */
+function checkLocalDataLoss(sub: string, args: string[]): CheckResult {
+	if (sub === "stash" && (args[0] === "drop" || args[0] === "clear")) {
+		return block(`git stash ${args[0]} permanently deletes stashed changes`);
+	}
+	if (sub === "restore" && restoreTouchesWorktree(args)) {
+		return block(
+			"git restore without --staged overwrites working tree files and discards local changes (use --staged to unstage only)",
+		);
+	}
+	if (sub === "checkout" && checkoutRestoresPaths(args)) {
+		return block("git checkout -- <path> / git checkout . overwrites working tree files and discards local changes");
+	}
+	if (sub === "reflog" && firstPositional(args) === "delete") {
+		return block("git reflog delete removes recovery references");
+	}
+	if (sub === "prune") {
+		return block("git prune permanently deletes unreachable objects");
+	}
+	if (sub === "remote") {
+		const action = firstPositional(args);
+		if (action === "rm" || action === "remove") {
+			return block(`git remote ${action} deletes the remote and its remote-tracking branches and config`);
+		}
+	}
+	return SAFE;
+}
+
 /**
  * @param cwd Directory relative worktree paths resolve against; `null` when a
  *   preceding `cd` made it unknowable.
@@ -182,6 +248,9 @@ export function checkGit(
 		if (r.dangerous) return r;
 	}
 
+	const own = checkLocalDataLoss(sub, ownArguments(rest));
+	if (own.dangerous) return own;
+
 	if (sub === "reset" && rest.includes("--hard")) {
 		return block("git reset --hard discards all local changes");
 	}
@@ -199,6 +268,13 @@ export function checkGit(
 		}
 		if (rest.includes("--delete")) {
 			return block("git push --delete removes remote branches/tags");
+		}
+		const pushArgs = ownArguments(rest);
+		if (pushArgs.includes("--mirror")) {
+			return block("git push --mirror overwrites and deletes remote refs to match the local repository");
+		}
+		if (pushArgs.includes("--prune")) {
+			return block("git push --prune deletes remote refs that have no local counterpart");
 		}
 		if (gitGuardsEnabled) {
 			return block("git push publishes commits to the remote repository");
