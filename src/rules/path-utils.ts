@@ -3,10 +3,10 @@
  * (e.g. `rm`) targets a location outside the working directory.
  */
 
-import { realpathSync } from "node:fs";
-import { isAbsolute, normalize, resolve } from "node:path";
+import { existsSync, realpathSync } from "node:fs";
+import { isAbsolute, join, normalize, resolve } from "node:path";
 import { homedir, tmpdir } from "node:os";
-import { SKILL_ROOT_RELATIVE_PATHS } from "../config";
+import { SKILL_ROOT_RELATIVE_PATHS, VCS_METADATA_DIRECTORIES } from "../config";
 import { expandBraces, globLeavesPrefix, hasBraceList, hasGlobMagic, hasShellVariable, splitGlobPattern } from "./glob";
 import { type CheckResult, SAFE, block } from "./types";
 
@@ -93,6 +93,100 @@ function isInsideBoundary(resolved: string, boundaryCwd: string): boolean {
 	return resolved === boundaryRoot || `${resolved}/`.startsWith(boundaryPrefix);
 }
 
+/** Phrase every VCS-metadata block reason contains (see `isVcsMetadataBlock`). */
+const VCS_REASON_PHRASE = "VCS metadata";
+
+function vcsMetadataBlock(p: string, name: string): CheckResult {
+	return block(
+		`${JSON.stringify(p)} is inside a ${VCS_REASON_PHRASE} directory (${name}) — VCS metadata directories are read-only for the agent because deleting or altering them loses repository history`,
+	);
+}
+
+/** `true` when `result` is a block produced by the VCS-metadata protection. */
+export function isVcsMetadataBlock(result: CheckResult): boolean {
+	return result.dangerous && result.reason.includes(VCS_REASON_PHRASE);
+}
+
+/** Path segments of `resolved` below `boundaryCwd` (empty when outside or equal to it). */
+function segmentsBelowBoundary(resolved: string, boundaryCwd: string): string[] {
+	if (!isInsideBoundary(resolved, boundaryCwd)) return [];
+	const root = stripTrailingSlashes(boundaryCwd);
+	const relative = resolved === root ? "" : resolved.slice(root === "/" ? 1 : root.length + 1);
+	return relative.split("/").filter((segment) => segment !== "");
+}
+
+/** Converts one shell glob segment into an anchored regular expression. */
+function globSegmentToRegExp(segment: string): RegExp {
+	let source = "";
+	for (let i = 0; i < segment.length; i++) {
+		const c = segment[i]!;
+		if (c === "*") source += ".*";
+		else if (c === "?") source += ".";
+		else if (c === "[") {
+			const close = segment.indexOf("]", i + 2);
+			if (close === -1) {
+				source += "\\[";
+				continue;
+			}
+			let body = segment.slice(i + 1, close);
+			const negated = body[0] === "!" || body[0] === "^";
+			if (negated) body = body.slice(1);
+			source += `[${negated ? "^" : ""}${body.replace(/[\\\]^]/g, "\\$&")}]`;
+			i = close;
+		} else source += c.replace(/[.+(){}|^$\\]/g, "\\$&");
+	}
+	return new RegExp(`^${source}$`);
+}
+
+/** Whether the glob `segment` can expand to the VCS metadata directory `name`. */
+function globSegmentMatches(segment: string, name: string): boolean {
+	// Without `dotglob`, a wildcard or class at the start of a segment never matches a dot-file,
+	// unless the class names the dot itself (`[.]git`), which is treated as a possible match.
+	const startsWithMagic = /^[*?[]/.test(segment);
+	if (startsWithMagic && !(segment.startsWith("[") && segment.slice(0, segment.indexOf("]") + 1).includes("."))) {
+		return false;
+	}
+	return globSegmentToRegExp(segment).test(name);
+}
+
+/** The VCS metadata name a glob segment can expand to, or `null`. */
+function vcsNameMatchedByGlobSegment(segment: string): string | null {
+	return VCS_METADATA_DIRECTORIES.find((name) => globSegmentMatches(segment, name)) ?? null;
+}
+
+/**
+ * Blocks non-read access to a path with a VCS metadata segment (`.git`, `.hg`, `.svn`) below
+ * `boundaryCwd`. `globRest` holds the glob segments after the resolved prefix. Paths outside the
+ * boundary (including temp clones) are not covered: the protection is for the working directory.
+ */
+function checkVcsMetadata(
+	original: string,
+	resolvedPrefix: string,
+	globRest: string,
+	boundaryCwd: string,
+	access: PathAccess,
+): CheckResult {
+	if (access === "read") return SAFE;
+	const literal = segmentsBelowBoundary(resolvedPrefix, boundaryCwd).find((segment) =>
+		VCS_METADATA_DIRECTORIES.includes(segment),
+	);
+	if (literal !== undefined) return vcsMetadataBlock(original, literal);
+	if (!isInsideBoundary(resolvedPrefix, boundaryCwd)) return SAFE;
+	for (const segment of globRest.split("/")) {
+		const name = segment === "" ? null : vcsNameMatchedByGlobSegment(segment);
+		if (name !== null) return vcsMetadataBlock(original, name);
+	}
+	return SAFE;
+}
+
+/**
+ * `true` when `resolved` is an existing directory directly containing `.git`, `.hg` or `.svn`
+ * (a repository root). Only the directory itself is inspected, never its descendants.
+ */
+export function isRepositoryRoot(resolved: string): boolean {
+	return VCS_METADATA_DIRECTORIES.some((name) => existsSync(join(resolved, name)));
+}
+
 function checkGlobBoundary(
 	p: string,
 	resolveCwd: string,
@@ -110,6 +204,8 @@ function checkGlobBoundary(
 	if (resolvedPrefix === null) {
 		return block(`cannot safely resolve path: ${JSON.stringify(p)}`);
 	}
+	const vcs = checkVcsMetadata(p, resolvedPrefix, splitGlobPattern(expanded).rest, boundaryCwd, access);
+	if (vcs.dangerous) return vcs;
 	if (isSystemTempPath(resolvedPrefix)) {
 		return SAFE;
 	}
@@ -179,6 +275,8 @@ export function isOutsideCwd(
 	if (access === "redirect" && isNullDevice(resolved)) {
 		return SAFE;
 	}
+	const vcs = checkVcsMetadata(p, resolved, "", boundaryCwd, access);
+	if (vcs.dangerous) return vcs;
 	if (isSystemTempPath(resolved)) {
 		return SAFE;
 	}
