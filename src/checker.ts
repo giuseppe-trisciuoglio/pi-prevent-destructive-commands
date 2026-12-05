@@ -379,8 +379,9 @@ export function checkTokens(
 			continue;
 		}
 
-		// Network guard: curl/wget requests to non-loopback hosts need the
-		// user's per-project authorization. Not a `continue`: the GitHub API
+		// Network guard: requests and connections of curl, wget, HTTPie/xh and
+		// ssh/scp/sftp/rsync to non-loopback hosts need the user's per-project
+		// authorization. Not a `continue`: the GitHub API
 		// check below still applies when the guard is disabled.
 		if (options.networkGuardEnabled !== false && NETWORK_GUARD_CLIENTS.has(token)) {
 			const r = checkNetworkAccess(tokens, i);

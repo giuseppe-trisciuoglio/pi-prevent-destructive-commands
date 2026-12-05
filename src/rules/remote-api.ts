@@ -69,6 +69,21 @@ export function shortClusterValue(
 	return undefined;
 }
 
+export function splitLongOption(arg: string): { name: string; value: string | undefined } {
+	const eq = arg.indexOf("=");
+	return eq === -1 ? { name: arg, value: undefined } : { name: arg.slice(0, eq), value: arg.slice(eq + 1) };
+}
+
+/** Whether a short cluster ends with a value-taking letter whose value is the next token. */
+export function shortClusterConsumesNext(arg: string, valueLetters: string): boolean {
+	for (let k = 1; k < arg.length; k++) {
+		const letter = arg[k]!;
+		if (valueLetters.includes(letter)) return k === arg.length - 1;
+		if (!/[A-Za-z0-9]/.test(letter)) return false;
+	}
+	return false;
+}
+
 /**
  * Returns the first destructive GraphQL mutation field found in `text`, or
  * null. Only documents containing the `mutation` keyword are considered.
