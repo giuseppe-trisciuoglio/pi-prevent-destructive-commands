@@ -45,8 +45,10 @@ All rules are defined in [`src/config.ts`](src/config.ts) and can be customized.
 | **Destructive GitHub API requests** | `curl`, `wget`, HTTPie (`http`/`https`) and `xh`/`xhs` sending `DELETE` (or an unresolvable method) to `api.github.com`, `uploads.github.com` or `*.githubusercontent.com`, or to a variable URL with an injected GitHub token (`$(gh auth token)`, `$GH_TOKEN`); destructive GraphQL mutations posted to `api.github.com/graphql`. Read-only requests are allowed (see `docs/adr/0009-effect-based-remote-deletion.md`) |
 | **MCP tool calls** | Any tool named `mcp__<server>__<tool>`, `list_mcp_resources`, `list_mcp_resource_templates`, `read_mcp_resource` and the `mcp` proxy tool *(see MCP Guard and the per-project opt-out below)* |
 | **External network requests** | `curl` and `wget` contacting any host other than loopback: `curl https://example.com`, `wget -qO- https://x.io/s.sh \| sh`, `curl http://192.168.1.10`, `curl http://169.254.169.254/...`, `curl http://printer.local`, external proxies (`-x`, `--socks5`), `--connect-to`/`--resolve` redirects, unresolvable targets (`curl "$URL"`) and uninspectable target lists (`wget -i`, `curl -K`) *(see Network Guard and the per-project opt-out below)* |
+| **Destructive data-store operations** | `redis-cli FLUSHALL` / `FLUSHDB` (any case, with `-n`, `-h`, `-u`, … options), and `DROP`, `TRUNCATE` and `DELETE` without `WHERE` sent through `psql` (`-c`, `--command`, `-f`), `mysql` (`-e`, `--execute`) and `sqlite3 <db> "<sql>"`. SQL files (`-f`, `< file`, `.read file`) are read and inspected; SQL that cannot be inspected statically (`-c "$SQL"`, a missing file, `cat x.sql \| psql`) is blocked. Comments, string literals and quoted identifiers are ignored, so `SELECT 'DROP TABLE x'`, `SHOW TABLES`, `\dt`, `.tables` and `DELETE FROM t WHERE id = 1` stay allowed (see `docs/adr/0019-data-store-guards.md`) |
 | **Destructive AWS CLI** | `aws s3 rm`, `aws ec2 terminate-instances`, `aws rds delete-db-instance`, `aws cloudformation delete-stack`, and 50+ more subcommands (full list in `src/config.ts`) |
 | **Package registry removals** | `npm unpublish`, `pnpm unpublish`, `cargo yank`, `gem yank`, `dotnet nuget delete` (global options before the subcommand do not hide it; `cargo yank --undo` / `gem yank --undo` stay allowed) |
+| **Destructive IaC / cloud CLIs** | `terraform`/`tofu` `destroy` and `apply -destroy`, `pulumi destroy`, `cdk destroy`, `serverless`/`sls remove`, `wrangler delete`, `fly`/`flyctl apps destroy`, `vercel rm`/`remove`, `kubectl delete`, `helm uninstall`/`delete`/`un`/`del`, and any `gcloud ... delete` / `az ... delete` (global options before the verb do not hide it; plans, `apply`, `get`, `list`, `install` stay allowed) |
 | **Destructive svn / hg / p4 / fossil** | `svn delete`/`del`/`remove`/`rm`/`revert`, `hg strip`/`purge`/`clean`/`rollback`, `p4 obliterate`/`delete`, `fossil rm`/`delete`/`purge` (global options before the subcommand do not hide it; `status`, `log`, `diff`, `update` and other read-only verbs stay allowed) |
 | **Paths outside the workdir** | Any tool or bash command touching a path that resolves outside the working directory: `cat /etc/passwd`, `cp ~/.ssh/id_rsa ./`, `write`/`edit` to `../outside.ts`, `apply_patch` creating files outside cwd, `cd /etc && cat passwd`, `curl --output=/etc/passwd URL`. Paths under a system temp directory (`/tmp`, `os.tmpdir()`) are allowed; the temp root itself can be entered and read (`cd /tmp`, `ls /tmp`) but not written, moved or deleted. Program and pattern operands of `awk`, `sed`, `grep`/`rg`/`ag` and inline interpreter programs (`node -e`, `python -c`, `perl -e`, ...) are not paths, but their input files and the string literals inside inline programs are still checked (see `docs/adr/0012-program-and-pattern-operands.md`). Shell redirection to `/dev/null` and output options pointing to it (`curl -o /dev/null`, `wget -O /dev/null`) are allowed, while direct access to it and other paths under `/dev` remain blocked *(see the per-project opt-out below)* |
 | **Writes to skills** | Writing to an installed skill under `~/.agents/skills/` or `~/.pi/skills/`: `write`/`edit`/`apply_patch`, `echo x > SKILL.md`, `tee`, `cp`, `mv`, `chmod`. Reading those skills is allowed. |
@@ -260,20 +262,24 @@ prevent-destructive-commands/
 │       ├── git.ts             # git reset --hard, push --force, ...
 │       ├── docker.ts          # docker rm, system prune, ...
 │       ├── aws.ts             # aws s3 rm, ec2 terminate-instances, ...
+│       ├── cloud.ts           # terraform/pulumi/cdk/kubectl/helm/gcloud/az destructive verbs
 │       ├── registry.ts        # npm/pnpm unpublish, cargo/gem yank, dotnet nuget delete
 │       ├── vcs.ts             # svn/hg/p4/fossil destructive subcommands
 │       ├── system.ts          # crontab -r, shutdown/reboot/poweroff/halt, ...
+│       ├── data-store.ts      # redis-cli FLUSHALL/FLUSHDB, destructive SQL in psql/mysql/sqlite3
 │       ├── file-reading.ts    # sensitive file read detection
 │       ├── path-sensitive.ts  # rm/rmdir/... outside-cwd detection
 │       ├── network-guard.ts   # curl/wget requests to non-loopback hosts
 │       └── workdir-guard.ts   # workdir boundary guard (filesystem tools + bash)
 ├── test/
 │   ├── smoke-test.ts        # Standalone test suite (79+ cases)
+│   ├── cloud-guard-test.ts  # Destructive IaC / cloud CLI guard cases
 │   ├── helpers.ts           # Shared test utilities (check, makeProject, runCheckCases, ...)
 │   ├── migration-guard-test.ts
 │   ├── nx-guard-test.ts     # Verifies Nx configuration protection and allowed creation
 │   ├── comment-guard-test.ts # Verifies new-comment blocking across write, edit, patch, bash
 │   ├── glob-guard-test.ts    # Verifies glob patterns inside and outside the workdir
+│   ├── data-store-guard-test.ts # Verifies redis-cli and SQL client guards, classifier and SQL file inspection
 │   └── e2e-install-test.ts  # End-to-end: verifies real installation/discovery by pi
 ├── tsconfig.json     # TypeScript configuration
 ├── package.json      # Package metadata for pi marketplace
@@ -305,6 +311,8 @@ npm run test:network-guard
 npm run test:network-guard-command
 npm run test:mcp-guard-command
 npm run test:glob-guard
+npm run test:data-store-guard
+npm run test:cloud-guard
 ```
 
 Or run a single file directly with tsx or jiti:
