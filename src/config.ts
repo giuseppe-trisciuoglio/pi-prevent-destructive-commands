@@ -476,3 +476,118 @@ export const WRITE_REDIRECT_OPERATORS: ReadonlySet<string> = new Set([
 	"&>",
 	"&>>",
 ]);
+
+// =============================================================================
+// Data-store guards (redis-cli, psql, mysql, sqlite3)
+// =============================================================================
+
+/** The Redis CLI binary. */
+export const REDIS_CLI_COMMAND = "redis-cli";
+
+/** Redis commands that wipe data; matched case-insensitively as the command word of `redis-cli`. */
+export const REDIS_DESTRUCTIVE_COMMANDS: ReadonlySet<string> = new Set(["FLUSHALL", "FLUSHDB"]);
+
+/** How one SQL command-line client receives SQL and which options consume a value. */
+export interface SqlClientSpec {
+	/** Short option letters whose value is SQL text (`-c`, `-e`). */
+	inlineShort: string;
+	/** Long option names whose value is SQL text. */
+	inlineLong: readonly string[];
+	/** Short option letters whose value is a SQL file (`-f`). */
+	fileShort: string;
+	/** Long option names whose value is a SQL file. */
+	fileLong: readonly string[];
+	/** Other short option letters that take a value (attached or the next token). */
+	valueShort: string;
+	/** Short option letters whose value may only be attached (mysql `-p` takes its password attached, never as the next token). */
+	attachedOnlyShort: string;
+	/** Other long option names that take a separate value. */
+	valueLong: ReadonlySet<string>;
+	/** Options that only print information: no SQL is read from stdin. */
+	infoFlags: ReadonlySet<string>;
+	/** `true` when every option is spelled with a single dash and no clusters exist (`sqlite3 -cmd`). */
+	singleDashLong: boolean;
+	/** `true` when positionals after the first (the database file) are SQL or dot-commands. */
+	positionalSql: boolean;
+}
+
+/** SQL clients inspected for destructive statements, keyed by command name. */
+export const SQL_CLIENTS: Readonly<Record<string, SqlClientSpec>> = {
+	psql: {
+		inlineShort: "c",
+		inlineLong: ["command"],
+		fileShort: "f",
+		fileLong: ["file"],
+		valueShort: "dFhLopPRTUv",
+		attachedOnlyShort: "",
+		valueLong: new Set([
+			"dbname",
+			"host",
+			"port",
+			"username",
+			"output",
+			"log-file",
+			"field-separator",
+			"record-separator",
+			"pset",
+			"set",
+			"variable",
+			"table-attr",
+		]),
+		infoFlags: new Set(["-l", "--list", "-V", "--version", "-?", "--help"]),
+		singleDashLong: false,
+		positionalSql: false,
+	},
+	mysql: {
+		inlineShort: "e",
+		inlineLong: ["execute", "init-command"],
+		fileShort: "",
+		fileLong: [],
+		valueShort: "uhPDSO",
+		attachedOnlyShort: "p",
+		valueLong: new Set(["user", "host", "port", "database", "socket", "default-character-set", "protocol"]),
+		infoFlags: new Set(["-V", "--version", "-?", "--help", "-I"]),
+		singleDashLong: false,
+		positionalSql: false,
+	},
+	sqlite3: {
+		inlineShort: "",
+		inlineLong: ["cmd"],
+		fileShort: "",
+		fileLong: ["init"],
+		valueShort: "",
+		attachedOnlyShort: "",
+		valueLong: new Set(["newline", "separator", "nullvalue", "vfs", "mmap", "maxsize", "key", "hexkey", "heap"]),
+		infoFlags: new Set(["-version", "--version", "-help", "--help"]),
+		singleDashLong: true,
+		positionalSql: true,
+	},
+};
+
+/** Command names of the SQL clients in `SQL_CLIENTS`. */
+export const SQL_CLIENT_COMMANDS: ReadonlySet<string> = new Set(Object.keys(SQL_CLIENTS));
+
+/** A class of destructive SQL statement recognised by keyword (see `rules/data-store.ts`). */
+export interface SqlStatementClass {
+	label: string;
+	/** Matches the neutralised statement text (comments, strings and quoted identifiers removed). */
+	pattern: RegExp;
+	/** When it matches the same statement, the statement is restricted and allowed. */
+	allowedWhen?: RegExp;
+}
+
+/**
+ * Destructive statement classes: `DROP` anywhere, `TRUNCATE` as a keyword (not the
+ * `TRUNCATE(x, n)` function) and `DELETE` without a `WHERE` clause. `DELETE` counts
+ * only when it starts a statement or is followed by `FROM`, so `ON DELETE CASCADE`
+ * and `GRANT DELETE` stay allowed.
+ */
+export const SQL_STATEMENT_CLASSES: readonly SqlStatementClass[] = [
+	{ label: "DROP statement", pattern: /\bDROP\b/i },
+	{ label: "TRUNCATE statement", pattern: /\bTRUNCATE\b(?!\s*\()/i },
+	{
+		label: "unrestricted DELETE (no WHERE clause)",
+		pattern: /^[\s(]*DELETE\b|\bDELETE\s+FROM\b/i,
+		allowedWhen: /\bWHERE\b/i,
+	},
+];
