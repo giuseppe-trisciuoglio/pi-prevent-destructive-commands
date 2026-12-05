@@ -93,18 +93,16 @@ function isInsideBoundary(resolved: string, boundaryCwd: string): boolean {
 	return resolved === boundaryRoot || `${resolved}/`.startsWith(boundaryPrefix);
 }
 
-/** Phrase every VCS-metadata block reason contains (see `isVcsMetadataBlock`). */
-const VCS_REASON_PHRASE = "VCS metadata";
-
 function vcsMetadataBlock(p: string, name: string): CheckResult {
 	return block(
-		`${JSON.stringify(p)} is inside a ${VCS_REASON_PHRASE} directory (${name}) — VCS metadata directories are read-only for the agent because deleting or altering them loses repository history`,
+		`${JSON.stringify(p)} is inside a VCS metadata directory (${name}) — VCS metadata directories are read-only for the agent because deleting or altering them loses repository history`,
+		"vcs-metadata",
 	);
 }
 
 /** `true` when `result` is a block produced by the VCS-metadata protection. */
 export function isVcsMetadataBlock(result: CheckResult): boolean {
-	return result.dangerous && result.reason.includes(VCS_REASON_PHRASE);
+	return result.dangerous && result.kind === "vcs-metadata";
 }
 
 /** Path segments of `resolved` below `boundaryCwd` (empty when outside or equal to it). */
@@ -113,6 +111,12 @@ function segmentsBelowBoundary(resolved: string, boundaryCwd: string): string[] 
 	const root = stripTrailingSlashes(boundaryCwd);
 	const relative = resolved === root ? "" : resolved.slice(root === "/" ? 1 : root.length + 1);
 	return relative.split("/").filter((segment) => segment !== "");
+}
+
+/** Case-insensitive on purpose: `.GIT` is `.git` on case-insensitive file systems (macOS, Windows). */
+function isVcsMetadataName(segment: string): boolean {
+	const lower = segment.toLowerCase();
+	return VCS_METADATA_DIRECTORIES.includes(lower);
 }
 
 /** Converts one shell glob segment into an anchored regular expression. */
@@ -135,7 +139,7 @@ function globSegmentToRegExp(segment: string): RegExp {
 			i = close;
 		} else source += c.replace(/[.+(){}|^$\\]/g, "\\$&");
 	}
-	return new RegExp(`^${source}$`);
+	return new RegExp(`^${source}$`, "i");
 }
 
 /** Whether the glob `segment` can expand to the VCS metadata directory `name`. */
@@ -167,9 +171,7 @@ function checkVcsMetadata(
 	access: PathAccess,
 ): CheckResult {
 	if (access === "read") return SAFE;
-	const literal = segmentsBelowBoundary(resolvedPrefix, boundaryCwd).find((segment) =>
-		VCS_METADATA_DIRECTORIES.includes(segment),
-	);
+	const literal = segmentsBelowBoundary(resolvedPrefix, boundaryCwd).find(isVcsMetadataName);
 	if (literal !== undefined) return vcsMetadataBlock(original, literal);
 	if (!isInsideBoundary(resolvedPrefix, boundaryCwd)) return SAFE;
 	for (const segment of globRest.split("/")) {

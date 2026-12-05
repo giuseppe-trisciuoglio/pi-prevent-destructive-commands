@@ -29,6 +29,10 @@ const blockedByBothGates: string[] = [
 	"sudo rm -rf .git",
 	'bash -c "rm -rf .git"',
 	"ls | xargs rm -rf .git",
+	"rm -rf .GIT",
+	"rm -rf .Git/hooks",
+	"rm -rf .G*",
+	"rm -rf .[Gg]it",
 	"rm -rf .g*",
 	"rm -rf .gi?",
 	"rm -rf .*",
@@ -61,6 +65,9 @@ const blockedByWorkdirGuard: string[] = [
 	"truncate -s 0 .git/index",
 	"dd if=/dev/zero of=.git/index",
 	"mv {.git,dist} /tmp/y",
+	"echo x > .GIT/config",
+	"mv .Git x",
+	"dd if=x of=/etc/cron.d/x",
 ];
 
 const allowedByBothGates: string[] = [
@@ -68,6 +75,9 @@ const allowedByBothGates: string[] = [
 	"rm -rf dist",
 	"rm .gitignore",
 	"rm foo.git",
+	"rm foo.GIT",
+	"rm -rf .GITHUB",
+	"rm .Gitkeep",
 	"rm -rf my.git/",
 	"rm -rf .github",
 	"rm -rf *.log",
@@ -96,6 +106,8 @@ const allowedByBothGates: string[] = [
 const allowedByWorkdirGuard: string[] = [
 	"echo x >> .gitignore",
 	"mv .gitignore .gitignore.bak",
+	"dd if=/dev/zero of=/dev/null bs=1M count=1",
+	"dd if=src/a of=dist/b",
 	"cp x .",
 	"mv packages/plain/a .",
 	"chmod -R u+w .",
@@ -128,6 +140,8 @@ const toolCases: Array<[string, string, string, boolean]> = [
 	["write", ".git/hooks/pre-commit", "write .git/hooks/pre-commit", true],
 	["edit", "packages/sub/.git/HEAD", "edit nested .git/HEAD", true],
 	["write", ".hg/hgrc", "write .hg/hgrc", true],
+	["write", ".GIT/config", "write .GIT/config", true],
+	["edit", ".Git/config", "edit .Git/config", true],
 	["write", ".gitignore", "write .gitignore", false],
 	["edit", ".gitattributes", "edit .gitattributes", false],
 	["write", ".gitmodules", "write .gitmodules", false],

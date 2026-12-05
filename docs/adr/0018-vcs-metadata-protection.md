@@ -23,6 +23,11 @@ handling (readable, not writable; see
   working directory is protected: `.git/config`, `packages/sub/.git`,
   `vendor/x/.hg/store`. `.gitignore`, `.gitattributes`, `.github`, `foo.git`
   and `my.git/` do not match.
+- **Case-insensitive names.** Segments are compared case-insensitively, also in
+  the glob matcher (`.GIT`, `.Git/hooks`, `.G*`, `.[Gg]it`), because macOS and
+  Windows file systems treat `.GIT` as `.git`. Git does the same with
+  `core.protectHFS` and `core.protectNTFS`. The match stays exact per segment:
+  `.GITHUB`, `.Gitkeep` and `foo.GIT` are allowed.
 - **Read allowed, everything else blocked.** In `src/rules/path-utils.ts`,
   `isOutsideCwd` blocks every access other than `"read"` (so `"write"` and
   `"redirect"`: deletion, move, copy target, redirect, `chmod`, `truncate`,
@@ -57,7 +62,8 @@ handling (readable, not writable; see
 - **Write targets without a slash.** The workdir guard only analysed tokens that
   look like paths; a bare write operand (`mv .git x`, `chmod -R 000 .git`) is now
   checked as a path too. `dd of=<path>` is checked on the value after `of=`
-  (previously the whole `of=...` word was resolved as a relative file name).
+  (previously the whole `of=...` word was resolved as a relative file name),
+  with `"redirect"` access so that `of=/dev/null` stays a valid discard sink.
 - **Reason.** The block names the path and states that VCS metadata directories
   are read-only for the agent because deleting or altering them loses repository
   history.
@@ -80,3 +86,12 @@ handling (readable, not writable; see
   write target, and the `.git` source is a read.
 - Deleting `packages` when only `packages/sub` is a repository is not detected
   (no directory walk).
+- Commands the workdir guard does not classify as writes are not covered:
+  `touch .git/hooks/x`, `mkdir -p .git/hooks/x`, `sed -i ... .git/config`,
+  `rsync -a evil/ .git/hooks/` and interpreters writing files. This is the same
+  limit as for the installed-skills roots; widening the write classification is
+  a separate change.
+- A glob that expands to a repository root (`rm -rf packages/*`) is not
+  detected, like `rm -rf packages`.
+- Block results carry `kind: "vcs-metadata"` (see `src/rules/types.ts`) so
+  callers decide on the marker, not on the reason wording.

@@ -54,3 +54,34 @@ export function matchLongestSubcommand(parts: string[], table: ReadonlySet<strin
 	}
 	return null;
 }
+
+/** True for global options (`-f`, `--registry`) and cargo `+toolchain` selectors. */
+export function isOption(arg: string): boolean {
+	return arg.startsWith("-") || arg.startsWith("+");
+}
+
+/**
+ * Finds the index of the subcommand after `tokens[start]` that equals `verbs` (a single
+ * verb or any member of a set), or -1.
+ *
+ * Which global options take a separate value is unknown, so a word right
+ * after an option is read both ways: it may be the subcommand (matched
+ * against `verbs`) or the option's value (scanning continues). The first
+ * word that is neither an option nor a possible option value is the real
+ * subcommand; when it is not one of `verbs`, scanning stops. Stops at shell operators.
+ */
+export function findSubcommandIndex(tokens: string[], start: number, verbs: ReadonlySet<string> | string): number {
+	let afterOption = false;
+	for (let j = start; j < tokens.length; j++) {
+		const arg = tokens[j];
+		if (!arg || SHELL_OPERATORS.has(arg)) return -1;
+		if (isOption(arg)) {
+			afterOption = !arg.includes("=");
+			continue;
+		}
+		if (typeof verbs === "string" ? arg === verbs : verbs.has(arg)) return j;
+		if (!afterOption) return -1;
+		afterOption = false;
+	}
+	return -1;
+}

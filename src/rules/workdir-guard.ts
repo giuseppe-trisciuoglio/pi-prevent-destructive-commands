@@ -848,8 +848,11 @@ function checkCommandTokens(
 		const writeOperand = writeTargets.has(i) && !hasShellVariable(token);
 		const pathToken = writeOperand && token.startsWith("of=") ? token.slice("of=".length) : token;
 		if ((looksLikePath(token) || writeOperand) && !checkedAsWord.has(i)) {
+			// `dd of=/dev/null` is a discard sink like `> /dev/null`.
 			const isDiscardSink =
-				redirectTargets.has(i) || (outputOptionTargets.has(i) && !writeTargets.has(i));
+				redirectTargets.has(i) ||
+				(outputOptionTargets.has(i) && !writeTargets.has(i)) ||
+				(writeOperand && token.startsWith("of="));
 			const access: WorkdirAccess = isDiscardSink
 				? "redirect"
 				: writeTargets.has(i)
