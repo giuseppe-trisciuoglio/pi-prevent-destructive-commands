@@ -263,6 +263,13 @@ export const WRAPPER_COMMANDS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * Commands that power off or reboot the host. They are ordinary English words,
+ * so they are only blocked when they are the command being run, never when
+ * they appear as an argument (`grep shutdown src/`).
+ */
+export const POWER_COMMANDS: ReadonlySet<string> = new Set(["shutdown", "reboot", "poweroff", "halt"]);
+
+/**
  * Commands that execute the first non-flag positional argument as a command,
  * given as a quoted string to be re-tokenized (e.g., `watch "rm foo"`).
  */
