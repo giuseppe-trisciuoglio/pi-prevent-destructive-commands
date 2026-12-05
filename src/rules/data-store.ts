@@ -15,6 +15,7 @@ import {
 	SQL_STATEMENT_CLASSES,
 	type SqlClientSpec,
 } from "../config";
+import { isRunAsCommand } from "../cwd-tracking";
 import { isUnresolvable, readPayloadFile, segmentEnd } from "./remote-api";
 import { type CheckResult, SAFE, block } from "./types";
 
@@ -219,7 +220,7 @@ function clientEnd(tokens: readonly string[], start: number): number {
 	return end;
 }
 
-/** Whether the command at `tokens[i]` reads its stdin from a pipe (`... | [sudo] psql`). */
+/** Whether the simple command containing `tokens[i]` reads its stdin from a pipe (`... | [sudo] psql`). */
 function isPipedInto(tokens: readonly string[], i: number): boolean {
 	for (let j = i - 1; j >= 0; j--) {
 		const token = tokens[j]!;
@@ -351,7 +352,7 @@ export function checkSqlClient(tokens: readonly string[], i: number, cwd: string
 
 	// The body of a heredoc on this command line is inspected by the heredoc hook.
 	const hasSource = inputs.inline.length > 0 || inputs.files.length > 0 || inputs.heredoc;
-	if (!hasSource && !inputs.informational && isPipedInto(tokens, i)) {
+	if (!hasSource && !inputs.informational && isRunAsCommand(tokens, i) && isPipedInto(tokens, i)) {
 		return uninspectable(client, "its SQL arrives through a pipe");
 	}
 	return SAFE;

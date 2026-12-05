@@ -51,7 +51,7 @@ is blocked.
    classifier through a new optional callback of `analyzeHeredocCommand`, in addition
    to the unchanged shell analysis of the body. A heredoc that cannot be parsed while
    feeding a SQL client blocks.
-4. **Pipe** (`cat x.sql | psql`, `pg_dump a | psql b`): the content is not statically
+4. **Pipe** (`cat x.sql | psql`, `pg_dump a | psql b`, when the client is the command of its segment): the content is not statically
    visible, so it blocks with a reason telling the agent to pass the SQL with
    `-c`/`-e`/`-f`. A pipe is ignored when another SQL source exists (the client then
    ignores stdin) or the invocation is informational (`psql --version`).
@@ -93,6 +93,11 @@ and on word boundaries, the statement classes:
 - SQL inside application code and migration tools is not inspected.
 - Shell escapes in client meta-commands (`psql -c '\! cmd'`, `sqlite3 db ".shell cmd"`)
   are not detected.
+- The pipe rule applies only when the client is the command word of its pipeline segment
+  (also behind `sudo`/`env`/prefix assignments). A client reached through another program
+  (`cat x.sql | docker exec -i db psql`, `... | kubectl exec -i pod -- psql`,
+  `... | ssh host psql`) is not covered by it; inline SQL and files on such command lines
+  are still inspected.
 - Other clients and helper binaries are not covered: `mariadb`, `mysqladmin drop`,
   `dropdb`, `pgcli`, `mongosh`.
 - Redis commands other than `FLUSHALL`/`FLUSHDB`, and Redis commands arriving on stdin,

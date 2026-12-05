@@ -112,6 +112,25 @@ export const SENSITIVE_FILE_PATTERNS: readonly string[] = [
 ];
 
 // =============================================================================
+// Package Registry Removals
+// =============================================================================
+
+/**
+ * Subcommand path that removes or yanks a published version, per CLI. Each
+ * entry is matched stage by stage (`dotnet` needs `nuget` then `delete`).
+ */
+export const REGISTRY_DESTRUCTIVE_PATHS: ReadonlyMap<string, readonly string[]> = new Map([
+	["npm", ["unpublish"]],
+	["pnpm", ["unpublish"]],
+	["cargo", ["yank"]],
+	["gem", ["yank"]],
+	["dotnet", ["nuget", "delete"]],
+]);
+
+/** CLIs whose yank is reversible with `--undo`, which is therefore allowed. */
+export const REGISTRY_UNDO_COMMANDS: ReadonlySet<string> = new Set(["cargo", "gem"]);
+
+// =============================================================================
 // AWS / Docker Destructive Operations
 // =============================================================================
 
@@ -261,6 +280,13 @@ export const WRAPPER_COMMANDS: ReadonlySet<string> = new Set([
 	"ionice",
 	"time",
 ]);
+
+/**
+ * Commands that power off or reboot the host. They are ordinary English words,
+ * so they are only blocked when they are the command being run, never when
+ * they appear as an argument (`grep shutdown src/`).
+ */
+export const POWER_COMMANDS: ReadonlySet<string> = new Set(["shutdown", "reboot", "poweroff", "halt"]);
 
 /**
  * Commands that execute the first non-flag positional argument as a command,
