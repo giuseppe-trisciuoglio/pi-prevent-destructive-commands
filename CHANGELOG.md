@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - System guard: `crontab -r` (which removes every cron job of the user without confirmation) is now blocked in any position, including `-ri`, `-ru <user>` and `sudo crontab -r`; `crontab -l`, `-e`, `-u <user> -l` and `crontab <file>` stay allowed. See issue #76.
+- Git guard: `git stash drop` / `clear`, `git restore` (blocked unless index-only: `--staged`/`-S` without `--worktree`/`-W`), `git checkout -- <path>` and `git checkout .`, `git reflog delete`, `git prune`, `git push --mirror` / `--prune` and `git remote rm` / `remove` are blocked, also when the git add/commit/push guard is disabled. Safe forms (`git stash list`, `git restore --staged .`, `git checkout main`, `git worktree prune`, `git remote prune`, `git fetch --prune`, `git remote -v`) stay allowed, and the new checks only look at the git command's own arguments (up to the first shell operator). See issue #72.
 
 ### Fixed
 
