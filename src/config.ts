@@ -458,6 +458,13 @@ export const SKILL_ROOT_RELATIVE_PATHS: readonly string[] = [
 ];
 
 /**
+ * Version control metadata directory names. A path segment equal to one of them
+ * (compared case-insensitively) at any depth below the working directory is
+ * read-only for the agent (see `rules/path-utils.ts`).
+ */
+export const VCS_METADATA_DIRECTORIES: readonly string[] = [".git", ".hg", ".svn"];
+
+/**
  * Operatori di redirect che scrivono su file: il token immediatamente
  * successivo è il path di destinazione e va protetto.
  */

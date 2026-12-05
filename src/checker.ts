@@ -150,7 +150,7 @@ function checkFindDelete(
 	const roots = startPaths.length === 0 || skippedLeadingDash ? [...startPaths, "."] : startPaths;
 	for (const root of roots) {
 		const r = forEachCwd((candidate) =>
-			checkPathSensitive(["find", root], 0, "find -delete", candidate, boundaryCwd),
+			checkPathSensitive(["find", root], 0, "find -delete", candidate, boundaryCwd, false, false),
 		);
 		if (r.dangerous) return r;
 	}
