@@ -1,7 +1,7 @@
 /** Detects destructive system commands (`crontab -r`, `shutdown`, ...). */
 
-import { POWER_COMMANDS, SHELL_OPERATORS, WRAPPER_COMMANDS } from "../config";
-import { isCommandPosition } from "../cwd-tracking";
+import { POWER_COMMANDS, SHELL_OPERATORS } from "../config";
+import { isRunAsCommand } from "../cwd-tracking";
 import { type CheckResult, SAFE, block } from "./types";
 
 const CRONTAB_REMOVE_REASON = "crontab -r removes every cron job of the user without confirmation";
@@ -47,19 +47,6 @@ function commandBasename(token: string): string {
 /** Whether the token is a power verb, optionally path-qualified. */
 export function isPowerCommandWord(token: string): boolean {
 	return POWER_COMMANDS.has(commandBasename(token));
-}
-
-/**
- * Whether `tokens[i]` is run as a command: either the command word of its simple
- * command, or anywhere after a wrapper (`sudo -u root poweroff`) because wrapper
- * option values cannot be told apart from the command. Conservative on purpose.
- */
-function isRunAsCommand(tokens: string[], i: number): boolean {
-	if (isCommandPosition(tokens, i)) return true;
-	for (let k = i - 1; k >= 0 && !SHELL_OPERATORS.has(tokens[k]); k--) {
-		if (WRAPPER_COMMANDS.has(tokens[k]) && isCommandPosition(tokens, k)) return true;
-	}
-	return false;
 }
 
 /** Blocks `shutdown`, `reboot`, `poweroff` and `halt` when `tokens[i]` is the command being run. */

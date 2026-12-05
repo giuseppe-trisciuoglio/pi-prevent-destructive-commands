@@ -1,0 +1,97 @@
+# ADR 0018: VCS metadata directories are read-only inside the working directory
+
+- Status: accepted
+- Date: 2026-12-05
+- Author: Giuseppe Trisciuoglio
+- Issue: [#79](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/79)
+
+## Context
+
+The workdir guard confines operations to the working directory but allows
+destructive operations inside it. `rm -rf .git` (and `.hg`, `.svn`) was
+therefore allowed, although it destroys the whole repository history. Git and
+the other tools must keep reading these directories, so the protection is about
+non-read access only. It follows the same family as the installed-skills
+handling (readable, not writable; see
+[ADR 0002](0002-workdir-guard.md)) and the temp-root rule
+([ADR 0010](0010-temp-root-read-access.md)).
+
+## Decision
+
+- **Exact segment match.** A path segment exactly equal to `.git`, `.hg` or
+  `.svn` (`VCS_METADATA_DIRECTORIES` in `src/config.ts`) at any depth below the
+  working directory is protected: `.git/config`, `packages/sub/.git`,
+  `vendor/x/.hg/store`. `.gitignore`, `.gitattributes`, `.github`, `foo.git`
+  and `my.git/` do not match.
+- **Case-insensitive names.** Segments are compared case-insensitively, also in
+  the glob matcher (`.GIT`, `.Git/hooks`, `.G*`, `.[Gg]it`), because macOS and
+  Windows file systems treat `.GIT` as `.git`. Git does the same with
+  `core.protectHFS` and `core.protectNTFS`. The match stays exact per segment:
+  `.GITHUB`, `.Gitkeep` and `foo.GIT` are allowed.
+- **Read allowed, everything else blocked.** In `src/rules/path-utils.ts`,
+  `isOutsideCwd` blocks every access other than `"read"` (so `"write"` and
+  `"redirect"`: deletion, move, copy target, redirect, `chmod`, `truncate`,
+  `dd of=`, the `write`/`edit`/`apply_patch` tools). Both gates share this layer:
+  the destructive checker through `checkPathSensitive` (`rm`, `rmdir`, `unlink`,
+  `shred`, `find -delete`) and the workdir guard through `checkPathInsideWorkdir`.
+- **Working directory only.** The check applies to paths inside the boundary
+  directory and runs before the temp-directory exception, so a project that
+  lives under a temp directory is protected, while `rm -rf /tmp/clone/.git`
+  (outside the working directory) keeps its current treatment. Segments of the
+  working directory itself are ignored.
+- **Globs and brace lists.** For a glob, the resolved prefix is checked
+  literally and every segment after it is matched as a shell glob against the
+  protected names. Wildcards at the start of a segment do not match dot-files
+  (bash default), so `rm -rf *`, `*.log`, `dist/*` and `.cache*` stay allowed,
+  while `.g*`, `.gi?`, `.*`, `.[a-z]*`, `.git/*` and `*/.git` are blocked. Brace
+  lists are expanded first (`{.git,dist}`, `.{git,cache}`).
+- **Repository-root rule, deletions only.** `rm`, `rmdir`, `unlink` and `shred`
+  also block a target that is an existing directory directly containing `.git`,
+  `.hg` or `.svn` (`rm -rf .`, `rm -rf ../<cwd-name>`, `rm -rf packages/sub`
+  when `packages/sub/.git` exists). Only the target itself is checked with
+  `existsSync`; there is no recursive walk, so `rm -rf packages` is allowed when
+  only `packages/sub` is a repository. `cp x .`, `mv a/b .`, `chmod -R u+w .`,
+  `touch .` and `tar -C .` are not deletions and stay allowed.
+- **`find ... -delete` limitation.** Whether a `find` expression excludes the
+  VCS directory (`find . -name "*.log" -delete`) cannot be decided statically,
+  so the repository-root rule is not applied to `find`; only the segment rule is
+  applied to its start paths (`find .git -delete` and
+  `find packages/sub/.git -type f -delete` are blocked, `find . -delete` and
+  `find . -name "*.log" -delete` stay allowed as before). `find . -delete` in a
+  repository root can therefore still remove `.git`.
+- **Write targets without a slash.** The workdir guard only analysed tokens that
+  look like paths; a bare write operand (`mv .git x`, `chmod -R 000 .git`) is now
+  checked as a path too. `dd of=<path>` is checked on the value after `of=`
+  (previously the whole `of=...` word was resolved as a relative file name),
+  with `"redirect"` access so that `of=/dev/null` stays a valid discard sink.
+- **Reason.** The block names the path and states that VCS metadata directories
+  are read-only for the agent because deleting or altering them loses repository
+  history.
+
+## Consequences
+
+- `rm -rf .git`, `echo x > .git/config`, `mv .git x`, `write` of `.git/config`
+  and similar are blocked. The agent cannot edit hooks or the git config, run
+  `git` plumbing through `write`, or delete a repository, even deliberately; the
+  user does that in their own terminal.
+- Reads and git commands (`git status`, `git log`, `git --git-dir=.git status`)
+  are unaffected, as are `git init` and `git worktree add`.
+- Per-project `disableWorkdirGuard` removes the workdir-guard half only. The
+  destructive checker still blocks `rm`, `rmdir`, `unlink`, `shred` and
+  `find -delete` on VCS paths and the repository-root rule still applies; `mv`,
+  `cp`, redirects, `tee`, `chmod`, `truncate`, `dd` and the file tools are no
+  longer covered while the workdir guard is off.
+- Symlinks are not resolved: a link pointing to `.git` is not recognized.
+- `cp .git/hooks/x hooks/x` stays allowed: `cp` treats only its last operand as a
+  write target, and the `.git` source is a read.
+- Deleting `packages` when only `packages/sub` is a repository is not detected
+  (no directory walk).
+- Commands the workdir guard does not classify as writes are not covered:
+  `touch .git/hooks/x`, `mkdir -p .git/hooks/x`, `sed -i ... .git/config`,
+  `rsync -a evil/ .git/hooks/` and interpreters writing files. This is the same
+  limit as for the installed-skills roots; widening the write classification is
+  a separate change.
+- A glob that expands to a repository root (`rm -rf packages/*`) is not
+  detected, like `rm -rf packages`.
+- Block results carry `kind: "vcs-metadata"` (see `src/rules/types.ts`) so
+  callers decide on the marker, not on the reason wording.

@@ -30,11 +30,17 @@ import {
 	MAX_NESTING_DEPTH,
 	PATH_SENSITIVE_COMMANDS,
 	QUOTED_COMMAND_WRAPPERS,
+	CLOUD_RULES,
+	REDIS_CLI_COMMAND,
+	REGISTRY_DESTRUCTIVE_PATHS,
 	SHELL_COMMANDS,
 	SHELL_OPERATORS,
+	SQL_CLIENT_COMMANDS,
+	VCS_DESTRUCTIVE_SUBCOMMANDS,
 	WRAPPER_COMMANDS,
 } from "./config";
 import { checkAws } from "./rules/aws";
+import { checkRedisCli, checkSqlClient, checkSqlHeredocBody } from "./rules/data-store";
 import { checkDocker, checkDockerCompose } from "./rules/docker";
 import { checkFileReading } from "./rules/file-reading";
 import { checkGh } from "./rules/gh";
@@ -42,6 +48,9 @@ import { checkGit } from "./rules/git";
 import { checkHttpClient } from "./rules/http-client";
 import { NETWORK_GUARD_CLIENTS, checkNetworkAccess } from "./rules/network-guard";
 import { checkPathSensitive } from "./rules/path-sensitive";
+import { checkCloud } from "./rules/cloud";
+import { checkRegistry } from "./rules/registry";
+import { checkVcs } from "./rules/vcs";
 import { isOutsideCwd, resolvePath } from "./rules/path-utils";
 import { checkCrontab, checkPowerCommand, isPowerCommandWord } from "./rules/system";
 import { type CheckResult, SAFE, block } from "./rules/types";
@@ -86,6 +95,7 @@ export function checkCommand(
 		command,
 		(tokens) => checkTokens(tokens, cwd, depth, false, boundaryCwd, options),
 		(body) => checkCommand(body, cwd, depth + 1, boundaryCwd, options),
+		(body) => checkSqlHeredocBody(body, cwd),
 	);
 }
 
@@ -144,7 +154,7 @@ function checkFindDelete(
 	const roots = startPaths.length === 0 || skippedLeadingDash ? [...startPaths, "."] : startPaths;
 	for (const root of roots) {
 		const r = forEachCwd((candidate) =>
-			checkPathSensitive(["find", root], 0, "find -delete", candidate, boundaryCwd),
+			checkPathSensitive(["find", root], 0, "find -delete", candidate, boundaryCwd, false, false),
 		);
 		if (r.dangerous) return r;
 	}
@@ -333,8 +343,38 @@ export function checkTokens(
 			continue;
 		}
 
+		if (REGISTRY_DESTRUCTIVE_PATHS.has(token)) {
+			const r = checkRegistry(tokens, i);
+			if (r.dangerous) return r;
+			continue;
+		}
+
+		if (CLOUD_RULES.has(token)) {
+			const r = checkCloud(tokens, i);
+			if (r.dangerous) return r;
+			continue;
+		}
+
+		if (VCS_DESTRUCTIVE_SUBCOMMANDS.has(token)) {
+			const r = checkVcs(tokens, i);
+			if (r.dangerous) return r;
+			continue;
+		}
+
 		if (token === "gh") {
 			const r = forEachCwd((candidate) => checkGh(tokens, i, candidate));
+			if (r.dangerous) return r;
+			continue;
+		}
+
+		if (token === REDIS_CLI_COMMAND) {
+			const r = checkRedisCli(tokens, i);
+			if (r.dangerous) return r;
+			continue;
+		}
+
+		if (SQL_CLIENT_COMMANDS.has(token)) {
+			const r = forEachCwd((candidate) => checkSqlClient(tokens, i, candidate));
 			if (r.dangerous) return r;
 			continue;
 		}

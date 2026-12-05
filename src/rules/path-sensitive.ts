@@ -1,8 +1,14 @@
 /** Detects path-sensitive commands (`rm`, `rmdir`, ...) targeting paths outside the cwd. */
 
 import { SHELL_OPERATORS } from "../config";
-import { isOutsideCwd, isSystemTempRoot, resolvePath } from "./path-utils";
+import { isOutsideCwd, isRepositoryRoot, isSystemTempRoot, isVcsMetadataBlock, resolvePath } from "./path-utils";
 import { type CheckResult, SAFE, block } from "./types";
+
+/** `true` when `resolved` is the working directory or below it. */
+function isWithinBoundary(resolved: string, boundaryCwd: string): boolean {
+	const root = boundaryCwd.length > 1 ? boundaryCwd.replace(/\/+$/, "") : boundaryCwd;
+	return resolved === root || resolved.startsWith(root === "/" ? "/" : `${root}/`);
+}
 
 /**
  * @param resolveCwd Directory relative targets resolve against (tracks a preceding `cd`).
@@ -11,6 +17,9 @@ import { type CheckResult, SAFE, block } from "./types";
  *   delegation: if no explicit target token is found, the real arguments arrive via
  *   stdin at runtime and can't be statically verified, so that case is blocked too
  *   instead of being treated as a harmless no-op.
+ * @param protectRepositoryRoot Block deleting a directory that directly contains `.git`, `.hg`
+ *   or `.svn`. `find -delete` opts out: whether its expression excludes the VCS directory cannot
+ *   be decided statically (see ADR 0018).
  */
 export function checkPathSensitive(
 	tokens: string[],
@@ -19,6 +28,7 @@ export function checkPathSensitive(
 	resolveCwd: string,
 	boundaryCwd: string = resolveCwd,
 	stdinArgs = false,
+	protectRepositoryRoot = true,
 ): CheckResult {
 	let j = i + 1;
 	let hasExplicitTarget = false;
@@ -41,6 +51,12 @@ export function checkPathSensitive(
 			);
 		}
 		const r = isOutsideCwd(arg, resolveCwd, boundaryCwd, "write");
+		if (isVcsMetadataBlock(r)) return block(`${JSON.stringify(token)} targets ${r.reason}`);
+		if (!r.dangerous && protectRepositoryRoot && resolvedTarget !== null && isWithinBoundary(resolvedTarget, boundaryCwd) && isRepositoryRoot(resolvedTarget)) {
+			return block(
+				`${JSON.stringify(token)} targets ${JSON.stringify(arg)}, a repository root that directly contains VCS metadata (.git, .hg or .svn) — VCS metadata directories are read-only for the agent because deleting them loses repository history`,
+			);
+		}
 		if (r.dangerous) {
 			return block(
 				`${JSON.stringify(token)} targets a path outside the working directory — ${r.reason}`,

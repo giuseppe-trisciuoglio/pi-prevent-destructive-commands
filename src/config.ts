@@ -112,6 +112,98 @@ export const SENSITIVE_FILE_PATTERNS: readonly string[] = [
 ];
 
 // =============================================================================
+// Non-git Version Control
+// =============================================================================
+
+/**
+ * Destructive subcommands per non-git VCS CLI, including documented aliases
+ * (`svn del`/`remove`/`rm`, `hg clean`, `fossil delete`).
+ */
+export const VCS_DESTRUCTIVE_SUBCOMMANDS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+	["svn", new Set(["delete", "del", "remove", "rm", "revert"])],
+	["hg", new Set(["strip", "purge", "clean", "rollback"])],
+	["p4", new Set(["obliterate", "delete"])],
+	["fossil", new Set(["rm", "delete", "purge"])],
+]);
+
+/** What each destructive subcommand loses, keyed by `<cli> <canonical subcommand>`. */
+export const VCS_SUBCOMMAND_EFFECTS: ReadonlyMap<string, string> = new Map([
+	["svn delete", "files are deleted from the working copy or repository"],
+	["svn revert", "local changes are discarded"],
+	["hg strip", "history is removed"],
+	["hg purge", "untracked files are deleted"],
+	["hg rollback", "the last transaction is undone and history is removed"],
+	["p4 obliterate", "files and history are permanently removed from the depot"],
+	["p4 delete", "files are deleted from the depot"],
+	["fossil rm", "files are removed from the checkout"],
+	["fossil purge", "history is permanently removed"],
+]);
+
+/** Maps a documented alias to the subcommand name used in {@link VCS_SUBCOMMAND_EFFECTS}. */
+export const VCS_SUBCOMMAND_ALIASES: ReadonlyMap<string, string> = new Map([
+	["svn del", "svn delete"],
+	["svn remove", "svn delete"],
+	["svn rm", "svn delete"],
+	["hg clean", "hg purge"],
+	["fossil delete", "fossil rm"],
+]);
+
+// =============================================================================
+// Package Registry Removals
+// =============================================================================
+
+/**
+ * Subcommand path that removes or yanks a published version, per CLI. Each
+ * entry is matched stage by stage (`dotnet` needs `nuget` then `delete`).
+ */
+export const REGISTRY_DESTRUCTIVE_PATHS: ReadonlyMap<string, readonly string[]> = new Map([
+	["npm", ["unpublish"]],
+	["pnpm", ["unpublish"]],
+	["cargo", ["yank"]],
+	["gem", ["yank"]],
+	["dotnet", ["nuget", "delete"]],
+]);
+
+/** CLIs whose yank is reversible with `--undo`, which is therefore allowed. */
+export const REGISTRY_UNDO_COMMANDS: ReadonlySet<string> = new Set(["cargo", "gem"]);
+
+// =============================================================================
+// Destructive IaC / Cloud CLIs
+// =============================================================================
+
+/** How a cloud CLI's destructive verb is found among the command's arguments. */
+export interface CloudRule {
+	/** Stages of the option-aware subcommand scan (`fly` needs `apps` then `destroy`). Empty for word rules. */
+	readonly path: readonly ReadonlySet<string>[];
+	/** Match the bare word `delete` among the command's own words (gcloud/az, whose command groups vary in depth). */
+	readonly deleteWord?: boolean;
+	/** `apply` with this flag (`-destroy` / `--destroy`) is `destroy` in disguise (terraform/tofu). */
+	readonly applyDestroyFlag?: boolean;
+	/** What the command destroys, for the block reason. */
+	readonly effect: string;
+}
+
+const DESTROY: ReadonlySet<string> = new Set(["destroy"]);
+
+/** Destructive-verb rules per cloud / IaC CLI, keyed by the command word. */
+export const CLOUD_RULES: ReadonlyMap<string, CloudRule> = new Map<string, CloudRule>([
+	["terraform", { path: [DESTROY], applyDestroyFlag: true, effect: "destroys every resource managed by the Terraform state" }],
+	["tofu", { path: [DESTROY], applyDestroyFlag: true, effect: "destroys every resource managed by the OpenTofu state" }],
+	["pulumi", { path: [DESTROY], effect: "destroys every resource of the Pulumi stack" }],
+	["cdk", { path: [DESTROY], effect: "destroys the deployed CloudFormation stacks" }],
+	["serverless", { path: [new Set(["remove"])], effect: "removes the deployed Serverless service and its resources" }],
+	["sls", { path: [new Set(["remove"])], effect: "removes the deployed Serverless service and its resources" }],
+	["wrangler", { path: [new Set(["delete"])], effect: "deletes the deployed Cloudflare Worker" }],
+	["fly", { path: [new Set(["apps"]), DESTROY], effect: "destroys the Fly.io app and its machines" }],
+	["flyctl", { path: [new Set(["apps"]), DESTROY], effect: "destroys the Fly.io app and its machines" }],
+	["vercel", { path: [new Set(["rm", "remove"])], effect: "removes Vercel projects or deployments" }],
+	["kubectl", { path: [new Set(["delete"])], effect: "deletes Kubernetes resources from the cluster" }],
+	["helm", { path: [new Set(["uninstall", "delete", "un", "del"])], effect: "uninstalls the Helm release and deletes its resources" }],
+	["gcloud", { path: [], deleteWord: true, effect: "deletes Google Cloud resources" }],
+	["az", { path: [], deleteWord: true, effect: "deletes Azure resources" }],
+]);
+
+// =============================================================================
 // AWS / Docker Destructive Operations
 // =============================================================================
 
@@ -391,41 +483,7 @@ export const ENABLE_SENSITIVE_FILE_CHECK = false;
 /** Maximum nesting depth before considering the command obfuscated. */
 export const MAX_NESTING_DEPTH = 5;
 
-// ─── Protezione path in scrittura ────────────────────────────────────────────
-
-/**
- * Path (relativi alla working directory) protetti dalla scrittura: nessuno
- * strumento di scrittura (write/edit/apply_patch) né comando bash deve
- * modificarli, sovrascriverli o crearli. Pensati per asset immutabili come le
- * documentazione immutabile. Il match è per prefisso normalizzato contro
- * il cwd: qualunque path che risolva sotto uno di questi viene bloccato.
- */
-export const WRITE_PROTECTED_PATHS: readonly string[] = ["docs/specs/guards"];
-
-/**
- * Se `true`, attiva la protezione in scrittura dei path in
- * WRITE_PROTECTED_PATHS sia per i tool di scrittura che per i comandi bash.
- */
-export const ENABLE_WRITE_PROTECTION = true;
-
-/**
- * Comandi bash che scrivono/sovrascrivono/modificano file: i loro argomenti
- * path vengono validati contro WRITE_PROTECTED_PATHS. Il controllo è su tutti
- * gli argomenti non-flag (conservativo: blocca anche se il path protetto è la
- * sorgente di una `cp`, per stare sul sicuro).
- */
-export const WRITE_COMMANDS: ReadonlySet<string> = new Set([
-	"cp",
-	"mv",
-	"install",
-	"tee",
-	"truncate",
-	"dd",
-	"chmod",
-	"chown",
-	"chgrp",
-	"ln",
-]);
+// ─── Read-only locations and write redirects ─────────────────────────────────
 
 /**
  * Directory delle skill installate, fuori dalla workdir di qualsiasi progetto.
@@ -439,6 +497,13 @@ export const SKILL_ROOT_RELATIVE_PATHS: readonly string[] = [
 ];
 
 /**
+ * Version control metadata directory names. A path segment equal to one of them
+ * (compared case-insensitively) at any depth below the working directory is
+ * read-only for the agent (see `rules/path-utils.ts`).
+ */
+export const VCS_METADATA_DIRECTORIES: readonly string[] = [".git", ".hg", ".svn"];
+
+/**
  * Operatori di redirect che scrivono su file: il token immediatamente
  * successivo è il path di destinazione e va protetto.
  */
@@ -450,3 +515,118 @@ export const WRITE_REDIRECT_OPERATORS: ReadonlySet<string> = new Set([
 	"&>",
 	"&>>",
 ]);
+
+// =============================================================================
+// Data-store guards (redis-cli, psql, mysql, sqlite3)
+// =============================================================================
+
+/** The Redis CLI binary. */
+export const REDIS_CLI_COMMAND = "redis-cli";
+
+/** Redis commands that wipe data; matched case-insensitively as the command word of `redis-cli`. */
+export const REDIS_DESTRUCTIVE_COMMANDS: ReadonlySet<string> = new Set(["FLUSHALL", "FLUSHDB"]);
+
+/** How one SQL command-line client receives SQL and which options consume a value. */
+export interface SqlClientSpec {
+	/** Short option letters whose value is SQL text (`-c`, `-e`). */
+	inlineShort: string;
+	/** Long option names whose value is SQL text. */
+	inlineLong: readonly string[];
+	/** Short option letters whose value is a SQL file (`-f`). */
+	fileShort: string;
+	/** Long option names whose value is a SQL file. */
+	fileLong: readonly string[];
+	/** Other short option letters that take a value (attached or the next token). */
+	valueShort: string;
+	/** Short option letters whose value may only be attached (mysql `-p` takes its password attached, never as the next token). */
+	attachedOnlyShort: string;
+	/** Other long option names that take a separate value. */
+	valueLong: ReadonlySet<string>;
+	/** Options that only print information: no SQL is read from stdin. */
+	infoFlags: ReadonlySet<string>;
+	/** `true` when every option is spelled with a single dash and no clusters exist (`sqlite3 -cmd`). */
+	singleDashLong: boolean;
+	/** `true` when positionals after the first (the database file) are SQL or dot-commands. */
+	positionalSql: boolean;
+}
+
+/** SQL clients inspected for destructive statements, keyed by command name. */
+export const SQL_CLIENTS: Readonly<Record<string, SqlClientSpec>> = {
+	psql: {
+		inlineShort: "c",
+		inlineLong: ["command"],
+		fileShort: "f",
+		fileLong: ["file"],
+		valueShort: "dFhLopPRTUv",
+		attachedOnlyShort: "",
+		valueLong: new Set([
+			"dbname",
+			"host",
+			"port",
+			"username",
+			"output",
+			"log-file",
+			"field-separator",
+			"record-separator",
+			"pset",
+			"set",
+			"variable",
+			"table-attr",
+		]),
+		infoFlags: new Set(["-l", "--list", "-V", "--version", "-?", "--help"]),
+		singleDashLong: false,
+		positionalSql: false,
+	},
+	mysql: {
+		inlineShort: "e",
+		inlineLong: ["execute", "init-command"],
+		fileShort: "",
+		fileLong: [],
+		valueShort: "uhPDSO",
+		attachedOnlyShort: "p",
+		valueLong: new Set(["user", "host", "port", "database", "socket", "default-character-set", "protocol"]),
+		infoFlags: new Set(["-V", "--version", "-?", "--help", "-I"]),
+		singleDashLong: false,
+		positionalSql: false,
+	},
+	sqlite3: {
+		inlineShort: "",
+		inlineLong: ["cmd"],
+		fileShort: "",
+		fileLong: ["init"],
+		valueShort: "",
+		attachedOnlyShort: "",
+		valueLong: new Set(["newline", "separator", "nullvalue", "vfs", "mmap", "maxsize", "key", "hexkey", "heap"]),
+		infoFlags: new Set(["-version", "--version", "-help", "--help"]),
+		singleDashLong: true,
+		positionalSql: true,
+	},
+};
+
+/** Command names of the SQL clients in `SQL_CLIENTS`. */
+export const SQL_CLIENT_COMMANDS: ReadonlySet<string> = new Set(Object.keys(SQL_CLIENTS));
+
+/** A class of destructive SQL statement recognised by keyword (see `rules/data-store.ts`). */
+export interface SqlStatementClass {
+	label: string;
+	/** Matches the neutralised statement text (comments, strings and quoted identifiers removed). */
+	pattern: RegExp;
+	/** When it matches the same statement, the statement is restricted and allowed. */
+	allowedWhen?: RegExp;
+}
+
+/**
+ * Destructive statement classes: `DROP` anywhere, `TRUNCATE` as a keyword (not the
+ * `TRUNCATE(x, n)` function) and `DELETE` without a `WHERE` clause. `DELETE` counts
+ * only when it starts a statement or is followed by `FROM`, so `ON DELETE CASCADE`
+ * and `GRANT DELETE` stay allowed.
+ */
+export const SQL_STATEMENT_CLASSES: readonly SqlStatementClass[] = [
+	{ label: "DROP statement", pattern: /\bDROP\b/i },
+	{ label: "TRUNCATE statement", pattern: /\bTRUNCATE\b(?!\s*\()/i },
+	{
+		label: "unrestricted DELETE (no WHERE clause)",
+		pattern: /^[\s(]*DELETE\b|\bDELETE\s+FROM\b/i,
+		allowedWhen: /\bWHERE\b/i,
+	},
+];
