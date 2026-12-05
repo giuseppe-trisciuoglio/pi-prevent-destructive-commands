@@ -1,4 +1,4 @@
-import { HEREDOC_EXECUTOR_COMMANDS, SHELL_OPERATORS } from "./config";
+import { HEREDOC_EXECUTOR_COMMANDS, SHELL_OPERATORS, SQL_CLIENT_COMMANDS } from "./config";
 import { extractHeredocs } from "./heredoc";
 import { forEachPositionalArg } from "./rules/args";
 import { type CheckResult, SAFE } from "./rules/types";
@@ -78,14 +78,25 @@ export function createCommandTokenCursor<T>(
 	};
 }
 
+/**
+ * @param analyzeSqlBody Inspects a heredoc body as SQL when the command line carries a
+ *   SQL client (`psql <<EOF`). Called with `null` when the heredoc could not be parsed
+ *   but the command line still redirects a heredoc into a SQL client.
+ */
 export function analyzeHeredocCommand(
 	command: string,
 	analyzeTokens: (tokens: string[]) => CheckResult,
 	analyzeBody: (body: string) => CheckResult,
+	analyzeSqlBody?: (body: string | null) => CheckResult,
 ): CheckResult {
 	const extraction = extractHeredocs(command);
 	if (extraction === null) {
-		return analyzeTokens(tokenize(command));
+		const tokens = tokenize(command);
+		const result = analyzeTokens(tokens);
+		if (result.dangerous || analyzeSqlBody === undefined) return result;
+		return tokens.includes("<<") && tokens.some((token) => SQL_CLIENT_COMMANDS.has(token))
+			? analyzeSqlBody(null)
+			: result;
 	}
 
 	const lineTokens = tokenize(extraction.text);
@@ -95,6 +106,13 @@ export function analyzeHeredocCommand(
 	if (extraction.bodies.length > 0 && lineTokens.some((token) => HEREDOC_EXECUTOR_COMMANDS.has(token))) {
 		for (const body of extraction.bodies) {
 			const bodyResult = analyzeBody(body);
+			if (bodyResult.dangerous) return bodyResult;
+		}
+	}
+
+	if (analyzeSqlBody !== undefined && lineTokens.some((token) => SQL_CLIENT_COMMANDS.has(token))) {
+		for (const body of extraction.bodies) {
+			const bodyResult = analyzeSqlBody(body);
 			if (bodyResult.dangerous) return bodyResult;
 		}
 	}

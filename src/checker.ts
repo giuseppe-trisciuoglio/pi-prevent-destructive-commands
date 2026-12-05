@@ -30,11 +30,14 @@ import {
 	MAX_NESTING_DEPTH,
 	PATH_SENSITIVE_COMMANDS,
 	QUOTED_COMMAND_WRAPPERS,
+	REDIS_CLI_COMMAND,
 	SHELL_COMMANDS,
 	SHELL_OPERATORS,
+	SQL_CLIENT_COMMANDS,
 	WRAPPER_COMMANDS,
 } from "./config";
 import { checkAws } from "./rules/aws";
+import { checkRedisCli, checkSqlClient, checkSqlHeredocBody } from "./rules/data-store";
 import { checkDocker, checkDockerCompose } from "./rules/docker";
 import { checkFileReading } from "./rules/file-reading";
 import { checkGh } from "./rules/gh";
@@ -86,6 +89,7 @@ export function checkCommand(
 		command,
 		(tokens) => checkTokens(tokens, cwd, depth, false, boundaryCwd, options),
 		(body) => checkCommand(body, cwd, depth + 1, boundaryCwd, options),
+		(body) => checkSqlHeredocBody(body, cwd),
 	);
 }
 
@@ -329,6 +333,18 @@ export function checkTokens(
 
 		if (token === "gh") {
 			const r = forEachCwd((candidate) => checkGh(tokens, i, candidate));
+			if (r.dangerous) return r;
+			continue;
+		}
+
+		if (token === REDIS_CLI_COMMAND) {
+			const r = checkRedisCli(tokens, i);
+			if (r.dangerous) return r;
+			continue;
+		}
+
+		if (SQL_CLIENT_COMMANDS.has(token)) {
+			const r = forEachCwd((candidate) => checkSqlClient(tokens, i, candidate));
 			if (r.dangerous) return r;
 			continue;
 		}
