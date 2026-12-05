@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - System guard: `crontab -r` (which removes every cron job of the user without confirmation) is now blocked in any position, including `-ri`, `-ru <user>` and `sudo crontab -r`; `crontab -l`, `-e`, `-u <user> -l` and `crontab <file>` stay allowed. See issue #76.
+- Registry guard: `npm unpublish`, `pnpm unpublish`, `cargo yank`, `gem yank` and `dotnet nuget delete` are now blocked, since they remove or yank published versions from the public registry. Global options before the subcommand (`npm --registry <url> unpublish`, `cargo +nightly yank`) do not hide it; the restoring `cargo yank --undo` and `gem yank --undo` forms and `npm publish`, `cargo publish`, `gem push` stay allowed. See issue #74.
 
 ### Fixed
 
