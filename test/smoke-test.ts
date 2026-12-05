@@ -155,6 +155,28 @@ const cases: CheckCase[] = [
 	},
 	{ command: 'watch "rm /etc/passwd"', expectBlocked: true },
 
+	// ─── System commands (crontab) ────────────────────────────────────────────
+	{ command: "crontab -r", expectBlocked: true },
+	{ command: "crontab -r -u bob", expectBlocked: true },
+	{ command: "crontab -u bob -r", expectBlocked: true },
+	{ command: "crontab -ri", expectBlocked: true },
+	{ command: "crontab -ir", expectBlocked: true },
+	{ command: "crontab -ru bob", expectBlocked: true },
+	{ command: "sudo crontab -r", expectBlocked: true, note: "wrapper" },
+	{ command: 'bash -c "crontab -r"', expectBlocked: true, note: "nested shell" },
+	{ command: "echo ok && crontab -r", expectBlocked: true },
+	{ command: "crontab -l", expectBlocked: false },
+	{ command: "crontab -e", expectBlocked: false },
+	{ command: "crontab mycron.txt", expectBlocked: false, note: "install from file" },
+	{ command: "crontab -u bob -l", expectBlocked: false },
+	{ command: "crontab -", expectBlocked: false, note: "install from stdin" },
+	{ command: "crontab -l | grep -r foo .", expectBlocked: false, note: "-r belongs to grep" },
+	{ command: "crontab -u robert -l", expectBlocked: false, note: "r in user name" },
+	{ command: "crontab -urobert -l", expectBlocked: false, note: "attached user name" },
+	{ command: "crontab -l -u r", expectBlocked: false, note: "-u value is not a flag" },
+	{ command: "crontab r", expectBlocked: false, note: "file literally named r" },
+	{ command: "crontab -- -r", expectBlocked: false, note: "operand after --" },
+
 	// ─── Pipelines and concatenations ─────────────────────────────────────────
 	{ command: "echo hi && git reset --hard", expectBlocked: true },
 	{ command: "ls; rm /etc/passwd; echo done", expectBlocked: true },
