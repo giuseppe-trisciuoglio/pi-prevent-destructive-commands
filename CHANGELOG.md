@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- System guard: `crontab -r` (which removes every cron job of the user without confirmation) is now blocked in any position, including `-ri`, `-ru <user>` and `sudo crontab -r`; `crontab -l`, `-e`, `-u <user> -l` and `crontab <file>` stay allowed. See issue #76.
+
 ### Fixed
 
 - The legacy standalone `docker-compose` binary is now checked like `docker compose`: `docker-compose down -v` and `docker-compose rm` (with or without `-f`) are blocked, while `docker-compose down`, `up`, `ps` and `logs` stay allowed. See issue #75.

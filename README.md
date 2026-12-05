@@ -39,6 +39,7 @@ All rules are defined in [`src/config.ts`](src/config.ts) and can be customized.
 | **rm / path-sensitive** | `rm`, `rmdir`, `shred`, `unlink` targeting paths **outside** the working directory (e.g., `/etc`, `~`, `..`). Targets inside cwd are allowed. |
 | **find outside cwd** | `find` whose search root is **outside** the working directory (e.g., `find /etc`, `find ~`, `find ..`). Search roots inside cwd are allowed; `-exec` payloads are analyzed recursively as before. |
 | **Destructive Docker** | `docker rm` / `rmi`, `docker container/image/volume/network rm`, `docker * prune`, `docker compose down -v`, `docker compose rm` (and the legacy `docker-compose` binary), `docker context rm`, `docker swarm leave --force` |
+| **System commands** | `crontab -r` (removes all cron jobs of the user) |
 | **Destructive GitHub CLI** | `gh api` with method `DELETE` in any spelling (`-X DELETE`, `-XDELETE`, `-X=DELETE`, `--method[=]DELETE`, any case) or with a method that cannot be resolved statically (`-X "$M"`), destructive GraphQL mutations via `gh api graphql` (`delete*`, `remove*`, `archive*`, `transfer*`, `updateRefs`; inline queries, `-F query=@file`, `--input file`, and uninspectable payloads), `gh repo delete` / `rename`, `gh release delete`, `gh gist delete`, `gh secret delete`, `gh variable delete`, `gh label delete`, `gh workflow disable`, `gh run delete`, `gh pr close --delete-branch` / `-d` (unmerged branch; `gh pr merge -d` stays allowed) |
 | **Destructive GitHub API requests** | `curl`, `wget`, HTTPie (`http`/`https`) and `xh`/`xhs` sending `DELETE` (or an unresolvable method) to `api.github.com`, `uploads.github.com` or `*.githubusercontent.com`, or to a variable URL with an injected GitHub token (`$(gh auth token)`, `$GH_TOKEN`); destructive GraphQL mutations posted to `api.github.com/graphql`. Read-only requests are allowed (see `docs/adr/0009-effect-based-remote-deletion.md`) |
 | **MCP tool calls** | Any tool named `mcp__<server>__<tool>`, `list_mcp_resources`, `list_mcp_resource_templates`, `read_mcp_resource` and the `mcp` proxy tool *(see MCP Guard and the per-project opt-out below)* |
@@ -254,6 +255,7 @@ prevent-destructive-commands/
 │       ├── git.ts             # git reset --hard, push --force, ...
 │       ├── docker.ts          # docker rm, system prune, ...
 │       ├── aws.ts             # aws s3 rm, ec2 terminate-instances, ...
+│       ├── system.ts          # crontab -r, ...
 │       ├── file-reading.ts    # sensitive file read detection
 │       ├── path-sensitive.ts  # rm/rmdir/... outside-cwd detection
 │       ├── network-guard.ts   # curl/wget requests to non-loopback hosts

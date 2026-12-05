@@ -43,6 +43,7 @@ import { checkHttpClient } from "./rules/http-client";
 import { NETWORK_GUARD_CLIENTS, checkNetworkAccess } from "./rules/network-guard";
 import { checkPathSensitive } from "./rules/path-sensitive";
 import { isOutsideCwd, resolvePath } from "./rules/path-utils";
+import { checkCrontab } from "./rules/system";
 import { type CheckResult, SAFE, block } from "./rules/types";
 
 export type { CheckResult };
@@ -250,6 +251,12 @@ export function checkTokens(
 
 		if (token === "docker-compose") {
 			const r = checkDockerCompose(tokens, i);
+			if (r.dangerous) return r;
+			continue;
+		}
+
+		if (token === "crontab") {
+			const r = checkCrontab(tokens, i);
 			if (r.dangerous) return r;
 			continue;
 		}
