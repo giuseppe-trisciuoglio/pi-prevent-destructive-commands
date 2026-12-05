@@ -144,6 +144,16 @@ const empty = makeProject();
 	check("guards off → git stash list | grep drop allowed", isBlocked("git stash list | grep drop", empty, false), false);
 	check("guards off → git remote -v && rm x allowed", isBlocked("git remote -v && rm x", empty, false), false);
 	check("guards off → git restore --staged . && ls . allowed", isBlocked("git restore --staged . && ls .", empty, false), false);
+	check("guards off → git restore -sSTAGING file.ts blocked", isBlocked("git restore -sSTAGING file.ts", empty, false), true);
+	check("guards off → git restore -sMASTER . blocked", isBlocked("git restore -sMASTER .", empty, false), true);
+	check("guards off → git restore -s HEAD . blocked", isBlocked("git restore -s HEAD .", empty, false), true);
+	check("guards off → git restore -SW . blocked", isBlocked("git restore -SW .", empty, false), true);
+	check("guards off → git restore -WS . blocked", isBlocked("git restore -WS .", empty, false), true);
+	check("guards off → git restore -s -S file.ts blocked", isBlocked("git restore -s -S file.ts", empty, false), true);
+	check("guards off → git restore -SsWIP file.ts allowed", isBlocked("git restore -SsWIP file.ts", empty, false), false);
+	check("guards off → git restore -S -sSTAGING file.ts allowed", isBlocked("git restore -S -sSTAGING file.ts", empty, false), false);
+	check("guards off → git restore -s HEAD --staged . allowed", isBlocked("git restore -s HEAD --staged .", empty, false), false);
+	check("guards off → git restore --source HEAD --staged . allowed", isBlocked("git restore --source HEAD --staged .", empty, false), false);
 	check("guards off → git reset --hard still blocked", isBlocked("git reset --hard", empty, false), true);
 
 	// Add an unrelated key, then toggle on: the key must survive.

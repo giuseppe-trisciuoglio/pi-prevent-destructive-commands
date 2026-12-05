@@ -81,6 +81,16 @@ const cases: CheckCase[] = [
 	{ command: "git stash list | grep drop", expectBlocked: false },
 	{ command: "git remote -v && rm x", expectBlocked: false },
 	{ command: "git restore --staged . && ls .", expectBlocked: false },
+	{ command: "git restore -sSTAGING file.ts", expectBlocked: true },
+	{ command: "git restore -sMASTER .", expectBlocked: true },
+	{ command: "git restore -s HEAD .", expectBlocked: true },
+	{ command: "git restore -SW .", expectBlocked: true },
+	{ command: "git restore -WS .", expectBlocked: true },
+	{ command: "git restore -s -S file.ts", expectBlocked: true },
+	{ command: "git restore -SsWIP file.ts", expectBlocked: false },
+	{ command: "git restore -S -sSTAGING file.ts", expectBlocked: false },
+	{ command: "git restore -s HEAD --staged .", expectBlocked: false },
+	{ command: "git restore --source HEAD --staged .", expectBlocked: false },
 
 	// ─── Git add/commit (flag enabled) ────────────────────────────────────────
 	{ command: "git add .", expectBlocked: true },

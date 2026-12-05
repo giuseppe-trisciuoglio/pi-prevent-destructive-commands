@@ -178,14 +178,26 @@ function firstPositional(args: string[]): string | undefined {
 function restoreTouchesWorktree(args: string[]): boolean {
 	let staged = false;
 	let worktree = false;
-	for (const arg of args) {
+	for (let k = 0; k < args.length; k++) {
+		const arg = args[k]!;
 		if (arg === "--") break;
 		if (arg === "--staged") staged = true;
+		// `--source <tree>`: the next token is a value, not an option.
+		else if (arg === "--source") k++;
 		// git accepts unambiguous long-option abbreviations (`--w`, `--work`, ...).
 		else if (/^--w(o(r(k(t(r(ee?)?)?)?)?)?)?$/.test(arg)) worktree = true;
 		else if (/^-[A-Za-z]+$/.test(arg)) {
-			if (arg.includes("S")) staged = true;
-			if (arg.includes("W")) worktree = true;
+			// Scan the cluster left to right: `-s` takes a value, so everything
+			// after it is the source tree name (`-sSTAGING`), not flags.
+			for (let c = 1; c < arg.length; c++) {
+				const flag = arg[c];
+				if (flag === "S") staged = true;
+				else if (flag === "W") worktree = true;
+				else if (flag === "s") {
+					if (c === arg.length - 1) k++; // value is the next token
+					break;
+				}
+			}
 		}
 	}
 	return !staged || worktree;
