@@ -36,6 +36,7 @@ import {
 	SHELL_COMMANDS,
 	SHELL_OPERATORS,
 	SQL_CLIENT_COMMANDS,
+	VCS_DESTRUCTIVE_SUBCOMMANDS,
 	WRAPPER_COMMANDS,
 } from "./config";
 import { checkAws } from "./rules/aws";
@@ -49,6 +50,7 @@ import { NETWORK_GUARD_CLIENTS, checkNetworkAccess } from "./rules/network-guard
 import { checkPathSensitive } from "./rules/path-sensitive";
 import { checkCloud } from "./rules/cloud";
 import { checkRegistry } from "./rules/registry";
+import { checkVcs } from "./rules/vcs";
 import { isOutsideCwd, resolvePath } from "./rules/path-utils";
 import { checkCrontab, checkPowerCommand, isPowerCommandWord } from "./rules/system";
 import { type CheckResult, SAFE, block } from "./rules/types";
@@ -349,6 +351,12 @@ export function checkTokens(
 
 		if (CLOUD_RULES.has(token)) {
 			const r = checkCloud(tokens, i);
+			if (r.dangerous) return r;
+			continue;
+		}
+
+		if (VCS_DESTRUCTIVE_SUBCOMMANDS.has(token)) {
+			const r = checkVcs(tokens, i);
 			if (r.dangerous) return r;
 			continue;
 		}

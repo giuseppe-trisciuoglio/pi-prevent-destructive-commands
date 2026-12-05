@@ -112,6 +112,43 @@ export const SENSITIVE_FILE_PATTERNS: readonly string[] = [
 ];
 
 // =============================================================================
+// Non-git Version Control
+// =============================================================================
+
+/**
+ * Destructive subcommands per non-git VCS CLI, including documented aliases
+ * (`svn del`/`remove`/`rm`, `hg clean`, `fossil delete`).
+ */
+export const VCS_DESTRUCTIVE_SUBCOMMANDS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+	["svn", new Set(["delete", "del", "remove", "rm", "revert"])],
+	["hg", new Set(["strip", "purge", "clean", "rollback"])],
+	["p4", new Set(["obliterate", "delete"])],
+	["fossil", new Set(["rm", "delete", "purge"])],
+]);
+
+/** What each destructive subcommand loses, keyed by `<cli> <canonical subcommand>`. */
+export const VCS_SUBCOMMAND_EFFECTS: ReadonlyMap<string, string> = new Map([
+	["svn delete", "files are deleted from the working copy or repository"],
+	["svn revert", "local changes are discarded"],
+	["hg strip", "history is removed"],
+	["hg purge", "untracked files are deleted"],
+	["hg rollback", "the last transaction is undone and history is removed"],
+	["p4 obliterate", "files and history are permanently removed from the depot"],
+	["p4 delete", "files are deleted from the depot"],
+	["fossil rm", "files are removed from the checkout"],
+	["fossil purge", "history is permanently removed"],
+]);
+
+/** Maps a documented alias to the subcommand name used in {@link VCS_SUBCOMMAND_EFFECTS}. */
+export const VCS_SUBCOMMAND_ALIASES: ReadonlyMap<string, string> = new Map([
+	["svn del", "svn delete"],
+	["svn remove", "svn delete"],
+	["svn rm", "svn delete"],
+	["hg clean", "hg purge"],
+	["fossil delete", "fossil rm"],
+]);
+
+// =============================================================================
 // Package Registry Removals
 // =============================================================================
 
