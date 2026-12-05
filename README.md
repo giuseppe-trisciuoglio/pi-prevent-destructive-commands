@@ -48,6 +48,7 @@ All rules are defined in [`src/config.ts`](src/config.ts) and can be customized.
 | **Destructive data-store operations** | `redis-cli FLUSHALL` / `FLUSHDB` (any case, with `-n`, `-h`, `-u`, … options), and `DROP`, `TRUNCATE` and `DELETE` without `WHERE` sent through `psql` (`-c`, `--command`, `-f`), `mysql` (`-e`, `--execute`) and `sqlite3 <db> "<sql>"`. SQL files (`-f`, `< file`, `.read file`) are read and inspected; SQL that cannot be inspected statically (`-c "$SQL"`, a missing file, `cat x.sql \| psql`) is blocked. Comments, string literals and quoted identifiers are ignored, so `SELECT 'DROP TABLE x'`, `SHOW TABLES`, `\dt`, `.tables` and `DELETE FROM t WHERE id = 1` stay allowed (see `docs/adr/0019-data-store-guards.md`) |
 | **Destructive AWS CLI** | `aws s3 rm`, `aws ec2 terminate-instances`, `aws rds delete-db-instance`, `aws cloudformation delete-stack`, and 50+ more subcommands (full list in `src/config.ts`) |
 | **Package registry removals** | `npm unpublish`, `pnpm unpublish`, `cargo yank`, `gem yank`, `dotnet nuget delete` (global options before the subcommand do not hide it; `cargo yank --undo` / `gem yank --undo` stay allowed) |
+| **Destructive IaC / cloud CLIs** | `terraform`/`tofu` `destroy` and `apply -destroy`, `pulumi destroy`, `cdk destroy`, `serverless`/`sls remove`, `wrangler delete`, `fly`/`flyctl apps destroy`, `vercel rm`/`remove`, `kubectl delete`, `helm uninstall`/`delete`/`un`/`del`, and any `gcloud ... delete` / `az ... delete` (global options before the verb do not hide it; plans, `apply`, `get`, `list`, `install` stay allowed) |
 | **Paths outside the workdir** | Any tool or bash command touching a path that resolves outside the working directory: `cat /etc/passwd`, `cp ~/.ssh/id_rsa ./`, `write`/`edit` to `../outside.ts`, `apply_patch` creating files outside cwd, `cd /etc && cat passwd`, `curl --output=/etc/passwd URL`. Paths under a system temp directory (`/tmp`, `os.tmpdir()`) are allowed; the temp root itself can be entered and read (`cd /tmp`, `ls /tmp`) but not written, moved or deleted. Program and pattern operands of `awk`, `sed`, `grep`/`rg`/`ag` and inline interpreter programs (`node -e`, `python -c`, `perl -e`, ...) are not paths, but their input files and the string literals inside inline programs are still checked (see `docs/adr/0012-program-and-pattern-operands.md`). Shell redirection to `/dev/null` and output options pointing to it (`curl -o /dev/null`, `wget -O /dev/null`) are allowed, while direct access to it and other paths under `/dev` remain blocked *(see the per-project opt-out below)* |
 | **Writes to skills** | Writing to an installed skill under `~/.agents/skills/` or `~/.pi/skills/`: `write`/`edit`/`apply_patch`, `echo x > SKILL.md`, `tee`, `cp`, `mv`, `chmod`. Reading those skills is allowed. |
 | **Sensitive file reads** | `cat`, `grep`, etc. on `.env`, SSH keys, `.pem` files — **disabled by default** via `ENABLE_SENSITIVE_FILE_CHECK` *(see Configuration)* |
@@ -260,6 +261,7 @@ prevent-destructive-commands/
 │       ├── git.ts             # git reset --hard, push --force, ...
 │       ├── docker.ts          # docker rm, system prune, ...
 │       ├── aws.ts             # aws s3 rm, ec2 terminate-instances, ...
+│       ├── cloud.ts           # terraform/pulumi/cdk/kubectl/helm/gcloud/az destructive verbs
 │       ├── registry.ts        # npm/pnpm unpublish, cargo/gem yank, dotnet nuget delete
 │       ├── system.ts          # crontab -r, shutdown/reboot/poweroff/halt, ...
 │       ├── data-store.ts      # redis-cli FLUSHALL/FLUSHDB, destructive SQL in psql/mysql/sqlite3
@@ -269,6 +271,7 @@ prevent-destructive-commands/
 │       └── workdir-guard.ts   # workdir boundary guard (filesystem tools + bash)
 ├── test/
 │   ├── smoke-test.ts        # Standalone test suite (79+ cases)
+│   ├── cloud-guard-test.ts  # Destructive IaC / cloud CLI guard cases
 │   ├── helpers.ts           # Shared test utilities (check, makeProject, runCheckCases, ...)
 │   ├── migration-guard-test.ts
 │   ├── nx-guard-test.ts     # Verifies Nx configuration protection and allowed creation
@@ -307,6 +310,7 @@ npm run test:network-guard-command
 npm run test:mcp-guard-command
 npm run test:glob-guard
 npm run test:data-store-guard
+npm run test:cloud-guard
 ```
 
 Or run a single file directly with tsx or jiti:

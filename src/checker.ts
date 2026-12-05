@@ -30,6 +30,7 @@ import {
 	MAX_NESTING_DEPTH,
 	PATH_SENSITIVE_COMMANDS,
 	QUOTED_COMMAND_WRAPPERS,
+	CLOUD_RULES,
 	REDIS_CLI_COMMAND,
 	REGISTRY_DESTRUCTIVE_PATHS,
 	SHELL_COMMANDS,
@@ -46,6 +47,7 @@ import { checkGit } from "./rules/git";
 import { checkHttpClient } from "./rules/http-client";
 import { NETWORK_GUARD_CLIENTS, checkNetworkAccess } from "./rules/network-guard";
 import { checkPathSensitive } from "./rules/path-sensitive";
+import { checkCloud } from "./rules/cloud";
 import { checkRegistry } from "./rules/registry";
 import { isOutsideCwd, resolvePath } from "./rules/path-utils";
 import { checkCrontab, checkPowerCommand, isPowerCommandWord } from "./rules/system";
@@ -341,6 +343,12 @@ export function checkTokens(
 
 		if (REGISTRY_DESTRUCTIVE_PATHS.has(token)) {
 			const r = checkRegistry(tokens, i);
+			if (r.dangerous) return r;
+			continue;
+		}
+
+		if (CLOUD_RULES.has(token)) {
+			const r = checkCloud(tokens, i);
 			if (r.dangerous) return r;
 			continue;
 		}

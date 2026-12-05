@@ -131,6 +131,42 @@ export const REGISTRY_DESTRUCTIVE_PATHS: ReadonlyMap<string, readonly string[]> 
 export const REGISTRY_UNDO_COMMANDS: ReadonlySet<string> = new Set(["cargo", "gem"]);
 
 // =============================================================================
+// Destructive IaC / Cloud CLIs
+// =============================================================================
+
+/** How a cloud CLI's destructive verb is found among the command's arguments. */
+export interface CloudRule {
+	/** Stages of the option-aware subcommand scan (`fly` needs `apps` then `destroy`). Empty for word rules. */
+	readonly path: readonly ReadonlySet<string>[];
+	/** Match the bare word `delete` among the command's own words (gcloud/az, whose command groups vary in depth). */
+	readonly deleteWord?: boolean;
+	/** `apply` with this flag (`-destroy` / `--destroy`) is `destroy` in disguise (terraform/tofu). */
+	readonly applyDestroyFlag?: boolean;
+	/** What the command destroys, for the block reason. */
+	readonly effect: string;
+}
+
+const DESTROY: ReadonlySet<string> = new Set(["destroy"]);
+
+/** Destructive-verb rules per cloud / IaC CLI, keyed by the command word. */
+export const CLOUD_RULES: ReadonlyMap<string, CloudRule> = new Map<string, CloudRule>([
+	["terraform", { path: [DESTROY], applyDestroyFlag: true, effect: "destroys every resource managed by the Terraform state" }],
+	["tofu", { path: [DESTROY], applyDestroyFlag: true, effect: "destroys every resource managed by the OpenTofu state" }],
+	["pulumi", { path: [DESTROY], effect: "destroys every resource of the Pulumi stack" }],
+	["cdk", { path: [DESTROY], effect: "destroys the deployed CloudFormation stacks" }],
+	["serverless", { path: [new Set(["remove"])], effect: "removes the deployed Serverless service and its resources" }],
+	["sls", { path: [new Set(["remove"])], effect: "removes the deployed Serverless service and its resources" }],
+	["wrangler", { path: [new Set(["delete"])], effect: "deletes the deployed Cloudflare Worker" }],
+	["fly", { path: [new Set(["apps"]), DESTROY], effect: "destroys the Fly.io app and its machines" }],
+	["flyctl", { path: [new Set(["apps"]), DESTROY], effect: "destroys the Fly.io app and its machines" }],
+	["vercel", { path: [new Set(["rm", "remove"])], effect: "removes Vercel projects or deployments" }],
+	["kubectl", { path: [new Set(["delete"])], effect: "deletes Kubernetes resources from the cluster" }],
+	["helm", { path: [new Set(["uninstall", "delete", "un", "del"])], effect: "uninstalls the Helm release and deletes its resources" }],
+	["gcloud", { path: [], deleteWord: true, effect: "deletes Google Cloud resources" }],
+	["az", { path: [], deleteWord: true, effect: "deletes Azure resources" }],
+]);
+
+// =============================================================================
 // AWS / Docker Destructive Operations
 // =============================================================================
 
