@@ -33,6 +33,7 @@ import {
 	REGISTRY_DESTRUCTIVE_PATHS,
 	SHELL_COMMANDS,
 	SHELL_OPERATORS,
+	VCS_DESTRUCTIVE_SUBCOMMANDS,
 	WRAPPER_COMMANDS,
 } from "./config";
 import { checkAws } from "./rules/aws";
@@ -44,6 +45,7 @@ import { checkHttpClient } from "./rules/http-client";
 import { NETWORK_GUARD_CLIENTS, checkNetworkAccess } from "./rules/network-guard";
 import { checkPathSensitive } from "./rules/path-sensitive";
 import { checkRegistry } from "./rules/registry";
+import { checkVcs } from "./rules/vcs";
 import { isOutsideCwd, resolvePath } from "./rules/path-utils";
 import { checkCrontab, checkPowerCommand, isPowerCommandWord } from "./rules/system";
 import { type CheckResult, SAFE, block } from "./rules/types";
@@ -337,6 +339,12 @@ export function checkTokens(
 
 		if (REGISTRY_DESTRUCTIVE_PATHS.has(token)) {
 			const r = checkRegistry(tokens, i);
+			if (r.dangerous) return r;
+			continue;
+		}
+
+		if (VCS_DESTRUCTIVE_SUBCOMMANDS.has(token)) {
+			const r = checkVcs(tokens, i);
 			if (r.dangerous) return r;
 			continue;
 		}
