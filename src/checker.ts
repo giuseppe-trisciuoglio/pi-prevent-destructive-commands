@@ -30,6 +30,7 @@ import {
 	MAX_NESTING_DEPTH,
 	PATH_SENSITIVE_COMMANDS,
 	QUOTED_COMMAND_WRAPPERS,
+	REGISTRY_DESTRUCTIVE_PATHS,
 	SHELL_COMMANDS,
 	SHELL_OPERATORS,
 	WRAPPER_COMMANDS,
@@ -42,6 +43,7 @@ import { checkGit } from "./rules/git";
 import { checkHttpClient } from "./rules/http-client";
 import { NETWORK_GUARD_CLIENTS, checkNetworkAccess } from "./rules/network-guard";
 import { checkPathSensitive } from "./rules/path-sensitive";
+import { checkRegistry } from "./rules/registry";
 import { isOutsideCwd, resolvePath } from "./rules/path-utils";
 import { checkCrontab, checkPowerCommand, isPowerCommandWord } from "./rules/system";
 import { type CheckResult, SAFE, block } from "./rules/types";
@@ -329,6 +331,12 @@ export function checkTokens(
 
 		if (token === "crontab") {
 			const r = checkCrontab(tokens, i);
+			if (r.dangerous) return r;
+			continue;
+		}
+
+		if (REGISTRY_DESTRUCTIVE_PATHS.has(token)) {
+			const r = checkRegistry(tokens, i);
 			if (r.dangerous) return r;
 			continue;
 		}
