@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - System guard: `crontab -r` (which removes every cron job of the user without confirmation) is now blocked in any position, including `-ri`, `-ru <user>` and `sudo crontab -r`; `crontab -l`, `-e`, `-u <user> -l` and `crontab <file>` stay allowed. See issue #76.
+- System guard: `shutdown`, `reboot`, `poweroff` and `halt` (which power off or reboot the host and would kill an unattended session) are now blocked when they are the command being run, including with flags, `sudo`/`env`/`nohup`/`timeout` wrappers, absolute paths (`/sbin/shutdown`), after any shell operator and inside `bash -c`, `xargs` and `find -exec`; the same words as arguments (`grep -rn shutdown src/`, `npm run shutdown`, `echo reboot`) stay allowed. See issue #80.
 
 ### Fixed
 
