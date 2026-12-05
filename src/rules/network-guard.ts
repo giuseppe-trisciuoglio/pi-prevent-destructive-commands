@@ -1,8 +1,10 @@
 /**
- * Network guard: blocks `curl` and `wget` requests to hosts other than the
- * local loopback interface unless the user authorized network access for the
- * project (`/network-guard off`). Private networks, link-local addresses,
- * mDNS `*.local` names and single-label hosts are all treated as external.
+ * Network guard: blocks `curl`, `wget`, HTTPie/xh (`http`, `https`, `xh`,
+ * `xhs`) requests and `ssh`, `scp`, `sftp` and `rsync` connections to hosts
+ * other than the local loopback interface unless the user authorized network
+ * access for the project (`/network-guard off`). Private networks,
+ * link-local addresses, mDNS `*.local` names and single-label hosts are all
+ * treated as external.
  *
  * Classification is purely static: hostnames are never resolved through DNS,
  * and a target that cannot be resolved without running the shell (variable,
@@ -11,11 +13,38 @@
 
 import { isIPv4 } from "node:net";
 import { SHELL_OPERATORS, WRAPPER_COMMANDS } from "../config";
-import { isUnresolvable, segmentEnd, shortClusterValue } from "./remote-api";
+import {
+	httpieTargets,
+	rsyncTargets,
+	scpTargets,
+	sftpTargets,
+	sshTargets,
+} from "./network-remote-clients";
+import { isUnresolvable, segmentEnd, shortClusterConsumesNext, shortClusterValue, splitLongOption } from "./remote-api";
 import { type CheckResult, SAFE, block } from "./types";
 
+/** Extracts the host-bearing values of one invocation from the client's own arguments. */
+type TargetParser = (args: readonly string[]) => RequestTargets;
+
+/** Clients covered by the network guard, with the parser that finds their targets. */
+const TARGET_PARSERS: ReadonlyMap<string, TargetParser> = new Map([
+	["curl", curlTargets],
+	["wget", wgetTargets],
+	["http", httpieTargets],
+	["https", httpieTargets],
+	["xh", httpieTargets],
+	["xhs", httpieTargets],
+	["ssh", sshTargets],
+	["scp", scpTargets],
+	["sftp", sftpTargets],
+	["rsync", rsyncTargets],
+]);
+
 /** Clients covered by the network guard. */
-export const NETWORK_GUARD_CLIENTS: ReadonlySet<string> = new Set(["curl", "wget"]);
+export const NETWORK_GUARD_CLIENTS: ReadonlySet<string> = new Set(TARGET_PARSERS.keys());
+
+/** Clients that open a connection or transfer files rather than send an HTTP request. */
+const REMOTE_ACCESS_CLIENTS: ReadonlySet<string> = new Set(["ssh", "scp", "sftp", "rsync"]);
 
 /** curl short options that take a value (they end a short-option cluster). */
 const CURL_SHORT_VALUE_LETTERS = "AbcCdDEeFHKmoPQrTtuUwxyYz";
@@ -75,26 +104,11 @@ const WGET_LONG_VALUE_OPTIONS: ReadonlySet<string> = new Set([
 ]);
 
 /** What a client invocation would contact, as far as static analysis can tell. */
-interface RequestTargets {
+export interface RequestTargets {
 	/** Raw values naming a host (URLs, proxies, connect-to destinations). */
 	hosts: string[];
 	/** Reason the targets cannot be inspected at all, or null. */
 	opaque: string | null;
-}
-
-function splitLongOption(arg: string): { name: string; value: string | undefined } {
-	const eq = arg.indexOf("=");
-	return eq === -1 ? { name: arg, value: undefined } : { name: arg.slice(0, eq), value: arg.slice(eq + 1) };
-}
-
-/** Whether a short cluster ends with a value-taking letter whose value is the next token. */
-function shortClusterConsumesNext(arg: string, valueLetters: string): boolean {
-	for (let k = 1; k < arg.length; k++) {
-		const letter = arg[k]!;
-		if (valueLetters.includes(letter)) return k === arg.length - 1;
-		if (!/[A-Za-z0-9]/.test(letter)) return false;
-	}
-	return false;
 }
 
 /** Hosts a curl `--connect-to HOST1:PORT1:HOST2:PORT2` or `--resolve HOST:PORT:ADDR[,ADDR]` value redirects to. */
@@ -270,7 +284,8 @@ export function isCommandPosition(tokens: readonly string[], i: number): boolean
 const AUTHORIZE_HINT = "network access to external hosts is not authorized for this project — the user can allow it with /network-guard off";
 
 /**
- * Checks a `curl` or `wget` invocation for requests to non-loopback hosts.
+ * Checks a network guard client invocation (`curl`, `wget`, HTTPie/xh, `ssh`,
+ * `scp`, `sftp`, `rsync`) for requests to non-loopback hosts.
  *
  * @param i Index of the client token in `tokens`.
  */
@@ -278,13 +293,16 @@ export function checkNetworkAccess(tokens: string[], i: number): CheckResult {
 	if (!isCommandPosition(tokens, i)) return SAFE;
 	const client = tokens[i]!;
 	const args = tokens.slice(i + 1, segmentEnd(tokens, i + 1));
-	const { hosts, opaque } = client === "curl" ? curlTargets(args) : wgetTargets(args);
+	const parser = TARGET_PARSERS.get(client);
+	if (parser === undefined) return SAFE;
+	const { hosts, opaque } = parser(args);
 	if (opaque !== null) return block(`${opaque}; ${AUTHORIZE_HINT}`);
 
 	for (const value of hosts) {
 		const result = classifyTarget(value);
 		if (result.kind === "external") {
-			return block(`${client} request to external host ${JSON.stringify(result.host)}: ${AUTHORIZE_HINT}`);
+			const action = REMOTE_ACCESS_CLIENTS.has(client) ? "connection" : "request";
+			return block(`${client} ${action} to external host ${JSON.stringify(result.host)}: ${AUTHORIZE_HINT}`);
 		}
 		if (result.kind === "unresolvable") {
 			return block(`${client} target ${JSON.stringify(result.value)} cannot be resolved statically: ${AUTHORIZE_HINT}`);
