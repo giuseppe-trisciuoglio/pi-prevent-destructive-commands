@@ -90,6 +90,68 @@ export function checkCommand(
 }
 
 /**
+ * Index of the token that terminates the `-exec`-style action at `execIndex`
+ * (`;`, `\\;` or `+`), or `tokens.length` when the action is unterminated.
+ * The delegate command occupies `execIndex + 1 .. terminator - 1`.
+ */
+function findExecTerminator(tokens: string[], execIndex: number): number {
+	let end = execIndex + 2;
+	while (end < tokens.length && !["\\;", "+", ";"].includes(tokens[end]!)) {
+		end++;
+	}
+	return end;
+}
+
+/**
+ * `true` when the `find` expression starting at `from` contains the `-delete`
+ * action. The scan stops at the first shell operator so a `-delete` token that
+ * belongs to another command (`find . | grep -delete`) is not misread.
+ */
+function hasFindDeleteAction(tokens: string[], from: number): boolean {
+	for (let k = from; k < tokens.length; k++) {
+		const t = tokens[k]!;
+		if (FIND_EXEC_FLAGS.has(t) && k + 1 < tokens.length) {
+			// Skip the delegate and find's own terminator: that `;` is not a shell operator.
+			k = findExecTerminator(tokens, k);
+			continue;
+		}
+		if (SHELL_OPERATORS.has(t) && t !== "(" && t !== ")") return false;
+		if (t === "-delete") return true;
+	}
+	return false;
+}
+
+/**
+ * `find ... -delete` removes files under its start paths, so each start path
+ * (default `.`) gets the same write-mode treatment as an `rm` target: outside
+ * the working directory, inside the system temp root itself or inside an
+ * installed-skills root is blocked.
+ */
+function checkFindDelete(
+	startPaths: string[],
+	skippedLeadingDash: boolean,
+	cwds: readonly (string | null)[],
+	forEachCwd: (check: (candidate: string) => CheckResult) => CheckResult,
+	boundaryCwd: string,
+): CheckResult {
+	if (cwds.includes(null)) {
+		return block(
+			`cannot verify ${JSON.stringify("find -delete")}'s target: a preceding "cd" changed the working directory to a location that could not be statically resolved`,
+		);
+	}
+	// With no start path, or leading options before the first word, that word may be an
+	// option value and the real start path the implicit `.`.
+	const roots = startPaths.length === 0 || skippedLeadingDash ? [...startPaths, "."] : startPaths;
+	for (const root of roots) {
+		const r = forEachCwd((candidate) =>
+			checkPathSensitive(["find", root], 0, "find -delete", candidate, boundaryCwd),
+		);
+		if (r.dangerous) return r;
+	}
+	return SAFE;
+}
+
+/**
  * Checks tokenized commands, including nested delegates, for reasons to block.
  * Returns a blocking result with the first reason found, or `SAFE` otherwise.
  *
@@ -196,8 +258,11 @@ export function checkTokens(
 			while (j < tokens.length && tokens[j]?.startsWith("-")) {
 				j++;
 			}
+			const skippedLeadingDash = j > i + 1;
+			const startPaths: string[] = [];
 			while (j < tokens.length && !tokens[j]!.startsWith("-")) {
 				const startPath = tokens[j]!;
+				startPaths.push(startPath);
 				if (cwds.includes(null) || SHELL_OPERATORS.has(startPath)) {
 					return block(
 						`cannot verify ${JSON.stringify("find")}'s search root: a preceding "cd" changed the working directory to a location that could not be statically resolved`,
@@ -211,12 +276,13 @@ export function checkTokens(
 				}
 				j++;
 			}
+			if (hasFindDeleteAction(tokens, i + 1)) {
+				const r = checkFindDelete(startPaths, skippedLeadingDash, cwds, forEachCwd, boundaryCwd);
+				if (r.dangerous) return r;
+			}
 			while (j < tokens.length) {
 				if (FIND_EXEC_FLAGS.has(tokens[j]) && j + 1 < tokens.length) {
-					let end = j + 2;
-					while (end < tokens.length && !["\\;", "+", ";"].includes(tokens[end])) {
-						end++;
-					}
+					const end = findExecTerminator(tokens, j);
 					const delegate = tokens.slice(j + 1, end);
 					const r = forEachCwd((candidate) => checkTokens(delegate, candidate, depth + 1, false, boundaryCwd, options));
 					if (r.dangerous) return r;
