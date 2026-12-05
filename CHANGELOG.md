@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `find ... -delete` is now treated as a delete action, consistent with `rm`: every start path (default `.`) must stay inside the working directory and may not be the system temp root itself (`find /tmp -delete`) or an installed-skills root, and an unresolvable `cd` before it is blocked. `-delete` anywhere in the expression counts, also through wrappers, nested shells and `xargs`; `find` without `-delete` behaves as before. See issue #78.
+- The legacy standalone `docker-compose` binary is now checked like `docker compose`: `docker-compose down -v` and `docker-compose rm` (with or without `-f`) are blocked, while `docker-compose down`, `up`, `ps` and `logs` stay allowed. See issue #75.
 
 ## [1.6.0] - 2026-12-03
 

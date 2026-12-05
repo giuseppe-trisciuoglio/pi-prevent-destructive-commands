@@ -35,7 +35,7 @@ import {
 	WRAPPER_COMMANDS,
 } from "./config";
 import { checkAws } from "./rules/aws";
-import { checkDocker } from "./rules/docker";
+import { checkDocker, checkDockerCompose } from "./rules/docker";
 import { checkFileReading } from "./rules/file-reading";
 import { checkGh } from "./rules/gh";
 import { checkGit } from "./rules/git";
@@ -89,6 +89,19 @@ export function checkCommand(
 }
 
 /**
+ * Index of the token that terminates the `-exec`-style action at `execIndex`
+ * (`;`, `\\;` or `+`), or `tokens.length` when the action is unterminated.
+ * The delegate command occupies `execIndex + 1 .. terminator - 1`.
+ */
+function findExecTerminator(tokens: string[], execIndex: number): number {
+	let end = execIndex + 2;
+	while (end < tokens.length && !["\\;", "+", ";"].includes(tokens[end]!)) {
+		end++;
+	}
+	return end;
+}
+
+/**
  * `true` when the `find` expression starting at `from` contains the `-delete`
  * action. The scan stops at the first shell operator so a `-delete` token that
  * belongs to another command (`find . | grep -delete`) is not misread.
@@ -96,6 +109,11 @@ export function checkCommand(
 function hasFindDeleteAction(tokens: string[], from: number): boolean {
 	for (let k = from; k < tokens.length; k++) {
 		const t = tokens[k]!;
+		if (FIND_EXEC_FLAGS.has(t) && k + 1 < tokens.length) {
+			// Skip the delegate and find's own terminator: that `;` is not a shell operator.
+			k = findExecTerminator(tokens, k);
+			continue;
+		}
 		if (SHELL_OPERATORS.has(t) && t !== "(" && t !== ")") return false;
 		if (t === "-delete") return true;
 	}
@@ -110,6 +128,7 @@ function hasFindDeleteAction(tokens: string[], from: number): boolean {
  */
 function checkFindDelete(
 	startPaths: string[],
+	skippedLeadingDash: boolean,
 	cwds: readonly (string | null)[],
 	forEachCwd: (check: (candidate: string) => CheckResult) => CheckResult,
 	boundaryCwd: string,
@@ -119,7 +138,9 @@ function checkFindDelete(
 			`cannot verify ${JSON.stringify("find -delete")}'s target: a preceding "cd" changed the working directory to a location that could not be statically resolved`,
 		);
 	}
-	const roots = startPaths.length > 0 ? startPaths : ["."];
+	// With no start path, or leading options before the first word, that word may be an
+	// option value and the real start path the implicit `.`.
+	const roots = startPaths.length === 0 || skippedLeadingDash ? [...startPaths, "."] : startPaths;
 	for (const root of roots) {
 		const r = forEachCwd((candidate) =>
 			checkPathSensitive(["find", root], 0, "find -delete", candidate, boundaryCwd),
@@ -236,6 +257,7 @@ export function checkTokens(
 			while (j < tokens.length && tokens[j]?.startsWith("-")) {
 				j++;
 			}
+			const skippedLeadingDash = j > i + 1;
 			const startPaths: string[] = [];
 			while (j < tokens.length && !tokens[j]!.startsWith("-")) {
 				const startPath = tokens[j]!;
@@ -254,15 +276,12 @@ export function checkTokens(
 				j++;
 			}
 			if (hasFindDeleteAction(tokens, i + 1)) {
-				const r = checkFindDelete(startPaths, cwds, forEachCwd, boundaryCwd);
+				const r = checkFindDelete(startPaths, skippedLeadingDash, cwds, forEachCwd, boundaryCwd);
 				if (r.dangerous) return r;
 			}
 			while (j < tokens.length) {
 				if (FIND_EXEC_FLAGS.has(tokens[j]) && j + 1 < tokens.length) {
-					let end = j + 2;
-					while (end < tokens.length && !["\\;", "+", ";"].includes(tokens[end])) {
-						end++;
-					}
+					const end = findExecTerminator(tokens, j);
 					const delegate = tokens.slice(j + 1, end);
 					const r = forEachCwd((candidate) => checkTokens(delegate, candidate, depth + 1, false, boundaryCwd, options));
 					if (r.dangerous) return r;
@@ -291,6 +310,12 @@ export function checkTokens(
 
 		if (token === "docker") {
 			const r = checkDocker(tokens, i);
+			if (r.dangerous) return r;
+			continue;
+		}
+
+		if (token === "docker-compose") {
+			const r = checkDockerCompose(tokens, i);
 			if (r.dangerous) return r;
 			continue;
 		}
