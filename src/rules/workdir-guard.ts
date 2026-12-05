@@ -843,15 +843,22 @@ function checkCommandTokens(
 			return block(`path contains a command substitution that cannot be resolved statically: ${JSON.stringify(token)}`);
 		}
 
-		if (looksLikePath(token) && !checkedAsWord.has(i)) {
+		// A write target is a path even when it has no `/` (`mv .git x`, `dd of=.git/index`): the
+		// VCS metadata protection must see it. `of=` is dd's operand prefix, not part of the path.
+		const writeOperand = writeTargets.has(i) && !hasShellVariable(token);
+		const pathToken = writeOperand && token.startsWith("of=") ? token.slice("of=".length) : token;
+		if ((looksLikePath(token) || writeOperand) && !checkedAsWord.has(i)) {
+			// `dd of=/dev/null` is a discard sink like `> /dev/null`.
 			const isDiscardSink =
-				redirectTargets.has(i) || (outputOptionTargets.has(i) && !writeTargets.has(i));
+				redirectTargets.has(i) ||
+				(outputOptionTargets.has(i) && !writeTargets.has(i)) ||
+				(writeOperand && token.startsWith("of="));
 			const access: WorkdirAccess = isDiscardSink
 				? "redirect"
 				: writeTargets.has(i)
 					? "write"
 					: "read";
-			const r = checkPath(token, access);
+			const r = checkPath(pathToken, access);
 			if (r.dangerous) return r;
 			continue;
 		}

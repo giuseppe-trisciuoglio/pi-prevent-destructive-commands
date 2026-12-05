@@ -1,0 +1,108 @@
+# ADR 0019: Data-store guards for redis-cli and SQL clients
+
+- Status: accepted
+- Date: 2026-12-05
+- Author: Giuseppe Trisciuoglio
+- Issue: [#73](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/73)
+
+## Context
+
+`redis-cli`, `psql`, `mysql` and `sqlite3` were known only as heredoc executors
+(`HEREDOC_EXECUTOR_COMMANDS`): their arguments were never inspected. An agent could
+wipe a Redis instance (`redis-cli FLUSHALL`) or drop and truncate database objects
+(`psql -c "DROP TABLE t"`, `mysql -e "TRUNCATE t"`, `sqlite3 app.db "DROP TABLE t"`)
+without being blocked. These effects are as irreversible as the remote deletions
+covered by [ADR 0009](0009-effect-based-remote-deletion.md), so the same effect-based
+approach applies: inspect what can be inspected, read payload files, and block what
+cannot be inspected statically.
+
+## Decision
+
+A new handler, `src/rules/data-store.ts`, is wired into `src/checker.ts` for the
+command tokens `redis-cli`, `psql`, `mysql` and `sqlite3`, so it also applies behind
+wrappers (`sudo -u postgres psql`), nested shells and `&&` chains. Only the client's
+own arguments count (up to the first shell operator, except the `&` of `2>&1`).
+Command and statement tables live in `src/config.ts` (`SQL_CLIENTS`,
+`SQL_STATEMENT_CLASSES`, `REDIS_DESTRUCTIVE_COMMANDS`).
+
+### redis-cli
+
+The Redis command is the first word that is not an option or an option value, but
+which options take a value is not known. A word right after an option may be its
+value or the command, so the scan reads it both ways: every word is a possible
+command until one appears that does not directly follow an option. `FLUSHALL` or
+`FLUSHDB` (any case) as a possible command blocks. `redis-cli SET flushall 1` stays
+allowed (the command is `SET`); `redis-cli -a flushall GET k` is a documented false
+positive of the conservative reading. An unresolvable command word (`redis-cli $CMD`)
+is blocked.
+
+### SQL clients: the five SQL sources
+
+1. **Inline** (`psql -c/--command`, `mysql -e/--execute/--init-command`, `sqlite3 db SQL...`,
+   `sqlite3 -cmd`, here-strings `<<<`): the text is classified. Variables and
+   substitutions (`isUnresolvable`) cannot be inspected and block. Short clusters
+   (`-Atc SQL`, `-cSQL`), `--opt=value`, the tokenizer's `--opt=` + quoted value split
+   and getopt long-option abbreviations (`--comm`) are understood; every `-c`/`-e` counts.
+2. **SQL file** (`psql -f/--file`, `< file`, `sqlite3 db ".read f"`, `\i f`, `source f`,
+   `sqlite3 -init`): read with `readPayloadFile` relative to each candidate cwd and
+   classified, following includes up to three levels. A missing, unreadable, oversized
+   or non-static file (`-f -`, `-f $FILE`) blocks.
+3. **Heredoc on the client's command line**: the body is static text. It is handed to the
+   classifier through a new optional callback of `analyzeHeredocCommand`, in addition
+   to the unchanged shell analysis of the body. A heredoc that cannot be parsed while
+   feeding a SQL client blocks.
+4. **Pipe** (`cat x.sql | psql`, `pg_dump a | psql b`, when the client is the command of its segment): the content is not statically
+   visible, so it blocks with a reason telling the agent to pass the SQL with
+   `-c`/`-e`/`-f`. A pipe is ignored when another SQL source exists (the client then
+   ignores stdin) or the invocation is informational (`psql --version`).
+5. **No SQL** (`psql -l`, `mysql --help`, `psql -h localhost -U app mydb`, `sqlite3 app.db`):
+   allowed.
+
+### SQL classifier
+
+`classifySql` is a tokenizer-level classifier, not a SQL parser. It first neutralises
+what is not code: line comments (`-- ` followed by whitespace or end of text), block
+comments, single-quoted strings (`''` escapes), double-quoted and backtick-quoted
+identifiers. PostgreSQL dollar-quote delimiters are removed but their content is kept
+as code, because `DO $$ BEGIN DROP TABLE t; END $$` executes it. The text is neutralised
+twice, once with PostgreSQL/SQLite lexing and once with MySQL lexing (`#` comments,
+backslash escapes, executable `/*! ... */` comments, non-nesting block comments), and
+blocks when either reading finds a destructive statement. This keeps dialect
+differences from hiding a statement. It then splits on `;` and matches, case-insensitively
+and on word boundaries, the statement classes:
+
+- `DROP` anywhere in a statement.
+- `TRUNCATE` as a keyword (not the `TRUNCATE(x, n)` function).
+- unrestricted `DELETE`: a statement that starts with `DELETE` or contains `DELETE FROM`
+  and has no `WHERE` keyword in the same statement. `ON DELETE CASCADE` and
+  `GRANT DELETE` are not deletions. `DELETE FROM t WHERE id = 1` is allowed.
+
+## Consequences
+
+- `redis-cli FLUSHALL`/`FLUSHDB` and `DROP`/`TRUNCATE`/unrestricted `DELETE` through the
+  three SQL clients are blocked; read-only statements (`SELECT`, `SHOW`, `\dt`, `.tables`)
+  stay allowed.
+- Agents must pass SQL with `-c`/`-e`/`-f` or on the command line instead of piping it.
+- Conservative false positives: `$tag$` dollar quotes and `$VAR` in inline SQL, the
+  dual lexing (a statement that is a comment in one dialect only), and a Redis password
+  named like a flush command.
+- The classifier is intentionally small; it adds no dependency.
+
+### Known limitations
+
+- SQL inside application code and migration tools is not inspected.
+- Shell escapes in client meta-commands (`psql -c '\! cmd'`, `sqlite3 db ".shell cmd"`)
+  are not detected.
+- The pipe rule applies only when the client is the command word of its pipeline segment
+  (also behind `sudo`/`env`/prefix assignments). A client reached through another program
+  (`cat x.sql | docker exec -i db psql`, `... | kubectl exec -i pod -- psql`,
+  `... | ssh host psql`) is not covered by it; inline SQL and files on such command lines
+  are still inspected.
+- Other clients and helper binaries are not covered: `mariadb`, `mysqladmin drop`,
+  `dropdb`, `pgcli`, `mongosh`.
+- Redis commands other than `FLUSHALL`/`FLUSHDB`, and Redis commands arriving on stdin,
+  are not inspected.
+- Always-true predicates (`DELETE FROM t WHERE 1=1`) count as restricted, and
+  `UPDATE` without `WHERE` is not a statement class.
+- Variables inside an unquoted heredoc body (`<<EOF ... $VERB TABLE t`) are not
+  expanded or flagged; the body text is classified as written.

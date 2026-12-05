@@ -6,10 +6,12 @@
 export interface CheckResult {
 	dangerous: boolean;
 	reason: string;
+	/** Machine-readable category of a block, for callers that must not depend on the reason wording. */
+	kind?: "vcs-metadata";
 }
 
 export const SAFE: CheckResult = { dangerous: false, reason: "" };
 
-export function block(reason: string): CheckResult {
-	return { dangerous: true, reason };
+export function block(reason: string, kind?: CheckResult["kind"]): CheckResult {
+	return kind === undefined ? { dangerous: true, reason } : { dangerous: true, reason, kind };
 }

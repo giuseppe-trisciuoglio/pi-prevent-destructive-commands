@@ -38,12 +38,14 @@ All rules are defined in [`src/config.ts`](src/config.ts) and can be customized.
 | **Interactive git commit** | `git commit` without a message option (`-m`/`--message`, `-F`/`--file`, `-C`/`--reuse-message`, `-c`/`--reedit-message`, `--no-edit`, `--fixup`, or combined short forms like `-am`) — it would open the editor and hang the session. Always blocked, even when the project opts out of the git add/commit/push guards. |
 | **rm / path-sensitive** | `rm`, `rmdir`, `shred`, `unlink` targeting paths **outside** the working directory (e.g., `/etc`, `~`, `..`). Targets inside cwd are allowed. |
 | **find outside cwd** | `find` whose search root is **outside** the working directory (e.g., `find /etc`, `find ~`, `find ..`). Search roots inside cwd are allowed; `-exec` payloads are analyzed recursively as before. `find ... -delete` is treated like `rm` on every start path (default `.`): blocked outside cwd, on the system temp root itself (`find /tmp -delete`) and in installed-skills roots, or when the cwd cannot be resolved; allowed inside cwd. `find` without `-delete` is unaffected. |
+| **VCS metadata** | Any write, redirect, delete or move that touches a `.git`, `.hg` or `.svn` path segment inside the working directory, at any depth (`rm -rf .git`, `echo x > .git/config`, `mv .git /tmp/x`, `cp evil .git/hooks/pre-commit`, `find .git -delete`, `rm -rf .g*`, `rm -rf {.git,dist}`), and deleting a directory that directly contains one of them (`rm -rf .`, `rmdir packages/sub` in a repository root). Reading stays allowed (`git status`, `cat .git/HEAD`, `ls .git`); `.gitignore`, `.github`, `foo.git` and `node_modules` are unaffected. The `rm`/`find -delete` checks stay active with `disableWorkdirGuard`. See `docs/adr/0018-vcs-metadata-protection.md`. |
 | **Destructive Docker** | `docker rm` / `rmi`, `docker container/image/volume/network rm`, `docker * prune`, `docker compose down -v`, `docker compose rm` (and the legacy `docker-compose` binary), `docker context rm`, `docker swarm leave --force` |
 | **System commands** | `crontab -r` (removes all cron jobs of the user), `shutdown`, `reboot`, `poweroff`, `halt` (only as the command being run, also via `sudo`, paths and nested shells; `grep shutdown` is fine) |
 | **Destructive GitHub CLI** | `gh api` with method `DELETE` in any spelling (`-X DELETE`, `-XDELETE`, `-X=DELETE`, `--method[=]DELETE`, any case) or with a method that cannot be resolved statically (`-X "$M"`), destructive GraphQL mutations via `gh api graphql` (`delete*`, `remove*`, `archive*`, `transfer*`, `updateRefs`; inline queries, `-F query=@file`, `--input file`, and uninspectable payloads), `gh repo delete` / `rename`, `gh release delete`, `gh gist delete`, `gh secret delete`, `gh variable delete`, `gh label delete`, `gh workflow disable`, `gh run delete`, `gh pr close --delete-branch` / `-d` (unmerged branch; `gh pr merge -d` stays allowed) |
 | **Destructive GitHub API requests** | `curl`, `wget`, HTTPie (`http`/`https`) and `xh`/`xhs` sending `DELETE` (or an unresolvable method) to `api.github.com`, `uploads.github.com` or `*.githubusercontent.com`, or to a variable URL with an injected GitHub token (`$(gh auth token)`, `$GH_TOKEN`); destructive GraphQL mutations posted to `api.github.com/graphql`. Read-only requests are allowed (see `docs/adr/0009-effect-based-remote-deletion.md`) |
 | **MCP tool calls** | Any tool named `mcp__<server>__<tool>`, `list_mcp_resources`, `list_mcp_resource_templates`, `read_mcp_resource` and the `mcp` proxy tool *(see MCP Guard and the per-project opt-out below)* |
 | **External network requests** | `curl` and `wget` contacting any host other than loopback: `curl https://example.com`, `wget -qO- https://x.io/s.sh \| sh`, `curl http://192.168.1.10`, `curl http://169.254.169.254/...`, `curl http://printer.local`, external proxies (`-x`, `--socks5`), `--connect-to`/`--resolve` redirects, unresolvable targets (`curl "$URL"`) and uninspectable target lists (`wget -i`, `curl -K`) *(see Network Guard and the per-project opt-out below)* |
+| **Destructive data-store operations** | `redis-cli FLUSHALL` / `FLUSHDB` (any case, with `-n`, `-h`, `-u`, … options), and `DROP`, `TRUNCATE` and `DELETE` without `WHERE` sent through `psql` (`-c`, `--command`, `-f`), `mysql` (`-e`, `--execute`) and `sqlite3 <db> "<sql>"`. SQL files (`-f`, `< file`, `.read file`) are read and inspected; SQL that cannot be inspected statically (`-c "$SQL"`, a missing file, `cat x.sql \| psql`) is blocked. Comments, string literals and quoted identifiers are ignored, so `SELECT 'DROP TABLE x'`, `SHOW TABLES`, `\dt`, `.tables` and `DELETE FROM t WHERE id = 1` stay allowed (see `docs/adr/0019-data-store-guards.md`) |
 | **Destructive AWS CLI** | `aws s3 rm`, `aws ec2 terminate-instances`, `aws rds delete-db-instance`, `aws cloudformation delete-stack`, and 50+ more subcommands (full list in `src/config.ts`) |
 | **Package registry removals** | `npm unpublish`, `pnpm unpublish`, `cargo yank`, `gem yank`, `dotnet nuget delete` (global options before the subcommand do not hide it; `cargo yank --undo` / `gem yank --undo` stay allowed) |
 | **Destructive IaC / cloud CLIs** | `terraform`/`tofu` `destroy` and `apply -destroy`, `pulumi destroy`, `cdk destroy`, `serverless`/`sls remove`, `wrangler delete`, `fly`/`flyctl apps destroy`, `vercel rm`/`remove`, `kubectl delete`, `helm uninstall`/`delete`/`un`/`del`, and any `gcloud ... delete` / `az ... delete` (global options before the verb do not hide it; plans, `apply`, `get`, `list`, `install` stay allowed) |
@@ -184,6 +186,8 @@ Glob patterns are decided from the directory they expand from, the part of the p
 
 Skills are read-only: the agent can load a skill to follow its instructions, but cannot modify one. `write`, `edit`, `apply_patch`, shell redirects and write commands (`tee`, `cp`, `mv`, `install`, `ln`, `truncate`, `dd`, `chmod`, `chown`, `chgrp`) targeting a skills directory are blocked, because skills are instructions pi loads on future runs and writing there would be a persistence channel.
 
+VCS metadata directories are read-only: a path segment exactly equal to `.git`, `.hg` or `.svn` inside the working directory, at any depth (nested and submodule repositories included), may be read but not written, redirected to, deleted or moved, because losing it loses the repository history. Names are matched exactly, so `.gitignore`, `.gitattributes`, `.github/` and `foo.git` are not affected, and globs or brace lists that can expand to a VCS directory (`rm -rf .*`, `rm -rf {.git,dist}`) are blocked too. Deletion commands (`rm`, `rmdir`, `unlink`, `shred`) additionally refuse to remove a directory that directly contains one of them (`rm -rf .` in a repository root). `find ... -delete` only gets the segment rule on its start paths: `find .git -delete` is blocked, `find . -name "*.log" -delete` stays allowed. Paths outside the working directory, such as a clone under `/tmp`, are not covered. The checker-side checks (`rm`, `find -delete`) apply even with `disableWorkdirGuard`; writes through `mv`, `cp`, redirects and the file tools need the workdir guard (see `docs/adr/0018-vcs-metadata-protection.md`).
+
 | Command | Effect |
 |---------|--------|
 | `/workdir-guard` | Show whether the guard is active for the current project, and the state of the configuration file. |
@@ -260,6 +264,7 @@ prevent-destructive-commands/
 │       ├── cloud.ts           # terraform/pulumi/cdk/kubectl/helm/gcloud/az destructive verbs
 │       ├── registry.ts        # npm/pnpm unpublish, cargo/gem yank, dotnet nuget delete
 │       ├── system.ts          # crontab -r, shutdown/reboot/poweroff/halt, ...
+│       ├── data-store.ts      # redis-cli FLUSHALL/FLUSHDB, destructive SQL in psql/mysql/sqlite3
 │       ├── file-reading.ts    # sensitive file read detection
 │       ├── path-sensitive.ts  # rm/rmdir/... outside-cwd detection
 │       ├── network-guard.ts   # curl/wget requests to non-loopback hosts
@@ -272,6 +277,7 @@ prevent-destructive-commands/
 │   ├── nx-guard-test.ts     # Verifies Nx configuration protection and allowed creation
 │   ├── comment-guard-test.ts # Verifies new-comment blocking across write, edit, patch, bash
 │   ├── glob-guard-test.ts    # Verifies glob patterns inside and outside the workdir
+│   ├── data-store-guard-test.ts # Verifies redis-cli and SQL client guards, classifier and SQL file inspection
 │   └── e2e-install-test.ts  # End-to-end: verifies real installation/discovery by pi
 ├── tsconfig.json     # TypeScript configuration
 ├── package.json      # Package metadata for pi marketplace
@@ -303,6 +309,7 @@ npm run test:network-guard
 npm run test:network-guard-command
 npm run test:mcp-guard-command
 npm run test:glob-guard
+npm run test:data-store-guard
 npm run test:cloud-guard
 ```
 

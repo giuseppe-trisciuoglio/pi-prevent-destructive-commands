@@ -101,6 +101,19 @@ export function isCommandPosition(tokens: readonly string[], index: number): boo
 	return true;
 }
 
+/**
+ * Whether `tokens[i]` is run as a command: either the command word of its simple
+ * command, or anywhere after a wrapper (`sudo -u root poweroff`) because wrapper
+ * option values cannot be told apart from the command. Conservative on purpose.
+ */
+export function isRunAsCommand(tokens: readonly string[], i: number): boolean {
+	if (isCommandPosition(tokens, i)) return true;
+	for (let k = i - 1; k >= 0 && !SHELL_OPERATORS.has(tokens[k]!); k--) {
+		if (WRAPPER_COMMANDS.has(tokens[k]!) && isCommandPosition(tokens, k)) return true;
+	}
+	return false;
+}
+
 export interface CdOperands {
 	/** The directory operand as one shell word, or `null` when there is none. */
 	target: string | null;
