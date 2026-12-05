@@ -104,6 +104,17 @@ const cases: CheckCase[] = [
 	{ command: "docker compose down -v", expectBlocked: true },
 	{ command: "docker compose down", expectBlocked: false },
 	{ command: "docker ps", expectBlocked: false },
+	{ command: "docker-compose down -v", expectBlocked: true, note: "legacy binary" },
+	{ command: "docker-compose rm", expectBlocked: true },
+	{ command: "docker-compose rm -f", expectBlocked: true },
+	{ command: "sudo docker-compose down -v", expectBlocked: true, note: "wrapper" },
+	{ command: 'bash -c "docker-compose rm -f"', expectBlocked: true, note: "nested shell" },
+	{ command: "cd . && docker-compose down -v", expectBlocked: true },
+	{ command: "docker-compose down", expectBlocked: false },
+	{ command: "docker-compose up -d", expectBlocked: false },
+	{ command: "docker-compose ps", expectBlocked: false },
+	{ command: "docker-compose logs", expectBlocked: false },
+	{ command: "cat docker-compose.yml", expectBlocked: false, note: "file argument, not the binary" },
 
 	// ─── AWS ──────────────────────────────────────────────────────────────────
 	{ command: "aws s3 rm s3://bucket/key", expectBlocked: true },
