@@ -35,7 +35,7 @@ import {
 	WRAPPER_COMMANDS,
 } from "./config";
 import { checkAws } from "./rules/aws";
-import { checkDocker } from "./rules/docker";
+import { checkDocker, checkDockerCompose } from "./rules/docker";
 import { checkFileReading } from "./rules/file-reading";
 import { checkGh } from "./rules/gh";
 import { checkGit } from "./rules/git";
@@ -244,6 +244,12 @@ export function checkTokens(
 
 		if (token === "docker") {
 			const r = checkDocker(tokens, i);
+			if (r.dangerous) return r;
+			continue;
+		}
+
+		if (token === "docker-compose") {
+			const r = checkDockerCompose(tokens, i);
 			if (r.dangerous) return r;
 			continue;
 		}
