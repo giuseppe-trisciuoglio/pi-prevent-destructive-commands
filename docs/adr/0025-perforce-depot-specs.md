@@ -76,10 +76,11 @@ allowed).
 
 The word test is static, so a few spellings that only a deliberate author
 writes can still slip through, and `main` already allows equivalent routes
-(`alias gh=cat; gh api /etc/passwd`): array literals (`p4 files ${arr[@]}`),
-`$_`, wildcards that expand to an option (`p4 $-* ...`), and nested `eval`
-writing the command as data. The exemption protects against mistakes, not
-against a deliberate evasion.
+(`alias gh=cat; gh api /etc/passwd`): an array literal holding the whole
+command (`A=(p4 x //etc/passwd)` followed by a use of the array), `$_`, a
+wildcard that expands to an option (`p4 print -? //etc/x //depot/x.c`),
+and nested `eval` writing the command as data. The exemption protects
+against mistakes, not against a deliberate evasion.
 
 ## Consequences
 

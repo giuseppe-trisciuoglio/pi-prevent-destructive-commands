@@ -7,7 +7,7 @@
 
 import { tokenize } from "../src/tokenizer";
 import { checkTokens } from "../src/checker";
-import { type CheckCase, runCheckCases } from "./helpers";
+import { type CheckCase, check, finishTest, runCheckCases } from "./helpers";
 
 const CWD = "/home/user/projects/demo";
 
@@ -51,6 +51,8 @@ const cases: CheckCase[] = [
 	{ command: "git prune", expectBlocked: true },
 	{ command: "sudo git prune", expectBlocked: true },
 	{ command: "bash -c \"git stash clear\"", expectBlocked: true },
+	{ command: "bash -lc \"git reset --hard\"", expectBlocked: true },
+	{ command: "bash -lc \"npm test\"", expectBlocked: false },
 	{ command: "git push --mirror", expectBlocked: true },
 	{ command: "git push --prune origin", expectBlocked: true },
 	{ command: "git push origin --mirror", expectBlocked: true },
@@ -460,3 +462,11 @@ const cases: CheckCase[] = [
 ];
 
 runCheckCases(cases, (command) => checkTokens(tokenize(command), CWD));
+
+check('double-quoted backslash before slash is kept', tokenize('echo "a\\/b"'), ["echo", "a\\/b"]);
+check('double-quoted backslash before dot is kept', tokenize('echo "a\\.b"'), ["echo", "a\\.b"]);
+check('double-quoted escaped quote is a bare quote', tokenize('echo "\\""'), ["echo", '"']);
+check('double-quoted escaped backslash is a bare backslash', tokenize('echo "\\\\"'), ["echo", "\\"]);
+check('double-quoted escaped dollar is a bare dollar', tokenize('echo "\\$"'), ["echo", "$"]);
+check('double-quoted escaped backtick is a bare backtick', tokenize('echo "\\`"'), ["echo", "`"]);
+finishTest('smoke');
