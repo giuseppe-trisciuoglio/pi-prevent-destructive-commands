@@ -395,6 +395,64 @@ export function stringExecutorScripts(tokens: readonly string[], index: number):
 	return scripts;
 }
 
+const TRAP_KEPT_VARIABLES: ReadonlySet<string> = new Set(["HOME", "PWD", "OLDPWD"]);
+
+function trapVariableReferences(operand: string): { name: string; start: number; end: number; quoted: boolean }[] {
+	const references: { name: string; start: number; end: number; quoted: boolean }[] = [];
+	let index = 0;
+	let inDoubleQuotes = false;
+	while (index < operand.length) {
+		const character = operand[index]!;
+		if (character === "'" && !inDoubleQuotes) {
+			index++;
+			while (index < operand.length && operand[index] !== "'") index++;
+			index++;
+			continue;
+		}
+		if (character === '"') {
+			inDoubleQuotes = !inDoubleQuotes;
+			index++;
+			continue;
+		}
+		if (character === "\\") {
+			index += 2;
+			continue;
+		}
+		const reference = /^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))/.exec(operand.slice(index));
+		if (reference !== null) {
+			references.push({ name: reference[1] ?? reference[2]!, start: index, end: index + reference[0].length, quoted: inDoubleQuotes });
+			index += reference[0].length;
+			continue;
+		}
+		index++;
+	}
+	return references;
+}
+
+export function replaceTrapVariables(operand: string): string {
+	let result = "";
+	let cursor = 0;
+	for (const reference of trapVariableReferences(operand)) {
+		if (TRAP_KEPT_VARIABLES.has(reference.name)) continue;
+		result += operand.slice(cursor, reference.start);
+		result += reference.quoted ? '"x"' : "x";
+		cursor = reference.end;
+	}
+	return result + operand.slice(cursor);
+}
+
+export function analyzeTrapOperand(
+	operand: string,
+	analyze: (command: string) => CheckResult,
+): CheckResult {
+	const first = analyze(operand);
+	if (!first.dangerous || first.kind !== "unresolved-variable") return first;
+	const second = analyze(replaceTrapVariables(operand));
+	if (!second.dangerous) return SAFE;
+	if (second.kind === "unresolved-variable") return first;
+	return second;
+}
+
 export function hereStringScript(tokens: readonly string[], index: number): string | undefined {
 	if (!SHELL_COMMANDS.has(tokens[index]!)) return undefined;
 	if (shellCommandScript(tokens, index) !== undefined) return undefined;

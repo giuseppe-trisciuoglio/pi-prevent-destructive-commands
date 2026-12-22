@@ -1,5 +1,6 @@
 import {
 	analyzeHeredocCommand,
+	analyzeTrapOperand,
 	checkQuotedCommandWrapper,
 	classifySedOperands,
 	createCommandTokenCursor,
@@ -1875,8 +1876,8 @@ function checkCommandTokens(
 				if (operand === "--") continue;
 				if (operand.startsWith("-")) break;
 				const { word } = joinedWord(tokens, j);
-				const result = checkNested(word);
-				if (result.dangerous && result.kind !== "unresolved-variable") return result;
+				const result = analyzeTrapOperand(word, (command) => checkNested(command));
+				if (result.dangerous) return result;
 				break;
 			}
 			continue;

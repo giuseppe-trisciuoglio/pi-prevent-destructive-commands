@@ -84,8 +84,15 @@ verdict too: only the command inside the substitution is new.
   `trap 'kill $PID' EXIT` keep their verdict from 1.8.0 (allowed): when the
   only problem in a trap operand is a variable that cannot be resolved
   statically, the block carries the structured `unresolved-variable` kind
-  and the operand keeps its present verdict. `trap "rm -rf /etc" EXIT` and
-  `trap "git reset --hard" EXIT` are blocked.
+  and the operand is analysed a second time with every `$NAME` and
+  `${NAME}` replaced by a plain word, except `HOME`, `PWD` and `OLDPWD`;
+  the verdict of the second analysis counts. Variables in single quotes
+  inside the operand are literal and are not replaced, and other expansions
+  such as `${tmp:-/etc}` are not replaced and keep the block. So
+  `trap 'rm -f "$tmp"; git reset --hard' EXIT`,
+  `trap 'rm -rf "$HOME"' EXIT` and `trap 'rm -rf "$PWD"' EXIT` are blocked,
+  while harmless multi-line cleanups stay allowed. `trap "rm -rf /etc" EXIT`
+  and `trap "git reset --hard" EXIT` are blocked.
 - `echo 'run `git reset --hard` to undo'` stays allowed: a backtick inside
   single quotes is literal text.
 - `echo "text" | bash` stays out of scope.

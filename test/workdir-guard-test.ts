@@ -1752,6 +1752,12 @@ case_('cat "$(dirname "$0")/../a"', false, "a path with a harmless substitution 
 case_('tmp=$(mktemp); trap \'rm -f "$tmp"\' EXIT', false, "trap cleanup with only a variable keeps its verdict");
 case_('trap \'rm -rf "$TMPDIR/x"\' EXIT', false, "trap cleanup with only a variable keeps its verdict");
 case_('trap \'kill $PID\' EXIT', false, "trap with only a variable keeps its verdict");
+case_('trap \'rm -f "$tmp"; cat /etc/passwd\' EXIT', true, "a destructive command after a variable in a trap operand is blocked");
+case_('trap \'cat "$HOME/x"\' EXIT', true, "trap operand naming HOME with a path is blocked");
+case_('trap \'rm -rf "$HOME"\' EXIT', false, "workdir guard allows a bare variable target, as before");
+case_('trap \'rm -rf "${tmp:-/etc}"\' EXIT', true, "other expansions in a trap operand keep the block");
+case_('trap \'rm -f "$a" "${b}"\' EXIT', false, "trap cleanup with two variables keeps its verdict");
+case_('trap \'kill $PID\nrm -f "$tmp"\necho done\' EXIT', false, "multi-line trap cleanup keeps its verdict");
 case_('echo `date`\ncat src/a.ts', false, "harmless substitution on the first line, inside path on the next");
 case_('echo ok\nbash <<< "cat /etc/passwd"', true, "here-string to a shell on the second line is blocked");
 case_('echo "text" | bash', false, "piped text to a shell stays out of scope");

@@ -10,6 +10,7 @@
 
 import {
 	analyzeHeredocCommand,
+	analyzeTrapOperand,
 	checkQuotedCommandWrapper,
 	createCommandTokenCursor,
 	hereStringScript,
@@ -290,10 +291,10 @@ export function checkTokens(
 		const stringScripts = stringExecutorScripts(tokens, i);
 		if (stringScripts.length > 0) {
 			for (const script of stringScripts) {
-				const result = forEachCwd((candidate) => checkCommand(script, candidate, depth + 1, boundaryCwd, options));
-				if (!result.dangerous) continue;
-				if (token === "trap" && result.kind === "unresolved-variable") continue;
-				return result;
+				const result = token === "trap"
+					? forEachCwd((candidate) => analyzeTrapOperand(script, (command) => checkCommand(command, candidate, depth + 1, boundaryCwd, options)))
+					: forEachCwd((candidate) => checkCommand(script, candidate, depth + 1, boundaryCwd, options));
+				if (result.dangerous) return result;
 			}
 			continue;
 		}
