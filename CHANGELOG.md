@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Workdir guard: `dd if=<path>` is now checked with read access, including quoted values, literal assignments, wrappers, `xargs`, `find -exec` and multi-line scripts. Absolute, home, parent-traversal and variable-plus-path inputs outside the boundary are blocked; relative and system-temp inputs stay allowed. `/dev/zero`, `/dev/urandom`, `/dev/random`, `/dev/null` and `/dev/stdin` are allowed only as input devices, other devices stay blocked, `of=` handling is unchanged, and `if=` arguments of other commands keep their previous verdict. See issue #152.
+
 ## [1.8.0] - 2026-12-22
 
 ### Fixed
