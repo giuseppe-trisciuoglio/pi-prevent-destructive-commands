@@ -928,7 +928,7 @@ function checkCommandTokens(
 			continue;
 		}
 
-		if (token === "su" && isCommandPosition(tokens, i)) {
+		if (token === "su" || token === "npx") {
 			for (let j = i + 1; j < tokens.length && !SHELL_OPERATORS.has(tokens[j]!); j++) {
 				const argument = tokens[j]!;
 				let script: string | undefined;
@@ -962,10 +962,10 @@ function checkCommandTokens(
 			continue;
 		}
 
-		if (token === "parallel" && isCommandPosition(tokens, i)) {
+		if (token === "parallel") {
 			for (let j = i + 1; j < tokens.length && !SHELL_OPERATORS.has(tokens[j]!); j++) {
 				const argument = tokens[j]!;
-				if (!argument.includes("\\")) continue;
+				if (/\s/.test(argument) || !argument.includes("\\")) continue;
 				const result = checkNested(argument);
 				if (result.dangerous) return result;
 			}

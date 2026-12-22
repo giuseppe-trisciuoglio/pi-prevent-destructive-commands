@@ -51,6 +51,8 @@ const cases: CheckCase[] = [
 	{ command: "git prune", expectBlocked: true },
 	{ command: "sudo git prune", expectBlocked: true },
 	{ command: "bash -c \"git stash clear\"", expectBlocked: true },
+	{ command: "bash -lc \"git reset --hard\"", expectBlocked: true },
+	{ command: "bash -lc \"npm test\"", expectBlocked: false },
 	{ command: "git push --mirror", expectBlocked: true },
 	{ command: "git push --prune origin", expectBlocked: true },
 	{ command: "git push origin --mirror", expectBlocked: true },

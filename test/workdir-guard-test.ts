@@ -140,6 +140,18 @@ case_("parallel -j 4 \"npm run {}\" ::: lint test", false, "parallel npm run com
 case_("parallel 'echo {}' ::: a b", false, "parallel echo command stays allowed");
 case_("bash -lc \"npm test\"", false, "bash -lc allowed command stays allowed");
 case_("su - postgres -c \"psql\"", false, "su - postgres -c allowed command stays allowed");
+case_("bash -euo pipefail -c \"\\/etc\\/x.sh\"", true, "bash -euo pipefail -c escaped path stays blocked");
+case_("bash -c -- \"\\/etc\\/x.sh\"", true, "bash -c -- escaped path stays blocked");
+case_("bash -lc -- \"\\/etc\\/x.sh\"", true, "bash -lc -- escaped path stays blocked");
+case_("timeout 5 su -c \"\\/etc\\/x.sh\"", true, "su -c escaped path behind timeout stays blocked");
+case_("find . -exec su -c \"\\/etc\\/x.sh\" \\;", true, "su -c escaped path in find -exec stays blocked");
+case_("timeout 5 parallel \"\\/etc\\/x.sh\" ::: 1", true, "parallel escaped path behind timeout stays blocked");
+case_("npx -c \"\\/etc\\/x.sh\"", true, "npx -c escaped path stays blocked");
+case_("parallel \"printf '%s\\n' {}\" ::: a b", false, "parallel printf command stays allowed");
+case_("parallel 'grep -c \"\\.ts\" {}' ::: a b", false, "parallel grep command stays allowed");
+case_("parallel 'echo {} | tr a \"\\n\"' ::: a b", false, "parallel echo and tr command stays allowed");
+case_("bash -euo pipefail -c 'npm test'", false, "bash -euo pipefail -c allowed command stays allowed");
+case_("npx tsc -p tsconfig.json", false, "npx tsc stays allowed");
 case_("CDPATH=/ cd etc && cat passwd", true, "CDPATH assignment");
 case_("export CDPATH=..; cd other", true, "exported CDPATH");
 case_("unset CDPATH", false, "unsetting CDPATH");
