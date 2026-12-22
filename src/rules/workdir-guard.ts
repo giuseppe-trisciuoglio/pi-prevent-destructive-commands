@@ -10,6 +10,7 @@ import {
 	FIND_EXEC_FLAGS,
 	MAX_NESTING_DEPTH,
 	PATH_SENSITIVE_COMMANDS,
+	SQL_CLIENTS,
 	QUOTED_COMMAND_WRAPPERS,
 	SHELL_COMMANDS,
 	SHELL_OPERATORS,
@@ -21,11 +22,13 @@ import {
 	atCommandStart,
 	initialCwdState,
 	isCommandPosition,
+	isRunAsCommand,
 	parseCdOperands,
 } from "../cwd-tracking";
 import { hasBraceList, hasGlobMagic, hasShellVariable } from "./glob";
 import { isExpandableToken, isGluedToPrevious, joinedWord, resetExpandableTokens, sliceTokens } from "../tokenizer";
-import { classifyProgramOperands, extractProgramLiterals, type ProgramLanguage } from "./program-operands";
+import { classifyProgramOperands, extractProgramLiterals, RUNS_CD, type ProgramLanguage } from "./program-operands";
+import { collectSqlInlineInputs } from "./data-store";
 import { isAbsolute } from "node:path";
 import {
 	checkBraceExpansions,
@@ -391,6 +394,135 @@ export function collectApiEndpointIndices(tokens: string[]): ApiEndpointAnalysis
 	return { endpointIndices, atFilePaths };
 }
 
+const PERFORCE_GLOBAL_VALUE_OPTIONS: ReadonlySet<string> = new Set([
+	"-b",
+	"-c",
+	"-C",
+	"-d",
+	"-H",
+	"-L",
+	"-M",
+	"-p",
+	"-P",
+	"-Q",
+	"-r",
+	"-u",
+	"-v",
+	"-x",
+	"-z",
+]);
+
+const PERFORCE_GLOBAL_BOOLEAN_OPTIONS: ReadonlySet<string> = new Set(["-G", "-V", "-s", "-t", "-a", "-h", "-I"]);
+
+const PERFORCE_REDIRECT_OPERATORS: ReadonlySet<string> = new Set([
+	">",
+	">>",
+	"2>",
+	"2>>",
+	"&>",
+	"&>>",
+	"<",
+	"<<",
+]);
+
+function isPerforceCommandAt(tokens: readonly string[], index: number): boolean {
+	if (tokens[index] !== "p4" || isGluedToPrevious(tokens, index) || isGluedToPrevious(tokens, index + 1)) return false;
+	if (!isCommandPosition(tokens, index)) return false;
+	const before = tokens[index - 1];
+	if (before !== undefined && PERFORCE_REDIRECT_OPERATORS.has(before)) return false;
+	if (before === "|" && index >= 2 && PERFORCE_REDIRECT_OPERATORS.has(tokens[index - 2]!)) return false;
+	if (before === "&" && index >= 2 && PERFORCE_REDIRECT_OPERATORS.has(tokens[index - 2]!)) return false;
+	return true;
+}
+
+const PERFORCE_DEPOT_SPEC = /^\/\/[A-Za-z0-9 _./@#,%*+=:~-]*$/;
+
+export function collectPerforceDepotSpecIndices(tokens: string[]): Set<number> {
+	const indices = new Set<number>();
+	if (tokens.some((token) => token.includes("`") || token.includes("$(") || token === "eval")) return indices;
+	let inPerforce = false;
+	let inGlobalOptions = false;
+	let skipNext = false;
+	let plain = true;
+	let current = new Set<number>();
+	const commitCurrent = () => {
+		if (plain) for (const index of current) indices.add(index);
+		current = new Set<number>();
+		plain = true;
+	};
+	for (let i = 0; i < tokens.length; i++) {
+		const token = tokens[i]!;
+		if (SHELL_OPERATORS.has(token)) {
+			commitCurrent();
+			inPerforce = false;
+			inGlobalOptions = false;
+			skipNext = WRITE_REDIRECT_OPERATORS.has(token) || token === "<";
+			continue;
+		}
+		if (!inPerforce) {
+			if (isPerforceCommandAt(tokens, i)) {
+				commitCurrent();
+				inPerforce = true;
+				inGlobalOptions = true;
+			}
+			continue;
+		}
+		if (isGluedToPrevious(tokens, i)) {
+			if (token.includes("$") || token.includes("{") || token.includes("`")) plain = false;
+			continue;
+		}
+		const { word, end } = joinedWord(tokens, i);
+		const wordHasGlue = end > i + 1;
+		const wordHasSubstitution = Array.from({ length: end - i }, (_, k) => tokens[i + k]!).some(
+			(fragment) => fragment.includes("$") || fragment.includes("{") || fragment.includes("`"),
+		);
+		if (wordHasSubstitution) {
+			plain = false;
+			continue;
+		}
+		if (skipNext) {
+			skipNext = false;
+			continue;
+		}
+		if (wordHasGlue && word.startsWith("-")) {
+			plain = false;
+			continue;
+		}
+		const attachedGlobalValue =
+			inGlobalOptions &&
+			token.length > 2 &&
+			!token.startsWith("--") &&
+			PERFORCE_GLOBAL_VALUE_OPTIONS.has(token.slice(0, 2));
+		if (attachedGlobalValue) continue;
+		const outputCluster =
+			token.startsWith("-") &&
+			!token.startsWith("--") &&
+			token.length > 2 &&
+			!token.includes("=") &&
+			/[oO]/.test(token.slice(1));
+		if (OUTPUT_OPTION_FLAGS.has(token) || outputCluster) {
+			skipNext = true;
+			continue;
+		}
+		if (inGlobalOptions && PERFORCE_GLOBAL_VALUE_OPTIONS.has(token)) {
+			skipNext = true;
+			continue;
+		}
+		if (inGlobalOptions && !token.startsWith("-")) {
+			inGlobalOptions = false;
+			continue;
+		}
+		if (inGlobalOptions && token.startsWith("-") && !PERFORCE_GLOBAL_BOOLEAN_OPTIONS.has(token) && !token.startsWith("--")) {
+			plain = false;
+		}
+		if (!inGlobalOptions && PERFORCE_DEPOT_SPEC.test(word)) {
+			for (let k = i; k < end; k++) current.add(k);
+		}
+	}
+	commitCurrent();
+	return indices;
+}
+
 export function isWriteTool(toolName: string): boolean {
 	if (toolName === "write" || toolName === "edit") return true;
 	if (toolName.endsWith("apply_patch")) return true;
@@ -681,8 +813,25 @@ const UNCERTAIN_CD_HINT =
 /** `CDPATH=…` or `CDPATH+=…`, alone or after `export`/`declare`. */
 const CDPATH_ASSIGNMENT = /^CDPATH\+?=/;
 
-/** A quoted command string that changes directory: `cd ..`, `x; cd ..`, `then cd ..`. */
-const RUNS_CD = /(?:^|[;&|({]\s*|\b(?:then|do|else|eval|builtin|command)\s+)(?:cd|pushd)(?:\s|$)/;
+const SQL_COMMENT_MARKERS = /\/\*|\*\//g;
+const GLUED_SQL_OPTION = /^--?[A-Za-z][\w-]*=?$/;
+
+function blankSqlCommentMarkers(sql: string, client: string): string {
+	const keepMarkers =
+		!/\s/.test(sql) ||
+		sql.lastIndexOf("*/") <= sql.lastIndexOf("/*") + 1 ||
+		sql.includes("\\") ||
+		(client === "psql" && /\bprogram\b/i.test(sql)) ||
+		(client === "sqlite3" && /^\s*\.|\bedit\b/im.test(sql)) ||
+		(client === "mysql" && /\b(?:system|source|tee|pager|edit|delimiter)\b/i.test(sql));
+	return keepMarkers ? sql : sql.replace(SQL_COMMENT_MARKERS, " ");
+}
+
+function isWholeSqlWord(tokens: string[], i: number): boolean {
+	if (isGluedToPrevious(tokens, i + 1)) return false;
+	const previous = tokens[i - 1] ?? "";
+	return !isGluedToPrevious(tokens, i) || GLUED_SQL_OPTION.test(previous) || previous === "<";
+}
 
 function checkCommandTokens(
 	tokens: string[],
@@ -700,9 +849,12 @@ function checkCommandTokens(
 	const { writeTargets, redirectTargets, outputOptionTargets } = collectWriteTargetIndices(tokens);
 	const gitMessageIndices = collectGitMessageIndices(tokens);
 	const { endpointIndices, atFilePaths } = collectApiEndpointIndices(tokens);
+	const depotSpecIndices = collectPerforceDepotSpecIndices(tokens);
 	const nonFileScriptIndices = new Set<number>();
 	const patternIndices = new Set<number>();
 	const programIndices = new Map<number, ProgramLanguage>();
+	const sqlInlineIndices = new Map<number, { client: string; text: string }>();
+	const sqlInlineClients = new Set<number>();
 	const cursor = createCommandTokenCursor<CwdState<string>>(tokens, initialCwdState(cwd));
 	/** Every directory a `cd`/`pushd` of this command line may have moved to: where `popd` can return. */
 	let visited: readonly string[] = [cwd];
@@ -778,11 +930,26 @@ function checkCommandTokens(
 				for (const [index, language] of operands.programIndices) programIndices.set(index, language);
 			}
 		}
+		if (SQL_CLIENTS[token] !== undefined && isRunAsCommand(tokens, i) && !sqlInlineClients.has(i)) {
+			sqlInlineClients.add(i);
+			for (const input of collectSqlInlineInputs(tokens, i)) {
+				sqlInlineIndices.set(input.index, { client: token, text: input.text });
+			}
+		}
 
 		// The shell expands `$(...)`, backticks and `${...}` in unquoted or double-quoted operands
 		// before the program runs, so such an operand is not opaque program text: analyse it generically.
 		const expands = isExpandableToken(token);
 		if (patternIndices.has(i) && !expands) continue;
+
+		const sqlInline = sqlInlineIndices.get(i);
+		if (sqlInline !== undefined && !isExpandableToken(sqlInline.text) && isWholeSqlWord(tokens, i)) {
+			const text = blankSqlCommentMarkers(sqlInline.text, sqlInline.client);
+			if (text !== sqlInline.text) {
+				const result = forEachCwd((candidate) => checkCommandWorkdir(text, candidate, depth + 1));
+				if (!result.dangerous) continue;
+			}
+		}
 
 		const language = programIndices.get(i);
 		if (language !== undefined && !expands) {
@@ -832,6 +999,7 @@ function checkCommandTokens(
 					programIndices.has(k) ||
 					nonFileScriptIndices.has(k) ||
 					gitMessageIndices.has(k) ||
+					depotSpecIndices.has(k) ||
 					endpointIndices.has(k)
 				) {
 					skipped = true;
@@ -1012,6 +1180,8 @@ function checkCommandTokens(
 
 		if (endpointIndices.has(i)) continue;
 
+		if (depotSpecIndices.has(i)) continue;
+
 		const atFile = atFilePaths.get(i);
 		if (atFile !== undefined) {
 			const r = checkPath(atFile, "read");
@@ -1106,6 +1276,14 @@ export function checkCommandWorkdir(command: string, cwd: string, depth = 0): Ch
 		command,
 		(tokens) => checkCommandTokens(tokens, cwd, depth, cwd),
 		(body) => checkCommandWorkdir(body, cwd, depth + 1),
+		undefined,
+		(literals) => {
+			for (const literal of literals) {
+				const r = checkProgramLiteral(literal, cwd, cwd, depth);
+				if (r.dangerous) return r;
+			}
+			return SAFE;
+		},
 	);
 }
 

@@ -1,6 +1,7 @@
 import { HEREDOC_EXECUTOR_COMMANDS, SHELL_OPERATORS, SQL_CLIENT_COMMANDS } from "./config";
 import { extractHeredocs } from "./heredoc";
 import { forEachPositionalArg } from "./rules/args";
+import { interpreterLanguage, simpleProgramLiterals } from "./rules/program-operands";
 import { type CheckResult, SAFE } from "./rules/types";
 import { hasShellVariable, isAttachedValue, isExpandableToken, isGluedToPrevious, tokenize } from "./tokenizer";
 
@@ -88,6 +89,7 @@ export function analyzeHeredocCommand(
 	analyzeTokens: (tokens: string[]) => CheckResult,
 	analyzeBody: (body: string) => CheckResult,
 	analyzeSqlBody?: (body: string | null) => CheckResult,
+	analyzeProgramLiterals: (literals: readonly string[]) => CheckResult = () => SAFE,
 ): CheckResult {
 	const extraction = extractHeredocs(command);
 	if (extraction === null) {
@@ -104,8 +106,13 @@ export function analyzeHeredocCommand(
 	if (result.dangerous) return result;
 
 	if (extraction.bodies.length > 0 && lineTokens.some((token) => HEREDOC_EXECUTOR_COMMANDS.has(token))) {
-		for (const body of extraction.bodies) {
-			const bodyResult = analyzeBody(body);
+		const programLanguage = stdinProgramLanguage(lineTokens);
+		for (let index = 0; index < extraction.bodies.length; index++) {
+			const body = extraction.bodies[index]!;
+			const expanded = extraction.expands[index]! && /[$`\\]/.test(body);
+			const literals = programLanguage === null || expanded ? null : simpleProgramLiterals(body, programLanguage);
+			const passesLiteralScan = literals !== null && !analyzeProgramLiterals(literals).dangerous;
+			const bodyResult = passesLiteralScan ? SAFE : analyzeBody(body);
 			if (bodyResult.dangerous) return bodyResult;
 		}
 	}
@@ -118,6 +125,18 @@ export function analyzeHeredocCommand(
 	}
 
 	return result;
+}
+
+function stdinProgramLanguage(tokens: readonly string[]): "js" | "python" | null {
+	let language: "js" | "python" | null = null;
+	for (let i = 0; i < tokens.length; i++) {
+		if (!HEREDOC_EXECUTOR_COMMANDS.has(tokens[i]!)) continue;
+		const found = interpreterLanguage(tokens[i]!);
+		if ((found !== "js" && found !== "python") || tokens[i + 1] !== "-") return null;
+		if (language !== null && language !== found) return null;
+		language = found;
+	}
+	return language;
 }
 
 export function checkQuotedCommandWrapper(

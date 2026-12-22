@@ -79,6 +79,27 @@ not exempt and keeps the analysis above. The variable marking used for this is
 separate from the one used for `grep`, `rg`, `ag`, `awk` and `perl` operands,
 which are analyzed as before. See issue #113.
 
+Sed options are read as follows. In a short-option cluster, `e` or `f` takes
+a value only when it follows flags that take none (`n`, `E`, `r`, `s`, `u`,
+`z`, `a`, `H`, `l`); the rest of the token is that value, otherwise the next
+operand is. An option that merely contains the letter `e` (`-i.save`,
+`--in-place`, `--quiet`, `--regexp-extended`) does not turn the next file into
+a script. An abbreviated `--expression=` supplies a script that is not parsed,
+so the operands are files and no chunk gets the new exemption; an abbreviated
+`--file=` counts as a script file. After `-i ''`, a lone operand is not
+exempted.
+
+`/dev/stdin`, `/dev/stdout` and `/dev/stderr` named by `r`, `R`, `w`, `W` or
+the `w` flag are standard streams and are not checked as paths. Other `/dev`
+targets are still checked.
+
+Known limits:
+
+- D2: in a parsed script, a literal file name such as `$x` in a single-quoted
+  `w` command (`sed 's/a/b/w $x' f`) is blocked as an unresolvable variable.
+- D4: shell brace expansion can build a `w` target that is not checked. This
+  predates the change.
+
 ## Consequences
 
 - Common commands that search an HTML or source file with a slash-delimited

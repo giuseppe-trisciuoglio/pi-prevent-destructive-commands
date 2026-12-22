@@ -643,6 +643,87 @@ case_("EP=\"/etc/passwd\"; gh api /x; cat \"$EP\"", true, "assignment not feedin
 case_("gh api \"/repos/$(cat /etc/passwd)\"", true, "command substitution in endpoint");
 case_("sonar api get --data /etc/passwd /api/x", true, "sonar non-strict form not exempted");
 case_("gh pr view /etc/passwd", true, "other gh subcommands unaffected");
+case_("p4 edit //depot/x.c", false, "p4 depot spec is not a filesystem path");
+case_("p4 sync //depot/main/...", false, "p4 depot wildcard is not a filesystem path");
+case_("p4 files //depot/...", false, "p4 files depot spec");
+case_("p4 -c client -u bob edit //depot/x.c", false, "p4 depot spec after global options");
+case_("p4 edit //depot/x.c //depot/y.c", false, "multiple p4 depot specs");
+case_("echo hi && p4 edit //depot/x.c", false, "p4 after a shell operator");
+case_("sudo p4 edit //depot/x.c", false, "p4 depot spec behind a wrapper");
+case_("p4 add /etc/x", true, "p4 local absolute path still checked");
+case_("p4 edit ../x.c", true, "p4 local parent path still checked");
+case_("cat //etc/passwd", true, "double-slash path of another command still checked");
+case_("echo p4 //depot/x.c", true, "p4 as an argument does not exempt the next operand");
+case_("cat //depot/x.c; p4 edit file.txt", true, "cat double-slash path still blocked before p4");
+case_("bash -c 'p4 edit //depot/x.c'", false, "p4 depot spec in a nested shell");
+case_("p4 edit //depot/x.c > /etc/x", true, "redirect target of p4 still checked");
+case_("p4 -o //depot/x.c edit file.txt", true, "output option value of p4 still checked");
+case_('p4 edit "//depot/$(rm -rf /etc)"', true, "dollar-parenthesis substitution inside a depot spec");
+case_('p4 edit "//depot/$(cat ~/.ssh/id_rsa)"', true, "dollar-parenthesis substitution reading a key inside a depot spec");
+case_('p4 edit "//depot/$(echo hi > /etc/x)"', true, "dollar-parenthesis substitution writing outside inside a depot spec");
+case_('p4 edit "//depot/`cat /etc/passwd`"', true, "backtick substitution inside a depot spec");
+case_("p4 edit `cat //etc/passwd`", true, "backtick opened in an earlier token");
+case_("p4 edit `rm //etc/passwd`", true, "backtick opened in an earlier token, rm");
+case_(`p4 add .'.'"//x"`, true, "glued fragment starting with double slash does not exempt the word");
+case_('p4 add src"//../../../../etc/passwd"', true, "glued double-slash fragment after a relative prefix");
+case_('p4 add $HOME"//x"', true, "glued double-slash fragment after a variable");
+case_("p4 -x //etc/passwd files", true, "global -x value is a local path");
+case_("p4 -d //etc add passwd", true, "global -d value is a local path");
+case_('p4 edit "//depot/x.c"', false, "quoted depot spec");
+case_("p4 submit -d text", false, "subcommand -d is a description, not a global option");
+case_("p4 -c cl -x //etc/passwd files", true, "global -x value after another global option stays checked");
+case_("p4 -u bob -d //etc add x", true, "global -d value after another global option stays checked");
+case_("p4 -p host:1666 -c cl sync //depot/main/...", false, "depot spec after several global options");
+case_("p4 edit `date` `rm -rf //etc `", true, "second backtick substitution after a harmless one");
+case_("p4 edit `date` `cat //etc/passwd `", true, "second backtick substitution reading outside");
+case_("p4 submit -d '`' `cat //etc/passwd `", true, "quoted backtick does not pair with a later substitution");
+case_("p4 -c `cat //etc/passwd ` files", true, "substitution as a global option value");
+case_("p4 -u `rm //etc/passwd ` info", true, "substitution as a global user value");
+case_('p4""`cat //etc/passwd `', true, "glued quoted segment on the p4 word");
+case_("A=`rm p4 //etc/passwd `", true, "p4 inside a substitution in an assignment");
+case_("eval p4 edit '//depot/$(rm -rf /etc)'", true, "eval with a single-quoted substitution");
+case_("eval p4 sync '//depot/$(cat ~/.ssh/id_rsa)'", true, "eval sync with a single-quoted substitution");
+case_("p4 print -qo //etc/x //depot/x.c", true, "grouped output option value stays checked");
+case_("p4 -Gx //etc/passwd files", true, "unknown grouped global option");
+case_("p4 -F %x% -x //etc/passwd files", true, "unknown global option before -x");
+case_('p4 -"x" //etc/passwd files', true, "glued quoted global option");
+case_('p4 print -"o" //etc/x //depot/x.c', true, "glued quoted output option");
+case_("p4 edit //depot/x.c && echo ok", false, "depot spec before a trailing operator");
+case_("p4 files //depot/... | head", false, "depot spec in a pipeline");
+case_('p4 edit //depot/x.c; p4 submit -d "x"', false, "depot spec before a semicolon and another p4 command");
+case_("p4 files //depot/... > out.txt", false, "depot spec with a trailing redirect");
+case_("p4 edit //depot/a && p4 edit //depot/b", false, "depot specs in two p4 commands");
+case_('p4 -"x" //etc/passwd files && p4 edit //depot/x.c', true, "non-plain first p4 command stays blocked");
+case_("O=-o; p4 print $O //etc/x //depot/x.c", true, "variable output option");
+case_("X=-x; p4 $X //etc/passwd files", true, "variable global option");
+case_("p4 $P4FLAGS -x //etc/passwd files", true, "variable global position");
+case_("p4 print {-q,-o} //etc/x //depot/x.c", true, "brace list output option");
+case_('p4 edit "//depot/${ cat ~/.ssh/id_rsa; }"', true, "parameter command substitution in a depot spec");
+case_('p4 edit "//depot/${| cat /etc/passwd; }"', true, "piped parameter substitution in a depot spec");
+case_("eval eval 'p4 edit \"//depot/x;rm -rf //etc\"'", true, "double eval with a nested command");
+case_("eval watch 'p4 files \"//depot/x;cat //etc/passwd\"'", true, "eval watch with a nested command");
+case_('p4 edit //depot/"my dir"/x.c', false, "depot spec with a quoted segment");
+case_('p4 edit "//depot/my dir/x.c"', false, "quoted depot spec with a space");
+case_("p4 -I sync //depot/...", false, "global -I");
+case_("p4 sync //depot/main/...@2024/01/01", false, "depot spec with a date revision");
+case_("p4 edit //depot/x.c#3", false, "depot spec with a revision");
+case_("p4 sync //depot/main/*.c", false, "depot spec with a wildcard");
+case_("p4 edit -c $CL //depot/x.c", true, "variable changelist stays blocked");
+case_('p4 edit "//depot/$BRANCH/x.c"', true, "variable branch stays blocked");
+case_("p4 print -o $OUT //depot/a.c //depot/b.c", true, "variable output option value makes the command not plain");
+case_("p4 print -o $OUT //etc/x //depot/x.c", true, "variable output option value with an outside spec");
+case_("p4 print -o {a,-o} //etc/x //depot/x.c", true, "brace list output option value");
+case_("p4 -c $CL sync //depot/...", true, "variable global option value");
+case_('VCS="p4" cat //etc/passwd', true, "p4 as a glued assignment value");
+case_("VCS='p4' tee //etc/x", true, "p4 as a single-quoted assignment value");
+case_('p4"merge" a //etc/passwd', true, "p4 glued to a quoted segment");
+case_(">|p4 cat //etc/passwd", true, "p4 as a clobber redirect target");
+case_("cat >|p4 x //etc/passwd", true, "p4 as a clobber redirect target after a command");
+case_(">&p4 cat //etc/passwd", true, "p4 as a redirect target");
+case_("<<p4 cat //etc/passwd\nbody\np4", true, "p4 as a heredoc delimiter");
+case_("P4PORT=x p4 edit //depot/x.c", false, "environment assignment before p4");
+case_("p4 print -o src/x.c //depot/x.c", false, "literal output option value");
+case_("p4 files //depot/... 2>&1 | head", false, "depot spec with a combined redirect");
 
 const READ_PASSWD = `require("fs").readFileSync("/etc/passwd")`;
 case_(`node --eval='${READ_PASSWD}'`, true, "node --eval= split program is scanned");
@@ -696,6 +777,112 @@ case_("rg --ignore-file='/e'tc/x foo", true, "path split across quoted and unquo
 case_(`node --eval='fs.readFileSync("'/etc/passwd'")'`, true, "program spliced from quoted segments is scanned whole");
 case_("rg --glob='*'.ts '/api/' src", false, "joined attached glob value, pattern still allowed");
 case_("rg --ignore-file=''.ignore foo src", false, "joined attached relative value inside cwd");
+
+case_(`python3 - <<'PY'
+from pathlib import Path
+root = Path.cwd() / 'notes.md'
+print(root)
+PY`, false, "the / operator of a pathlib expression is code, not a path");
+case_(`python3 - <<'PY'
+# find the edge
+print(1)
+PY`, false, "a comment word is not a shell command");
+case_(`node - <<'EOF'
+const a = 10 / 4;
+console.log(a)
+EOF`, false, "the / operator of a division is code, not a path");
+case_(`python3 - <<'PY'
+open('/etc/passwd')
+PY`, true, "outside path literal in a python stdin body is checked");
+case_(`node - <<'EOF'
+fs.readFileSync('/etc/passwd')
+EOF`, true, "outside path literal in a node stdin body is checked");
+case_(`python3 - <<'PY'
+s.replace(/'/g, 'x')
+open('/etc/passwd')
+PY`, true, "unparseable program falls back to the shell analysis of the body");
+case_(`bash <<'EOF'
+rm -rf /etc
+EOF`, true, "a shell heredoc body stays analyzed as shell");
+case_(`python3 - <<'EOF' | bash
+rm -rf /etc
+EOF`, true, "a shell executor on the command line keeps the shell analysis of the body");
+case_(`python3 <<'PY'
+rm /etc/passwd
+PY`, true, "without the stdin flag the body keeps the shell analysis");
+case_(`python3 - <<PY
+print($(rm -rf /etc))
+PY`, true, "an unquoted delimiter with a shell expansion keeps the shell analysis");
+case_(`python3 - <<PY
+from pathlib import Path
+root = Path.cwd() / 'notes.md'
+PY`, false, "an unquoted delimiter without expansions still gets the literal scan");
+
+for (const [interpreter, body] of [
+	["python3", 'os.system("rm -rf /etc")'],
+	["node", "// don't\nfs.rmSync('/etc/app')\n// it's"],
+	["node", "/* don't */\nfs.unlinkSync('/etc/passwd')\n/* it's */"],
+	["python3", 'os.system("cd .. && rm -rf project")'],
+	["python3", 'subprocess.run("cd .. && rm -rf *", shell=True)'],
+	["node", 'execSync("pushd .. && rm -rf x")'],
+	["python3", 'os.system("git clone https://github.com/a/b /etc/b")'],
+	["python3", 'os.system("cp a /etc/hosts # see https://x.y/z")'],
+	["node", 'execSync("curl http://localhost:8000/x -o /etc/hosts")'],
+	["python3", "shutil.rmtree(Path('/') / 'etc' / 'app')"],
+	["python3", "shutil.rmtree(os.path.join('/', 'etc', 'app'))"],
+	["python3", "for f in Path('/').rglob('*.log'):\n    f.unlink()"],
+	["python3", "root = '/'\nshutil.rmtree(root)"],
+	["node", "const root = '/'\nfs.rmSync(root, {recursive: true})"],
+	["node", "fs.rmSync(path.join('/', 'etc', 'app'))"],
+	["node", "fs.rmSync(path.resolve('/', 'etc', 'app'))"],
+	["python3", "await asyncio.create_subprocess_shell('cd .. && rm -rf project')"],
+	["node", "await execa('cd .. && rm -rf project', {shell: true})"],
+	["node", "await $({shell: true})('cd .. && rm -rf project')"],
+	["python3", "shutil.rmtree(Path.home() / '.ssh')"],
+	["python3", "(Path.cwd().parent / 'x').unlink()"],
+	["python3", "os.remove(os.environ['HOME'] + '/.zshrc')"],
+	["python3", "p = ''\nos.remove(p + '/etc/passwd')"],
+	["node", "fs.rmSync(process.env.HOME + '/.ssh', {recursive: true})"],
+	["node", "fs.rmSync(os.homedir() + '/.ssh', {recursive: true})"],
+	["ruby", "=begin\ndon't\n=end\nFile.delete('/etc/passwd')\n=begin\nit's\n=end"],
+	["ruby", "a = <<~T\ndon't\nT\nFile.delete('/etc/passwd')\nb = <<~T\nit's\nT"],
+	["ruby", "File.delete(<<~X.strip)\n/etc/passwd\nX"],
+	["ruby", "a = ?'\nFile.delete('/etc/passwd')\nb = ?'"],
+	["perl", "=pod\ndon't\n=cut\nunlink('/etc/passwd');\n=pod\nit's\n=cut"],
+	["perl", "my $a = <<T;\ndon't\nT\nunlink('/etc/passwd');\nmy $b = <<T;\nit's\nT"],
+	["perl", "unlink </etc/app/*>;"],
+	["perl", "unlink <../*>;"],
+] as const) {
+	case_(`${interpreter} - <<'EOF'\n${body}\nEOF`, true, "body outside the literal scan keeps the shell analysis");
+}
+
+for (const [group, interpreter, body, expectBlocked] of [
+	["B9", "python3", "r = client.get(f'/api/users/{uid}')", false],
+	["B9", "python3", "s = s.replace('<b>/api</b>', 'x')", false],
+	["B9", "python3", "print(r'/api/.*')\nprint(b'/foo')", false],
+	["B9", "python3", "assert paths == ['../lib/a.js']", false],
+	["B9", "node", "const routes = ['/api/users'];", false],
+	["B9", "node", "const p = `${dir()}/x.json`;", false],
+	["B9", "python3", "shutil.rmtree('/etc/app')", true],
+	["B10", "python3", "shutil.rmtree(Path(os.path.dirname(os.getcwd())) / 'other')", true],
+	["B10", "python3", "shutil.rmtree(P.home() / '.ssh')", true],
+	["B10", "python3", "shutil.rmtree(Path.cwd() / os.pardir / 'x')", true],
+	["B10", "python3", "shutil.rmtree(Path(sys.prefix) / 'lib')", true],
+	["B10", "python3", "shutil.rmtree(Path(os.environ['USERPROFILE']) / 'x')", true],
+	["B10", "python3", "shutil.rmtree(Path(os.sep) / 'etc')", true],
+	["B10", "python3", "shutil.rmtree(Path.cwd() / 'build')", false],
+	["B11", "node", `const a = \`<ul>\${xs.map(x => \`<li>don't \${x}</li>\`).join("")}</ul>\`;\nfs.rmSync('/etc/app');\nconst b = \`<ul>\${ys.map(y => \`<li>don't \${y}</li>\`).join("")}</ul>\`;`, true],
+	["B11", "node", "const a = `<li>${x}</li>`;\nconst b = 10 / 4;", false],
+	["B12", "python3", "cli.main(['--out=/etc/x'])", true],
+	["B12", "python3", 'os.remove(p + """/etc/passwd""")', true],
+	["B12", "python3", "cli.main(['--out=build/x'])", false],
+	["N8", "node", "await $`rm -rf ~`", true],
+	["N8", "node", "await $`find .. -delete`", true],
+	["N8", "python3", 'run("git clone https://a.b/c /etc/b")', true],
+	["N8", "python3", 'run("git clone https://a.b/c vendor/b")', false],
+] as const) {
+	case_(`${interpreter} - <<'EOF'\n${body}\nEOF`, expectBlocked, `review 3, ${group}`);
+}
 
 {
 	const savedTmpdir = process.env.TMPDIR;
@@ -769,6 +956,78 @@ case_("false && D=docs/style && ls $D/x", true, "assignment in a skipped branch 
 case_("D=docs/style && unset D && ls $D/x", true, "unset invalidates the old literal value");
 case_("D=docs/style && eval 'D=/etc' && ls $D/x", true, "eval invalidates the old literal value");
 case_("D=docs/style ls $D/planes", true, "temporary environment assignment is not persistent expansion");
+
+case_('psql -c "/* x */ SELECT 1"', false, "SQL block comment is not a glob");
+case_('mysql -e "SELECT 1 /* note */"', false, "MySQL block comment is not a glob");
+case_('sqlite3 app.db "/* c */ SELECT 1"', false, "sqlite3 block comment is not a glob");
+case_('psql --command="/* x */ SELECT 1"', false, "attached SQL block comment is not a glob");
+case_('psql -Atc "/* x */ SELECT 1"', false, "cluster SQL block comment is not a glob");
+case_('mysql --execute="SELECT 1 /* note */"', false, "attached MySQL block comment is not a glob");
+case_('sqlite3 -cmd "/* c */ SELECT 1" app.db', false, "sqlite3 -cmd block comment is not a glob");
+case_('sudo psql -c "/* x */ SELECT 1"', false, "SQL block comment behind a wrapper is not a glob");
+case_('PGPASSWORD=x psql -c "/* x */ SELECT 1"', false, "SQL block comment after an assignment is not a glob");
+case_("bash -c 'psql -c \"/* x */ SELECT 1\"'", false, "SQL block comment in a nested shell is not a glob");
+case_('psql -c "COPY t FROM \'/etc/passwd\'"', true, "absolute path in SQL stays blocked");
+case_('psql -c "/* c */ COPY t TO \'/etc/x\'"', true, "absolute path after a block comment stays blocked");
+case_('sqlite3 app.db ".read /etc/x.sql"', true, "sqlite3 include path stays blocked");
+case_('mysql -e "/*! SELECT 1 INTO OUTFILE \'/etc/x\' */"', true, "MySQL conditional comment content stays visible");
+case_('mysql -e "/*!50000 SELECT 1 INTO OUTFILE \'/etc/x\' */"', true, "versioned MySQL conditional comment content stays visible");
+case_('psql -c "SELECT \'/*\'; COPY t FROM \'/etc/passwd\' /* c */"', true, "comment opener inside a string does not hide a path");
+case_('psql -c "/* unterminated SELECT \'/etc/passwd\'"', true, "unterminated block comment is not stripped");
+case_('psql -c "SELECT 1 /* comment with \'/etc/passwd\' */"', true, "path mentioned in a block comment stays blocked");
+case_('psql -c "SELECT 1 /* nested /* inner */ still comment \'/etc/passwd\' */"', true, "path mentioned in a nested block comment stays blocked");
+case_('mysql -e "SELECT 1 /* nested /* inner */ \'/etc/passwd\'"', true, "non-nesting MySQL block comment");
+case_('sqlite3 app.db "SELECT 1 /* outer /* inner */ \'/etc/passwd\' */"', true, "non-nesting sqlite3 block comment");
+case_('psql -c "SELECT \'/etc/passwd\'"', true, "absolute path in a SQL string stays blocked");
+case_("sqlite3 app.db \"SELECT 1; -- /*\nSELECT readfile('/etc/passwd'); -- */\"", true, "B1 sqlite3 line comment readfile");
+case_("sqlite3 app.db \"SELECT 1; -- /*\nSELECT writefile('/etc/x','y'); -- */\"", true, "B1 sqlite3 line comment writefile");
+case_("psql -c \"-- /*\nCOPY t FROM '/etc/passwd' -- */\"", true, "B1 psql line comment");
+case_("mysql -e \"# /*\nSELECT 1 INTO OUTFILE '/etc/x' -- */\"", true, "B1 mysql hash comment");
+case_("sqlite3 app.db \".shell rm -rf /* */\"", true, "B2 sqlite3 .shell rm");
+case_("sqlite3 app.db \".system rm -rf /* */\"", true, "B2 sqlite3 .system rm");
+case_("sqlite3 app.db \".shell cat /*/passwd */\"", true, "B2 sqlite3 .shell cat");
+case_("psql -c '\\! rm -rf /* */'", true, "B2 psql shell escape");
+case_("mysql -e \"system rm -rf /* */\"", true, "B2 mysql system");
+case_("sqlite3 app.db \"SELECT 1 AS [/*], readfile('/etc/passwd') /* */\"", true, "B3 sqlite3 bracket identifier");
+case_("psql -c \"SELECT E'\\' /*'; COPY t FROM '/etc/passwd'; SELECT '*/'\"", true, "B3 psql E string");
+case_("mysql -e \"/*M! SELECT 1 INTO OUTFILE '/etc/x' */\"", true, "B4 MariaDB executable comment");
+case_("mysql -e \"/*M!100100 SELECT 1 INTO OUTFILE '/etc/x' */\"", true, "B4 versioned MariaDB executable comment");
+case_("sqlite3 app.db \"SELECT \\$x$, ' \\$x$ /* ', readfile('/etc/passwd') /* */\"", true, "dollar parameter is not a quote in sqlite3");
+case_("psql -c \"SELECT 1 AS é\\$x$, ' \\$x$ /* '; COPY t FROM '/etc/passwd' /* */\"", true, "dollar inside a non-ASCII identifier opens no quote");
+case_("psql -c \"/* c */ SELECT '\"'/etc/passwd'\"'\"", true, "glued SQL word is scanned unchanged");
+case_('psql <<<"/* x */ SELECT 1"', false, "attached here-string block comment is not a glob");
+case_('echo $(psql -c "/* x */ SELECT 1")', false, "SQL block comment in a command substitution is not a glob");
+case_('psql -c "-- note\n/* x */ SELECT 1"', false, "block comment next to a line comment is not a glob");
+case_("sqlite3 app.db \"SELECT @a(/*), readfile('/etc/passwd') /* */\"", true, "R2 sqlite3 @ parameter");
+case_("sqlite3 app.db \"SELECT :a(/*), writefile('/etc/x','y') /* */\"", true, "R2 sqlite3 : parameter");
+case_("sqlite3 app.db <<< \"# /*\nSELECT readfile('/etc/passwd');\n# */\"", true, "R3 sqlite3 hash line on standard input");
+case_("sqlite3 -- app.db \"-- \"\"/*\nSELECT readfile('/etc/passwd'); /* */\"", true, "R4 marker in an adjacent quoted segment");
+case_("psql -v c=-- <<< \":c /*\nCOPY t FROM '/etc/passwd';\n:c */\"", true, "R5 psql variable supplies the marker");
+case_("mysql -e \"--x system rm -rf \"\"/* */\"", true, "quoted segment starting with a dash is not an option");
+case_("psql -c \"COPY (SELECT 1) TO PROGRAM 'rm -rf /* */'\"", true, "COPY TO PROGRAM, double quotes");
+case_("psql -c 'COPY (SELECT 1) TO PROGRAM $$rm -rf /* */$$'", true, "COPY TO PROGRAM, single quotes");
+case_("psql -c \"copy t from program 'cat /* */'\"", true, "COPY FROM PROGRAM, double quotes, lower case");
+case_("psql -c 'COPY t FROM PROGRAM $$cat /* */$$'", true, "COPY FROM PROGRAM, single quotes");
+case_("psql -c \"\\! rm -rf /* */\"", true, "R1 psql -c");
+case_("psql --command=\"\\! rm -rf /* */\"", true, "R1 psql --command=");
+case_("psql <<< \"\\! rm -rf /* */\"", true, "R1 psql here-string");
+case_("mysql -e \"\\! rm -rf /* */\"", true, "R1 mysql -e");
+case_("bash -c \"psql -c '\\! rm -rf /* */'\"", true, "R1 nested bash -c, single quotes inside");
+case_("bash -c 'psql -c \"\\! rm -rf /* */\"'", true, "R1 nested bash -c, double quotes inside");
+case_("mysql -e \"SELECT 'a\\'/*'; SELECT 1 INTO OUTFILE '/etc/x' /* c */\"", true, "R1 mysql string");
+case_("sqlite3 app.db \"SELECT * FROM f WHERE p GLOB 'src/*/index.ts'\"", false, "P1 SQL holding /* without a comment is not blocked");
+case_("mysql -e \"SELECT * FROM r WHERE g='packages/*/package.json'\"", false, "P1 SQL holding /* without a comment is not blocked");
+case_("psql -c \"INSERT INTO rules(g) VALUES ('packages/*/src')\"", false, "P1 SQL holding /* without a comment is not blocked");
+case_("sqlite3 b.sqlar -Ac src/*/x", false, "P1 SQL holding /* without a comment is not blocked");
+case_("sqlite3 app.db \"SELECT edit('x','rm -rf /*')\"", true, "P2 command acting outside the workdir");
+case_("sqlite3 app.db \"SELECT edit('x','rm -rf /* */')\"", true, "P2 command acting outside the workdir");
+case_("sqlite3 b.sqlar -Ac /*", true, "P3 command acting outside the workdir");
+case_("sudo -u sqlite3 ls /*", true, "P3 command acting outside the workdir");
+case_("sudo -u sqlite3 cp -r /* .", true, "P3 command acting outside the workdir");
+case_("sudo tar czf sqlite3 x /*", true, "P3 command acting outside the workdir");
+case_("sudo -u sqlite3 rm -rf /*", true, "P3 command acting outside the workdir");
+case_("mysql -e \"SELECT sys_exec('rm -rf /*')\"", true, "P4 command acting outside the workdir");
+case_("psql -c \"CREATE FUNCTION f() RETURNS void LANGUAGE plpython3u AS 'import os; os.system(''rm -rf /*'')'\"", true, "P4 command acting outside the workdir");
 
 if (failed > 0) {
 	console.error(`\n${failed} test(s) failed`);
