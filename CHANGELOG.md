@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Heredoc bodies of a simple Python, Node, Ruby or Perl program read from stdin (`python3 - <<'PY'`, `node - <<'EOF'`) are no longer analyzed as shell text, so `Path.cwd() / 'notes.md'`, divisions and comments no longer produce false blocks (about 68 in 25 sessions). Outside paths in string literals stay blocked. The shell analysis is kept for programs that run processes (`os.system`, `subprocess`, `execSync`, backticks, ...), Ruby, Perl or JavaScript comments containing a quote, unterminated literals, unquoted delimiters with shell expansions, a missing `-` flag and command lines with another executor. See issue #109 and `docs/adr/0027-interpreter-heredoc-program-scan.md`.
+- Heredoc bodies of a simple Python or Node program read from stdin (`python3 - <<'PY'`, `node - <<'EOF'`) are no longer analyzed as shell text, so `Path.cwd() / 'notes.md'`, divisions and comments no longer produce false blocks (about 68 in 25 sessions). Outside paths in string literals stay blocked. The shell analysis is kept for programs that run processes or change directory, have a slash-only string, refer to the home or parent directory, have a Node comment containing a quote or an unterminated literal, for unquoted delimiters with shell expansions, a missing `-` flag, command lines with another executor, and for Ruby and Perl. See issue #109 and `docs/adr/0027-interpreter-heredoc-program-scan.md`.
 
 ### Added
 

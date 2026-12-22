@@ -96,16 +96,6 @@ export function checkCommand(
 		(tokens) => checkTokens(tokens, cwd, depth, false, boundaryCwd, options),
 		(body) => checkCommand(body, cwd, depth + 1, boundaryCwd, options),
 		(body) => checkSqlHeredocBody(body, cwd),
-		{
-			processes: (literals) => {
-				for (const literal of literals) {
-					if (!/\s/.test(literal) || !literal.includes("/")) continue;
-					const r = checkCommand(literal, cwd, depth + 1, boundaryCwd, options);
-					if (r.dangerous) return r;
-				}
-				return SAFE;
-			},
-		},
 	);
 }
 

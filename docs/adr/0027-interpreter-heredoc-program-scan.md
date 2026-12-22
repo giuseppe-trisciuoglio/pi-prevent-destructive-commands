@@ -19,52 +19,54 @@ inline program text has had a string-literal scan since
 
 ## Decision
 
-The literal scan is used only for a simple program body. In doubt the body keeps
-the shell analysis. `simpleProgramLiterals` takes the decision once, for both
-guards.
+The literal scan is used only for a simple Python or Node program body. In doubt
+the body keeps the shell analysis. Ruby and Perl bodies always keep it: the issue
+reports only Python and Node, and the scan does not know enough of their quoting
+forms.
 
 A body is simple when all of these hold:
 
-- Every executor on the command line is a Python, Node, Ruby or Perl
-  interpreter reading its program from stdin (`python3 -`, `node -`, `ruby -`,
-  `perl -`). Without `-`, or with a shell, `ssh`, `eval` or any other executor,
-  the body keeps the shell analysis.
+- Every executor on the command line is a Python or Node interpreter reading its
+  program from stdin (`python3 -`, `node -`). Without `-`, or with a shell,
+  `ssh`, `eval` or any other executor, the body keeps the shell analysis.
 - With an unquoted delimiter, the body has no `$`, backtick or backslash, which
   the shell would expand before the interpreter reads it.
-- It has no process-running construct: `system`, `popen`, `readpipe`,
-  `subprocess`, `spawn`, `exec` and its variants, `child_process`, `Open3`,
-  `pty`, `fork`, `eval`; for Ruby and Perl also backticks, `%x`, `qx` and a pipe
-  open (a literal starting or ending with `|`). The words are matched anywhere
-  in the body, strings and comments included.
-- It has no comment that can desynchronise the scan: a Ruby or Perl `#`, or a
-  JavaScript `//` or `/*`, followed by a quote character. The match is textual,
-  so the same characters inside a string also count.
+- It has no process-running construct: a word containing `subprocess`, `system`,
+  `popen`, `spawn`, `exec` and its variants, `child_process`, `pty`, `fork`,
+  `eval`.
+- No literal changes directory (`cd`, `pushd`).
+- It has no string made only of slashes (`'/'`), which the scan drops.
+- It has no reference to the home or parent directory: `HOME`, `homedir`,
+  `Path.home`, `expanduser`, `.parent`, or a string starting with `/` after a
+  `+`.
+- In Node, it has no `//` or `/*` comment followed by a quote character.
 - The literal scan finds no unterminated literal.
+
+The body conditions are textual, so strings and comments count too.
 
 For a simple body the workdir guard checks each literal with
 `checkProgramLiteral`, the scan used for `python -c` and `node -e`. The
-destructive-command checker has nothing to analyze, because the body runs no
-command.
-
-For a stdin program that runs processes the checker also analyzes as a command
-every literal holding whitespace and a `/`, on top of the shell analysis: the
-shell analysis alone never reads the string in `os.system("rm -rf /etc")`.
+destructive-command checker analyzes nothing: a string is not read as a command.
+`os.system("rm -rf /etc")` stays blocked by the workdir guard through the shell
+analysis.
 
 Executor names elsewhere in the command (#114) and paths built at runtime (#105)
-remain out of scope.
+remain out of scope. The home and parent conditions keep the present protection
+until #105 is solved.
 
 ## Consequences
 
 Both reproductions of the issue (`Path.cwd() / 'notes.md'` and `# find the
-edge`) are allowed by `checkCommand` and `checkCommandWorkdir`. Text held in a
-string (`s = "git push --force origin feature/x"`) is not read as a command.
+edge`) are allowed by `checkCommand` and `checkCommandWorkdir`.
 
-The accepted cost: a script that runs processes, or has a quoted comment as
-above, keeps the false positives of the shell analysis.
+The accepted cost: a Ruby or Perl body, and a Python or Node body that matches
+any condition above, keeps the false positives of the shell analysis. `s.split('/')`
+stays blocked, and so does a Node script that calls `re.exec(s)` and divides.
 
-The lists are textual. A process started through a name built at runtime or a
-third-party helper is not recognised, and a JavaScript regex literal or a Ruby
-or Perl string form unknown to the scan can still hide code from it.
+The lists are textual. A process started by a third-party helper with a command
+that neither changes directory nor matches another condition, or through a name
+built at runtime, is not recognised. A JavaScript regex literal can still hide
+code from the scan.
 
 Without `-`, `python3 <<'PY'` stays stricter than `python3 - <<'PY'` for bare
 code words such as `rm /etc/passwd`.
@@ -72,5 +74,5 @@ code words such as `rm /etc/passwd`.
 ## Verification
 
 `npm run test:heredoc` and `npm run test:workdir-guard` cover the reproductions,
-the outside-path blocks, each fallback and the existing `python3 <<'PY'`
+the outside-path blocks, the fallbacks and the existing `python3 <<'PY'`
 expectation.

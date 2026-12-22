@@ -561,12 +561,6 @@ PY`, true, "outside path literal in a python stdin body is checked");
 case_(`node - <<'EOF'
 fs.readFileSync('/etc/passwd')
 EOF`, true, "outside path literal in a node stdin body is checked");
-case_(`ruby - <<'RB'
-File.read('/etc/passwd')
-RB`, true, "outside path literal in a ruby stdin body is checked");
-case_(`perl - <<'PL'
-open(my $h, '<', '/etc/passwd')
-PL`, true, "outside path literal in a perl stdin body is checked");
 case_(`python3 - <<'PY'
 s.replace(/'/g, 'x')
 open('/etc/passwd')
@@ -589,28 +583,39 @@ root = Path.cwd() / 'notes.md'
 PY`, false, "an unquoted delimiter without expansions still gets the literal scan");
 
 for (const [interpreter, body] of [
-	["ruby", "# don't keep the old config\nsystem('rm -rf /etc/app')\n# it's gone now"],
-	["ruby", "# don't\nFile.delete('/etc/passwd')\n# it's"],
-	["ruby", "# don't\nFileUtils.rm_rf('/etc/app')\n# it's"],
-	["perl", "# don't\nsystem('rm -rf /etc/app');\n# it's"],
-	["perl", "# don't\nunlink('/etc/passwd');\n# it's"],
+	["python3", 'os.system("rm -rf /etc")'],
 	["node", "// don't\nfs.rmSync('/etc/app')\n// it's"],
 	["node", "/* don't */\nfs.unlinkSync('/etc/passwd')\n/* it's */"],
-	["python3", 'os.system("git clone https://github.com/a/b /etc/b")'],
-	["python3", 'os.system("cp a /etc/hosts # see https://x.y/z")'],
-	["node", 'execSync("curl http://localhost:8000/x -o /etc/hosts")'],
-	["ruby", 'system("echo https://x.y | tee /etc/hosts")'],
-	["perl", 'system("git clone https://github.com/a/b /etc/b");'],
-	["ruby", "system(<<~X)\n  rm -rf /etc\nX"],
 	["python3", 'os.system("cd .. && rm -rf project")'],
 	["python3", 'subprocess.run("cd .. && rm -rf *", shell=True)'],
 	["node", 'execSync("pushd .. && rm -rf x")'],
-	["ruby", "`cd ~ && rm -rf x`"],
-	["ruby", 'open("cd .. && rm -rf project |")'],
-	["perl", "`cd .. && rm -rf project`;"],
-	["perl", "qx(cd .. && rm -rf *);"],
-	["perl", 'open(my $f, "-|", "cd .. && rm -rf project");'],
-	["perl", 'readpipe("cd .. && rm -rf project");'],
+	["python3", 'os.system("git clone https://github.com/a/b /etc/b")'],
+	["python3", 'os.system("cp a /etc/hosts # see https://x.y/z")'],
+	["node", 'execSync("curl http://localhost:8000/x -o /etc/hosts")'],
+	["python3", "shutil.rmtree(Path('/') / 'etc' / 'app')"],
+	["python3", "shutil.rmtree(os.path.join('/', 'etc', 'app'))"],
+	["python3", "for f in Path('/').rglob('*.log'):\n    f.unlink()"],
+	["python3", "root = '/'\nshutil.rmtree(root)"],
+	["node", "const root = '/'\nfs.rmSync(root, {recursive: true})"],
+	["node", "fs.rmSync(path.join('/', 'etc', 'app'))"],
+	["node", "fs.rmSync(path.resolve('/', 'etc', 'app'))"],
+	["python3", "await asyncio.create_subprocess_shell('cd .. && rm -rf project')"],
+	["node", "await execa('cd .. && rm -rf project', {shell: true})"],
+	["node", "await $({shell: true})('cd .. && rm -rf project')"],
+	["python3", "shutil.rmtree(Path.home() / '.ssh')"],
+	["python3", "(Path.cwd().parent / 'x').unlink()"],
+	["python3", "os.remove(os.environ['HOME'] + '/.zshrc')"],
+	["python3", "p = ''\nos.remove(p + '/etc/passwd')"],
+	["node", "fs.rmSync(process.env.HOME + '/.ssh', {recursive: true})"],
+	["node", "fs.rmSync(os.homedir() + '/.ssh', {recursive: true})"],
+	["ruby", "=begin\ndon't\n=end\nFile.delete('/etc/passwd')\n=begin\nit's\n=end"],
+	["ruby", "a = <<~T\ndon't\nT\nFile.delete('/etc/passwd')\nb = <<~T\nit's\nT"],
+	["ruby", "File.delete(<<~X.strip)\n/etc/passwd\nX"],
+	["ruby", "a = ?'\nFile.delete('/etc/passwd')\nb = ?'"],
+	["perl", "=pod\ndon't\n=cut\nunlink('/etc/passwd');\n=pod\nit's\n=cut"],
+	["perl", "my $a = <<T;\ndon't\nT\nunlink('/etc/passwd');\nmy $b = <<T;\nit's\nT"],
+	["perl", "unlink </etc/app/*>;"],
+	["perl", "unlink <../*>;"],
 ] as const) {
 	case_(`${interpreter} - <<'EOF'\n${body}\nEOF`, true, "body outside the literal scan keeps the shell analysis");
 }

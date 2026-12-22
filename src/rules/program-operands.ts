@@ -522,29 +522,22 @@ export function extractProgramLiterals(program: string, language: ProgramLanguag
 	return literals;
 }
 
-const PROCESS_CONSTRUCT =
-	/(?<![a-z0-9])(?:system|popen[2-4]?|readpipe|subprocess|spawn[a-z]*|exec(?:sync|file|filesync|l|le|lp|lpe|v|ve|vp|vpe)?|child_process|open3|pty|fork(?:pty)?|eval)(?![a-z0-9_])/i;
+export const RUNS_CD = /(?:^|[;&|({]\s*|\b(?:then|do|else|eval|builtin|command)\s+)(?:cd|pushd)(?:\s|$)/;
 
-const HASH_COMMENT_QUOTE = /#.*['"`]/;
+const SHELL_ANALYSIS_TRIGGERS: readonly RegExp[] = [
+	/subprocess/i,
+	/(?<![a-z0-9])(?:system|popen[2-4]?|spawn[a-z]*|exec(?:sync|file|filesync|l|le|lp|lpe|v|ve|vp|vpe)?|child_process|pty|fork(?:pty)?|eval)(?![a-z0-9_])/i,
+	/(['"`])\/+\1/,
+	/HOME|homedir|Path\.home|expanduser|\.parent/,
+	/\+=?\s*[rRbBuUfF]{0,2}['"`]\//,
+];
 
-const COMMENT_QUOTE: Partial<Record<ProgramLanguage, RegExp>> = {
-	js: /\/\/.*['"`]|\/\*(?:(?!\*\/)[\s\S])*?['"`]/,
-	ruby: HASH_COMMENT_QUOTE,
-	perl: HASH_COMMENT_QUOTE,
-};
+const JS_COMMENT_QUOTE = /\/\/.*['"`]|\/\*(?:(?!\*\/)[\s\S])*?['"`]/;
 
-const SHELL_COMMAND_SYNTAX = /`|%x(?![a-z0-9_])|\bqx\b/i;
-
-const PIPE_OPEN_LITERAL = /^\s*\||\|\s*$/;
-
-export function runsProcesses(program: string, language: ProgramLanguage): boolean {
-	if (PROCESS_CONSTRUCT.test(program)) return true;
-	if (language !== "ruby" && language !== "perl") return false;
-	if (SHELL_COMMAND_SYNTAX.test(program)) return true;
-	return extractProgramLiterals(program, language)?.some((literal) => PIPE_OPEN_LITERAL.test(literal)) ?? false;
-}
-
-export function simpleProgramLiterals(program: string, language: ProgramLanguage): string[] | null {
-	if (runsProcesses(program, language) || COMMENT_QUOTE[language]?.test(program)) return null;
-	return extractProgramLiterals(program, language);
+export function simpleProgramLiterals(program: string, language: "js" | "python"): string[] | null {
+	if (SHELL_ANALYSIS_TRIGGERS.some((trigger) => trigger.test(program))) return null;
+	if (language === "js" && JS_COMMENT_QUOTE.test(program)) return null;
+	const literals = extractProgramLiterals(program, language);
+	const changesDirectory = literals?.some((literal) => literal.split("\n").some((line) => RUNS_CD.test(line.trim())));
+	return changesDirectory ? null : literals;
 }

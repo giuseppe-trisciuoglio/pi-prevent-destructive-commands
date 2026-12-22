@@ -32,6 +32,7 @@ export interface HeredocExtraction {
 
 interface PendingHeredoc {
 	delimiter: string;
+	/** `true` for `<<-`, where the terminator may be indented with tabs. */
 	stripTabs: boolean;
 	quoted: boolean;
 }
@@ -161,6 +162,7 @@ function scanForHeredocs(line: string): PendingHeredoc[] | null {
 
 interface ParsedDelimiter {
 	delimiter: string;
+	/** Index where scanning of the rest of the line should resume. */
 	next: number;
 	quoted: boolean;
 }

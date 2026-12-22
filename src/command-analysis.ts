@@ -1,13 +1,7 @@
 import { HEREDOC_EXECUTOR_COMMANDS, SHELL_OPERATORS, SQL_CLIENT_COMMANDS } from "./config";
 import { extractHeredocs } from "./heredoc";
 import { forEachPositionalArg } from "./rules/args";
-import {
-	extractProgramLiterals,
-	interpreterLanguage,
-	runsProcesses,
-	simpleProgramLiterals,
-	type ProgramLanguage,
-} from "./rules/program-operands";
+import { interpreterLanguage, simpleProgramLiterals } from "./rules/program-operands";
 import { type CheckResult, SAFE } from "./rules/types";
 import { tokenize } from "./tokenizer";
 
@@ -85,11 +79,6 @@ export function createCommandTokenCursor<T>(
 	};
 }
 
-export interface ProgramChecks {
-	simple?: (literals: readonly string[]) => CheckResult;
-	processes?: (literals: readonly string[]) => CheckResult;
-}
-
 /**
  * @param analyzeSqlBody Inspects a heredoc body as SQL when the command line carries a
  *   SQL client (`psql <<EOF`). Called with `null` when the heredoc could not be parsed
@@ -100,7 +89,7 @@ export function analyzeHeredocCommand(
 	analyzeTokens: (tokens: string[]) => CheckResult,
 	analyzeBody: (body: string) => CheckResult,
 	analyzeSqlBody?: (body: string | null) => CheckResult,
-	programChecks: ProgramChecks = {},
+	analyzeProgramLiterals: (literals: readonly string[]) => CheckResult = () => SAFE,
 ): CheckResult {
 	const extraction = extractHeredocs(command);
 	if (extraction === null) {
@@ -122,10 +111,7 @@ export function analyzeHeredocCommand(
 			const body = extraction.bodies[index]!;
 			const expanded = extraction.expands[index]! && /[$`\\]/.test(body);
 			const literals = programLanguage === null || expanded ? null : simpleProgramLiterals(body, programLanguage);
-			let bodyResult = literals === null ? analyzeBody(body) : (programChecks.simple?.(literals) ?? SAFE);
-			if (!bodyResult.dangerous && programLanguage !== null && runsProcesses(body, programLanguage)) {
-				bodyResult = programChecks.processes?.(extractProgramLiterals(body, programLanguage) ?? []) ?? SAFE;
-			}
+			const bodyResult = literals === null ? analyzeBody(body) : analyzeProgramLiterals(literals);
 			if (bodyResult.dangerous) return bodyResult;
 		}
 	}
@@ -140,12 +126,12 @@ export function analyzeHeredocCommand(
 	return result;
 }
 
-function stdinProgramLanguage(tokens: readonly string[]): ProgramLanguage | null {
-	let language: ProgramLanguage | null = null;
+function stdinProgramLanguage(tokens: readonly string[]): "js" | "python" | null {
+	let language: "js" | "python" | null = null;
 	for (let i = 0; i < tokens.length; i++) {
 		if (!HEREDOC_EXECUTOR_COMMANDS.has(tokens[i]!)) continue;
 		const found = interpreterLanguage(tokens[i]!);
-		if (found === null || found === "awk" || tokens[i + 1] !== "-") return null;
+		if ((found !== "js" && found !== "python") || tokens[i + 1] !== "-") return null;
 		if (language !== null && language !== found) return null;
 		language = found;
 	}
