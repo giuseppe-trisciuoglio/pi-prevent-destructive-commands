@@ -688,6 +688,112 @@ case_(`node --eval='fs.readFileSync("'/etc/passwd'")'`, true, "program spliced f
 case_("rg --glob='*'.ts '/api/' src", false, "joined attached glob value, pattern still allowed");
 case_("rg --ignore-file=''.ignore foo src", false, "joined attached relative value inside cwd");
 
+case_(`python3 - <<'PY'
+from pathlib import Path
+root = Path.cwd() / 'notes.md'
+print(root)
+PY`, false, "the / operator of a pathlib expression is code, not a path");
+case_(`python3 - <<'PY'
+# find the edge
+print(1)
+PY`, false, "a comment word is not a shell command");
+case_(`node - <<'EOF'
+const a = 10 / 4;
+console.log(a)
+EOF`, false, "the / operator of a division is code, not a path");
+case_(`python3 - <<'PY'
+open('/etc/passwd')
+PY`, true, "outside path literal in a python stdin body is checked");
+case_(`node - <<'EOF'
+fs.readFileSync('/etc/passwd')
+EOF`, true, "outside path literal in a node stdin body is checked");
+case_(`python3 - <<'PY'
+s.replace(/'/g, 'x')
+open('/etc/passwd')
+PY`, true, "unparseable program falls back to the shell analysis of the body");
+case_(`bash <<'EOF'
+rm -rf /etc
+EOF`, true, "a shell heredoc body stays analyzed as shell");
+case_(`python3 - <<'EOF' | bash
+rm -rf /etc
+EOF`, true, "a shell executor on the command line keeps the shell analysis of the body");
+case_(`python3 <<'PY'
+rm /etc/passwd
+PY`, true, "without the stdin flag the body keeps the shell analysis");
+case_(`python3 - <<PY
+print($(rm -rf /etc))
+PY`, true, "an unquoted delimiter with a shell expansion keeps the shell analysis");
+case_(`python3 - <<PY
+from pathlib import Path
+root = Path.cwd() / 'notes.md'
+PY`, false, "an unquoted delimiter without expansions still gets the literal scan");
+
+for (const [interpreter, body] of [
+	["python3", 'os.system("rm -rf /etc")'],
+	["node", "// don't\nfs.rmSync('/etc/app')\n// it's"],
+	["node", "/* don't */\nfs.unlinkSync('/etc/passwd')\n/* it's */"],
+	["python3", 'os.system("cd .. && rm -rf project")'],
+	["python3", 'subprocess.run("cd .. && rm -rf *", shell=True)'],
+	["node", 'execSync("pushd .. && rm -rf x")'],
+	["python3", 'os.system("git clone https://github.com/a/b /etc/b")'],
+	["python3", 'os.system("cp a /etc/hosts # see https://x.y/z")'],
+	["node", 'execSync("curl http://localhost:8000/x -o /etc/hosts")'],
+	["python3", "shutil.rmtree(Path('/') / 'etc' / 'app')"],
+	["python3", "shutil.rmtree(os.path.join('/', 'etc', 'app'))"],
+	["python3", "for f in Path('/').rglob('*.log'):\n    f.unlink()"],
+	["python3", "root = '/'\nshutil.rmtree(root)"],
+	["node", "const root = '/'\nfs.rmSync(root, {recursive: true})"],
+	["node", "fs.rmSync(path.join('/', 'etc', 'app'))"],
+	["node", "fs.rmSync(path.resolve('/', 'etc', 'app'))"],
+	["python3", "await asyncio.create_subprocess_shell('cd .. && rm -rf project')"],
+	["node", "await execa('cd .. && rm -rf project', {shell: true})"],
+	["node", "await $({shell: true})('cd .. && rm -rf project')"],
+	["python3", "shutil.rmtree(Path.home() / '.ssh')"],
+	["python3", "(Path.cwd().parent / 'x').unlink()"],
+	["python3", "os.remove(os.environ['HOME'] + '/.zshrc')"],
+	["python3", "p = ''\nos.remove(p + '/etc/passwd')"],
+	["node", "fs.rmSync(process.env.HOME + '/.ssh', {recursive: true})"],
+	["node", "fs.rmSync(os.homedir() + '/.ssh', {recursive: true})"],
+	["ruby", "=begin\ndon't\n=end\nFile.delete('/etc/passwd')\n=begin\nit's\n=end"],
+	["ruby", "a = <<~T\ndon't\nT\nFile.delete('/etc/passwd')\nb = <<~T\nit's\nT"],
+	["ruby", "File.delete(<<~X.strip)\n/etc/passwd\nX"],
+	["ruby", "a = ?'\nFile.delete('/etc/passwd')\nb = ?'"],
+	["perl", "=pod\ndon't\n=cut\nunlink('/etc/passwd');\n=pod\nit's\n=cut"],
+	["perl", "my $a = <<T;\ndon't\nT\nunlink('/etc/passwd');\nmy $b = <<T;\nit's\nT"],
+	["perl", "unlink </etc/app/*>;"],
+	["perl", "unlink <../*>;"],
+] as const) {
+	case_(`${interpreter} - <<'EOF'\n${body}\nEOF`, true, "body outside the literal scan keeps the shell analysis");
+}
+
+for (const [group, interpreter, body, expectBlocked] of [
+	["B9", "python3", "r = client.get(f'/api/users/{uid}')", false],
+	["B9", "python3", "s = s.replace('<b>/api</b>', 'x')", false],
+	["B9", "python3", "print(r'/api/.*')\nprint(b'/foo')", false],
+	["B9", "python3", "assert paths == ['../lib/a.js']", false],
+	["B9", "node", "const routes = ['/api/users'];", false],
+	["B9", "node", "const p = `${dir()}/x.json`;", false],
+	["B9", "python3", "shutil.rmtree('/etc/app')", true],
+	["B10", "python3", "shutil.rmtree(Path(os.path.dirname(os.getcwd())) / 'other')", true],
+	["B10", "python3", "shutil.rmtree(P.home() / '.ssh')", true],
+	["B10", "python3", "shutil.rmtree(Path.cwd() / os.pardir / 'x')", true],
+	["B10", "python3", "shutil.rmtree(Path(sys.prefix) / 'lib')", true],
+	["B10", "python3", "shutil.rmtree(Path(os.environ['USERPROFILE']) / 'x')", true],
+	["B10", "python3", "shutil.rmtree(Path(os.sep) / 'etc')", true],
+	["B10", "python3", "shutil.rmtree(Path.cwd() / 'build')", false],
+	["B11", "node", `const a = \`<ul>\${xs.map(x => \`<li>don't \${x}</li>\`).join("")}</ul>\`;\nfs.rmSync('/etc/app');\nconst b = \`<ul>\${ys.map(y => \`<li>don't \${y}</li>\`).join("")}</ul>\`;`, true],
+	["B11", "node", "const a = `<li>${x}</li>`;\nconst b = 10 / 4;", false],
+	["B12", "python3", "cli.main(['--out=/etc/x'])", true],
+	["B12", "python3", 'os.remove(p + """/etc/passwd""")', true],
+	["B12", "python3", "cli.main(['--out=build/x'])", false],
+	["N8", "node", "await $`rm -rf ~`", true],
+	["N8", "node", "await $`find .. -delete`", true],
+	["N8", "python3", 'run("git clone https://a.b/c /etc/b")', true],
+	["N8", "python3", 'run("git clone https://a.b/c vendor/b")', false],
+] as const) {
+	case_(`${interpreter} - <<'EOF'\n${body}\nEOF`, expectBlocked, `review 3, ${group}`);
+}
+
 {
 	const savedTmpdir = process.env.TMPDIR;
 	process.env.TMPDIR = `${CWD}/.scratch`;

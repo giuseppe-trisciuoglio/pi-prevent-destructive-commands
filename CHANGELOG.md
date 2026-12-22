@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Heredoc bodies of a simple Python or Node program read from stdin (`python3 - <<'PY'`, `node - <<'EOF'`) are no longer analyzed as shell text, so `Path.cwd() / 'notes.md'`, divisions and comments no longer produce false blocks (about 68 in 25 sessions). The literal scan can only allow a body, so nothing is blocked that was allowed before; outside paths in string literals stay blocked. The shell analysis is kept for programs that run processes or change directory, have a slash-only string, refer to the home, parent or a system directory, have an outside path in an option string or beside a URL, use a `` $` `` command or a nested Node template, have a Node comment containing a quote or an unterminated literal, for unquoted delimiters with shell expansions, a missing `-` flag, command lines with another executor, and for Ruby and Perl. See issue #109 and `docs/adr/0027-interpreter-heredoc-program-scan.md`.
+
 ### Added
 
 - System guard: `crontab -r` (which removes every cron job of the user without confirmation) is now blocked in any position, including `-ri`, `-ru <user>` and `sudo crontab -r`; `crontab -l`, `-e`, `-u <user> -l` and `crontab <file>` stay allowed. See issue #76.

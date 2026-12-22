@@ -25,7 +25,7 @@ import {
 } from "../cwd-tracking";
 import { hasBraceList, hasGlobMagic, hasShellVariable } from "./glob";
 import { isExpandableToken, isGluedToPrevious, joinedWord, resetExpandableTokens, sliceTokens } from "../tokenizer";
-import { classifyProgramOperands, extractProgramLiterals, type ProgramLanguage } from "./program-operands";
+import { classifyProgramOperands, extractProgramLiterals, RUNS_CD, type ProgramLanguage } from "./program-operands";
 import { isAbsolute } from "node:path";
 import {
 	checkBraceExpansions,
@@ -810,9 +810,6 @@ const UNCERTAIN_CD_HINT =
 /** `CDPATH=…` or `CDPATH+=…`, alone or after `export`/`declare`. */
 const CDPATH_ASSIGNMENT = /^CDPATH\+?=/;
 
-/** A quoted command string that changes directory: `cd ..`, `x; cd ..`, `then cd ..`. */
-const RUNS_CD = /(?:^|[;&|({]\s*|\b(?:then|do|else|eval|builtin|command)\s+)(?:cd|pushd)(?:\s|$)/;
-
 function checkCommandTokens(
 	tokens: string[],
 	cwd: string,
@@ -1235,6 +1232,14 @@ export function checkCommandWorkdir(command: string, cwd: string, depth = 0): Ch
 		command,
 		(tokens) => checkCommandTokens(tokens, cwd, depth, cwd),
 		(body) => checkCommandWorkdir(body, cwd, depth + 1),
+		undefined,
+		(literals) => {
+			for (const literal of literals) {
+				const r = checkProgramLiteral(literal, cwd, cwd, depth);
+				if (r.dangerous) return r;
+			}
+			return SAFE;
+		},
 	);
 }
 
