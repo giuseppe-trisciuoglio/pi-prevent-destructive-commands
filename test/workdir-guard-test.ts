@@ -246,6 +246,71 @@ case_("D=out; curl -o$D/x http://localhost", false, "attached value holding a li
 case_("gcc -Lfoo/../../lib a.o", false, "first letter outside the table keeps its verdict");
 case_("gcc -Iinclude/../../x a.c", false, "first letter outside the table keeps its verdict");
 case_("gcc -fno-common a.c", false, "an option cluster with a dash is not a path");
+
+case_("gcc -Idemo/include a.c", false, "a directory ending in the option letter");
+case_("g++ -Ivideo/include -Lgo/lib a.cc", false, "a directory ending in the option letter");
+case_("cc -Lrepo/lib -lx a.c", false, "a directory ending in the option letter");
+case_("patch -p1 -ibuild/x.patch", false, "a directory ending in the option letter");
+case_("make -Iconf/mk all", false, "a directory ending in the option letter");
+case_("tar -Xconf/exclude -xfa.tar", false, "a directory ending in the option letter");
+case_("tar -Tconf/files -cfa.tar", false, "a directory ending in the option letter");
+case_("curl -Ademo/1.0 http://localhost", false, "a user agent ending in the option letter");
+case_("p4 -cprod/x files", false, "a client name ending in the option letter");
+case_("curl -sSo/etc/x http://localhost/a", true, "valueless letters before the option");
+case_("unzip -od/etc a.zip", true, "valueless letters before the option");
+case_("cp -rt/etc a", true, "valueless letters before the option");
+
+case_("sort -T/tmp a", false, "temp root as a directory");
+case_("wget -P/tmp http://localhost/a", false, "temp root as a directory");
+case_("unzip -d/tmp a.zip", false, "temp root as a directory");
+case_("cp -t/tmp a", false, "temp root as a directory");
+case_("patch -d/tmp", false, "temp root as a directory");
+case_("curl -o/tmp http://localhost/a", true, "temp root as an output file");
+case_("tar -cf/tmp a", true, "temp root as an archive");
+
+case_("tar -czf$OUT src", false, "plain variable, as with a space");
+case_("tar -czf$NAME.tgz src", false, "plain variable, as with a space");
+case_("make -f$MK all", false, "plain variable, as with a space");
+case_("unzip -d$DIR a.zip", false, "plain variable, as with a space");
+case_("for f in a b; do gcc -c $f.c -o$f.o; done", false, "plain variable, as with a space");
+case_("gcc a.c -o$(basename a.c .c)", false, "substitution without a slash");
+case_("curl -o$DIR/x http://localhost/a", true, "variable followed by a slash");
+case_("unzip -d${HOME} a.zip", true, "home directory reference");
+
+case_("gcc -c -o/dev/null a.c", false, "null device as compiler output");
+case_("clang -o/dev/null a.c", false, "null device as compiler output");
+case_("ld -o/dev/null a.o", false, "null device as linker output");
+case_("go build -o/dev/null ./...", false, "null device as go output");
+case_("tar -cf/dev/null src", false, "null device as tar output");
+case_("gcc -o/dev/sda a.c", true, "another device as compiler output");
+case_("tar -cf/dev/sda src", true, "another device as tar output");
+
+case_("sudo -n cp -t/etc a", true, "sudo -n takes no value");
+case_("sudo -n tar -czf/etc/x.tgz a", true, "sudo -n takes no value");
+case_("sudo -S cp -t/etc a", true, "sudo -S takes no value");
+case_("sudo -u bob cp -t/etc a", true, "sudo -u takes a value");
+case_("timeout 5s curl -o/etc/x http://localhost/a", true, "duration with a unit");
+case_("timeout 0.5 cp -t/etc a", true, "fractional duration");
+case_("timeout -s KILL 5 cp -t/etc a", true, "timeout signal");
+case_("time -p cp -t/etc a", true, "time -p takes no value");
+case_("sudo -n cp -tsrc a", false, "relative target after sudo -n");
+case_("timeout 5s curl -oout/a http://localhost/a", false, "relative output after a duration");
+
+case_("p4 -u bob -x/etc/passwd files", true, "global option after another one with a value");
+case_("p4 -p srv:1666 -u bob -d/etc sync", true, "global option after two others with values");
+case_("p4 -c cl -d/etc sync", true, "global option after -c");
+case_("p4 -u bob sync -x/etc/passwd", false, "not global after the subcommand");
+case_("p4 -u bob -xfiles.txt files", false, "relative global option value");
+
+case_("go build -o=/etc/x .", true, "Go attached form");
+case_("go build -o=bin/x .", false, "Go attached form inside");
+case_("go build -o=/dev/null .", false, "Go attached form to the null device");
+
+case_("curl -o/etc/a=b http://localhost/a", true, "value holding an equals sign");
+case_("curl -oout/a=b http://localhost/a", false, "relative value holding an equals sign");
+case_("curl -4o/etc/x http://localhost/a", true, "digit in a cluster");
+case_("xargs -0a/etc/x ls", true, "digit in a cluster");
+case_("curl -4oout/a http://localhost/a", false, "digit in a cluster with a relative value");
 case_("cd +1", true, "directory stack entry");
 case_("cd src ..", true, "cd with two operands");
 case_("pushd", true, "pushd without a directory");
