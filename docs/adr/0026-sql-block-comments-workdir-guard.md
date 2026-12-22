@@ -24,7 +24,8 @@ comments, nesting and dollar quotes need no special case.
 The markers are not replaced, and the text is scanned unchanged, when it may
 contain a client directive, where `/*` is a real glob:
 
-1. any backslash in the text;
+1. any backslash in the text (the tokenizer keeps it inside double quotes
+   since #115);
 2. for `sqlite3`, a line whose first non-blank character is `.`;
 3. for `mysql`, the words `system`, `source`, `tee`, `pager`, `edit` or
    `delimiter`, case-insensitive;
@@ -52,12 +53,6 @@ a `/*` differently from the guard, which hid executed SQL from the scan.
 
 A comment that mentions an outside path (`/* see /etc/x */`) stays blocked, as
 does SQL that combines a block comment with one of the directive forms.
-
-### Open problem
-
-- `src/tokenizer.ts` drops backslashes inside double quotes, so rule 1 does not
-  see them: `psql -c "\! rm -rf /* */"` is allowed. It is fixed by the tokenizer
-  change of #115; PR #119 must not be merged before the branch includes it.
 
 ### Known limitations
 
