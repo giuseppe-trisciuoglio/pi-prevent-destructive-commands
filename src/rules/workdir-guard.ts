@@ -1032,6 +1032,15 @@ export function checkCommandWorkdir(command: string, cwd: string, depth = 0): Ch
 		command,
 		(tokens) => checkCommandTokens(tokens, cwd, depth, cwd),
 		(body) => checkCommandWorkdir(body, cwd, depth + 1),
+		(body, language) => {
+			const literals = extractProgramLiterals(body, language);
+			if (literals === null) return checkCommandWorkdir(body, cwd, depth + 1);
+			for (const literal of literals) {
+				const r = checkProgramLiteral(literal, cwd, cwd, depth);
+				if (r.dangerous) return r;
+			}
+			return SAFE;
+		},
 	);
 }
 

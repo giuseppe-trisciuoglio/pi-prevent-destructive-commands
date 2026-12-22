@@ -1,6 +1,7 @@
 import { HEREDOC_EXECUTOR_COMMANDS, SHELL_OPERATORS, SQL_CLIENT_COMMANDS } from "./config";
 import { extractHeredocs } from "./heredoc";
 import { forEachPositionalArg } from "./rules/args";
+import { interpreterLanguage, type ProgramLanguage } from "./rules/program-operands";
 import { type CheckResult, SAFE } from "./rules/types";
 import { tokenize } from "./tokenizer";
 
@@ -87,6 +88,7 @@ export function analyzeHeredocCommand(
 	command: string,
 	analyzeTokens: (tokens: string[]) => CheckResult,
 	analyzeBody: (body: string) => CheckResult,
+	analyzeProgramBody?: (body: string, language: ProgramLanguage) => CheckResult,
 	analyzeSqlBody?: (body: string | null) => CheckResult,
 ): CheckResult {
 	const extraction = extractHeredocs(command);
@@ -104,8 +106,15 @@ export function analyzeHeredocCommand(
 	if (result.dangerous) return result;
 
 	if (extraction.bodies.length > 0 && lineTokens.some((token) => HEREDOC_EXECUTOR_COMMANDS.has(token))) {
-		for (const body of extraction.bodies) {
-			const bodyResult = analyzeBody(body);
+		const programLanguage = analyzeProgramBody !== undefined ? stdinProgramLanguage(lineTokens) : null;
+		const programBody = analyzeProgramBody;
+		for (let index = 0; index < extraction.bodies.length; index++) {
+			const body = extraction.bodies[index]!;
+			const expanded = extraction.expands[index]! && /[$`\\]/.test(body);
+			const bodyResult =
+				programLanguage !== null && programBody !== undefined && !expanded
+					? programBody(body, programLanguage)
+					: analyzeBody(body);
 			if (bodyResult.dangerous) return bodyResult;
 		}
 	}
@@ -118,6 +127,18 @@ export function analyzeHeredocCommand(
 	}
 
 	return result;
+}
+
+function stdinProgramLanguage(tokens: readonly string[]): ProgramLanguage | null {
+	let language: ProgramLanguage | null = null;
+	for (let i = 0; i < tokens.length; i++) {
+		if (!HEREDOC_EXECUTOR_COMMANDS.has(tokens[i]!)) continue;
+		const found = interpreterLanguage(tokens[i]!);
+		if (found === null || found === "awk" || tokens[i + 1] !== "-") return null;
+		if (language !== null && language !== found) return null;
+		language = found;
+	}
+	return language;
 }
 
 export function checkQuotedCommandWrapper(

@@ -257,6 +257,10 @@ export function classifyProgramOperands(tokens: readonly string[], index: number
 	return { patternIndices, programIndices };
 }
 
+export function interpreterLanguage(command: string): ProgramLanguage | null {
+	return specFor(command)?.spec.language ?? null;
+}
+
 function classifyOperands(tokens: readonly string[], index: number, consumeSplitValue: boolean): ProgramOperandClassification | null {
 	const command = tokens[index]!;
 	const patternIndices = new Set<number>();

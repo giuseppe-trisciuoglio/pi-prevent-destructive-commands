@@ -125,6 +125,62 @@ EOF`,
 		expectBlocked: false,
 		note: "prose under an executor is fine unless a path-like word follows",
 	},
+	{
+		command: `python3 - <<'PY'
+from pathlib import Path
+root = Path.cwd() / 'notes.md'
+print(root)
+PY`,
+		expectBlocked: false,
+		note: "the / operator of a pathlib expression is code, not a path",
+	},
+	{
+		command: `python3 - <<'PY'
+# find the edge
+print(1)
+PY`,
+		expectBlocked: false,
+		note: "a comment word is not a shell command",
+	},
+	{
+		command: `node - <<'EOF'
+const a = 10 / 4;
+console.log(a)
+EOF`,
+		expectBlocked: false,
+		note: "the / operator of a division is code, not a path",
+	},
+	{
+		command: `python3 - <<'PY'
+import os
+os.system("rm -rf /etc")
+PY`,
+		expectBlocked: true,
+		note: "a string literal holding a command line is analyzed as a command",
+	},
+	{
+		command: `python3 - <<'PY'
+Path.cwd() / 'notes.md'
+PY
+ssh prod`,
+		expectBlocked: true,
+		note: "a shell executor on the command line keeps the shell analysis of the body",
+	},
+	{
+		command: `python3 - <<PY
+print($(rm -rf /etc))
+PY`,
+		expectBlocked: true,
+		note: "an unquoted delimiter with a shell expansion keeps the shell analysis",
+	},
+	{
+		command: `python3 - <<PY
+from pathlib import Path
+root = Path.cwd() / 'notes.md'
+PY`,
+		expectBlocked: false,
+		note: "an unquoted delimiter without expansions still gets the literal scan",
+	},
 
 	// ─── Conservative bail-out keeps the legacy whole-string analysis ────────
 	{

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Workdir guard: a heredoc body fed to a Python, Node, Ruby or Perl interpreter reading its program from stdin (`python3 - <<'PY'`, `node - <<'EOF'`) is no longer analyzed as shell text. Python/JavaScript syntax read as shell words — the `/` operator of `Path.cwd() / 'notes.md'` or of a division, a comment containing the word "find" — no longer produces false blocks (about 68 in 25 sessions). The body is instead scanned with the same string-literal analysis used for `python3 -c` and `node -e`: outside paths in literals (`open('/etc/passwd')`) stay blocked by the workdir guard, and literals holding a command line (`os.system("rm -rf /etc")`) stay blocked by the destructive-command checker. The shell analysis is kept for a heredoc without the `-` stdin flag, for command lines that also carry a shell, `ssh`, `eval` or any other executor, for an unquoted delimiter whose body contains `$`, a backtick or a backslash (the shell expands those before the interpreter sees them), and when the program scan hits an unterminated literal. See issue #109 and `docs/adr/0027-interpreter-heredoc-program-scan.md`.
+
 ### Added
 
 - System guard: `crontab -r` (which removes every cron job of the user without confirmation) is now blocked in any position, including `-ri`, `-ru <user>` and `sudo crontab -r`; `crontab -l`, `-e`, `-u <user> -l` and `crontab <file>` stay allowed. See issue #76.

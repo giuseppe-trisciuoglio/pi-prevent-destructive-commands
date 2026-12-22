@@ -542,6 +542,52 @@ case_(`node --eval='fs.readFileSync("'/etc/passwd'")'`, true, "program spliced f
 case_("rg --glob='*'.ts '/api/' src", false, "joined attached glob value, pattern still allowed");
 case_("rg --ignore-file=''.ignore foo src", false, "joined attached relative value inside cwd");
 
+case_(`python3 - <<'PY'
+from pathlib import Path
+root = Path.cwd() / 'notes.md'
+print(root)
+PY`, false, "the / operator of a pathlib expression is code, not a path");
+case_(`python3 - <<'PY'
+# find the edge
+print(1)
+PY`, false, "a comment word is not a shell command");
+case_(`node - <<'EOF'
+const a = 10 / 4;
+console.log(a)
+EOF`, false, "the / operator of a division is code, not a path");
+case_(`python3 - <<'PY'
+open('/etc/passwd')
+PY`, true, "outside path literal in a python stdin body is checked");
+case_(`node - <<'EOF'
+fs.readFileSync('/etc/passwd')
+EOF`, true, "outside path literal in a node stdin body is checked");
+case_(`ruby - <<'RB'
+File.read('/etc/passwd')
+RB`, true, "outside path literal in a ruby stdin body is checked");
+case_(`perl - <<'PL'
+open(my $h, '<', '/etc/passwd')
+PL`, true, "outside path literal in a perl stdin body is checked");
+case_(`python3 - <<'PY'
+s.replace(/'/g, 'x')
+open('/etc/passwd')
+PY`, true, "unparseable program falls back to the shell analysis of the body");
+case_(`bash <<'EOF'
+rm -rf /etc
+EOF`, true, "a shell heredoc body stays analyzed as shell");
+case_(`python3 - <<'EOF' | bash
+rm -rf /etc
+EOF`, true, "a shell executor on the command line keeps the shell analysis of the body");
+case_(`python3 <<'PY'
+rm /etc/passwd
+PY`, true, "without the stdin flag the body keeps the shell analysis");
+case_(`python3 - <<PY
+print($(rm -rf /etc))
+PY`, true, "an unquoted delimiter with a shell expansion keeps the shell analysis");
+case_(`python3 - <<PY
+from pathlib import Path
+root = Path.cwd() / 'notes.md'
+PY`, false, "an unquoted delimiter without expansions still gets the literal scan");
+
 {
 	const savedTmpdir = process.env.TMPDIR;
 	process.env.TMPDIR = `${CWD}/.scratch`;

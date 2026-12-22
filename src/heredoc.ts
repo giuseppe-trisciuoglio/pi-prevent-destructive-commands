@@ -27,12 +27,13 @@ export interface HeredocExtraction {
 	text: string;
 	/** Heredoc bodies, in the order the shell would consume them. */
 	bodies: string[];
+	expands: boolean[];
 }
 
 interface PendingHeredoc {
 	delimiter: string;
-	/** `true` for `<<-`, where the terminator may be indented with tabs. */
 	stripTabs: boolean;
+	quoted: boolean;
 }
 
 /**
@@ -66,6 +67,7 @@ export function extractHeredocs(command: string): HeredocExtraction | null {
 	const lines = command.split("\n");
 	const textLines: string[] = [];
 	const bodies: string[] = [];
+	const expands: boolean[] = [];
 
 	let i = 0;
 	while (i < lines.length) {
@@ -89,10 +91,11 @@ export function extractHeredocs(command: string): HeredocExtraction | null {
 			}
 			i++; // skip the terminator line
 			bodies.push(body.join("\n"));
+			expands.push(!heredoc.quoted);
 		}
 	}
 
-	return { text: textLines.join("\n"), bodies };
+	return { text: textLines.join("\n"), bodies, expands };
 }
 
 /**
@@ -149,7 +152,7 @@ function scanForHeredocs(line: string): PendingHeredoc[] | null {
 
 		const parsed = parseDelimiter(line, j);
 		if (parsed === null) return null;
-		found.push({ delimiter: parsed.delimiter, stripTabs });
+		found.push({ delimiter: parsed.delimiter, stripTabs, quoted: parsed.quoted });
 		i = parsed.next;
 	}
 
@@ -158,8 +161,8 @@ function scanForHeredocs(line: string): PendingHeredoc[] | null {
 
 interface ParsedDelimiter {
 	delimiter: string;
-	/** Index where scanning of the rest of the line should resume. */
 	next: number;
+	quoted: boolean;
 }
 
 /**
@@ -186,7 +189,7 @@ function parseDelimiter(line: string, start: number): ParsedDelimiter | null {
 		if (next !== undefined && next !== " " && next !== "\t" && !OPERATOR_BOUNDARY.has(next)) {
 			return null;
 		}
-		return { delimiter, next: close + 1 };
+		return { delimiter, next: close + 1, quoted: true };
 	}
 
 	// Bare delimiter word.
@@ -202,7 +205,7 @@ function parseDelimiter(line: string, start: number): ParsedDelimiter | null {
 	if (next === "'" || next === '"' || next === "$" || next === "`" || next === "\\") {
 		return null;
 	}
-	return { delimiter, next: end };
+	return { delimiter, next: end, quoted: false };
 }
 
 /** A body line terminates the heredoc when it equals the delimiter exactly. */
