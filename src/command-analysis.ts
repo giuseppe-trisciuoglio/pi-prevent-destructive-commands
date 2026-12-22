@@ -111,7 +111,8 @@ export function analyzeHeredocCommand(
 			const body = extraction.bodies[index]!;
 			const expanded = extraction.expands[index]! && /[$`\\]/.test(body);
 			const literals = programLanguage === null || expanded ? null : simpleProgramLiterals(body, programLanguage);
-			const bodyResult = literals === null ? analyzeBody(body) : analyzeProgramLiterals(literals);
+			const passesLiteralScan = literals !== null && !analyzeProgramLiterals(literals).dangerous;
+			const bodyResult = passesLiteralScan ? SAFE : analyzeBody(body);
 			if (bodyResult.dangerous) return bodyResult;
 		}
 	}

@@ -528,16 +528,25 @@ const SHELL_ANALYSIS_TRIGGERS: readonly RegExp[] = [
 	/subprocess/i,
 	/(?<![a-z0-9])(?:system|popen[2-4]?|spawn[a-z]*|exec(?:sync|file|filesync|l|le|lp|lpe|v|ve|vp|vpe)?|child_process|pty|fork(?:pty)?|eval)(?![a-z0-9_])/i,
 	/(['"`])\/+\1/,
-	/HOME|homedir|Path\.home|expanduser|\.parent/,
-	/\+=?\s*[rRbBuUfF]{0,2}['"`]\//,
+	/HOME|USERPROFILE|OLDPWD|homedir|\.home\(|expanduser|\.parent|pardir|pw_dir|\.anchor|os\.sep/,
+	/dirname\(\s*(?:os\.getcwd|process\.cwd)/,
+	/getsitepackages|getusersitepackages|sysconfig|sys\.(?:base_)?prefix/,
+	/\+=?\s*[rRbBuUfF]{0,2}(?:"""|'''|['"`])\//,
+	/(['"`])-[^'"`\s]*=(?:\/|~|\.\.)/,
+	/\$`/,
 ];
 
 const JS_COMMENT_QUOTE = /\/\/.*['"`]|\/\*(?:(?!\*\/)[\s\S])*?['"`]/;
 
+const JS_NESTED_TEMPLATE = /`[^`]*\$\{[^`}]*`/;
+
+const URL_WITH_OUTSIDE_PATH = /^(?=[\s\S]*:\/\/)[\s\S]*(?:^|\s)(?:\/|~|\.\.(?:\/|\s|$))/;
+
 export function simpleProgramLiterals(program: string, language: "js" | "python"): string[] | null {
 	if (SHELL_ANALYSIS_TRIGGERS.some((trigger) => trigger.test(program))) return null;
-	if (language === "js" && JS_COMMENT_QUOTE.test(program)) return null;
+	if (language === "js" && (JS_COMMENT_QUOTE.test(program) || JS_NESTED_TEMPLATE.test(program))) return null;
 	const literals = extractProgramLiterals(program, language);
+	if (literals?.some((literal) => URL_WITH_OUTSIDE_PATH.test(literal))) return null;
 	const changesDirectory = literals?.some((literal) => literal.split("\n").some((line) => RUNS_CD.test(line.trim())));
 	return changesDirectory ? null : literals;
 }
