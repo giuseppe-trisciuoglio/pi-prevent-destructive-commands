@@ -794,6 +794,105 @@ for (const [group, interpreter, body, expectBlocked] of [
 	case_(`${interpreter} - <<'EOF'\n${body}\nEOF`, expectBlocked, `review 3, ${group}`);
 }
 
+case_(`cat > t/f.mjs <<'EOF'
+const a = 7 / 2;
+EOF
+node t/f.mjs`, false, "a written Node program uses the literal scan when Node runs it on the next line");
+case_(`cat > t/f.mjs <<'EOF' && node t/f.mjs
+const a = 7 / 2;
+EOF`, false, "a written Node program uses the literal scan after &&");
+case_(`cat > t/f.mjs <<'EOF'; node t/f.mjs
+const a = 7 / 2;
+EOF`, false, "a written Node program uses the literal scan after ;");
+case_(`cat > t/f.mjs <<'EOF'
+const a = 7 / 2;
+EOF
+echo node`, false, "an executor word used as an echo argument does not execute the body");
+case_(`cat > t/f.mjs <<'EOF'
+const a = 7 / 2;
+EOF
+grep node notes.txt`, false, "an executor word used as a grep argument does not execute the body");
+case_(`cat > t/f.mjs <<'EOF'
+const a = 7 / 2;
+EOF
+echo done`, false, "a written program followed by an ordinary command stays allowed");
+case_(`cat > t/f.mjs <<'EOF'
+const a = 7 / 2;
+EOF
+echo nodejs`, false, "a non-executor word stays allowed");
+case_(`cat > t/f.mjs <<'EOF'
+const a = 7 / 2;
+EOF`, false, "a written program without another command stays allowed");
+case_(`cat > notes.md <<'EOF'
+cat /etc/passwd
+EOF
+bash build.sh`, false, "markdown written to a file is not code for a later shell script");
+case_(`cat > notes.md <<'EOF'
+cat /etc/passwd
+EOF
+bash < build.sh`, false, "an unrelated shell input script does not execute markdown data");
+case_(`tee t/f.mjs <<'EOF'
+const a = 7 / 2;
+EOF
+node t/f.mjs`, false, "tee can write a program later run by its matching interpreter");
+case_(`cat >> t/f.mjs <<'EOF'
+const a = 7 / 2;
+EOF
+node t/f.mjs`, false, "an appended program uses the literal scan");
+case_(`cat > f.mjs <<'EOF'
+cat /etc/passwd
+EOF
+node other.mjs`, false, "a matching interpreter running another file does not execute the written body");
+for (const executor of ["bash run.sh", "bash ./run.sh", "bash < run.sh"]) {
+	case_(`cat > run.sh <<'EOF'
+cat /etc/passwd
+EOF
+${executor}`, true, `a written shell program stays shell-analyzed: ${executor}`);
+}
+case_(`cat > config.sh <<'EOF'
+cat /etc/passwd
+EOF
+bash build.sh`, true, "a shell-extension body stays shell-analyzed when another script runs");
+case_(`cat > f.mjs <<'EOF'
+fs.rmSync('/etc/x')
+EOF
+node f.mjs`, true, "the matching Node program scan finds an outside path literal");
+case_(`cat > f.mjs <<'EOF'
+fs.rmSync('/etc/x')
+EOF
+node ./f.mjs`, true, "written and executed paths are compared after normalization");
+case_(`cat > f.py <<'EOF'
+open('/etc/passwd')
+EOF
+python3 f.py`, true, "the matching Python program scan finds an outside path literal");
+case_(`cat > f.mjs <<'EOF'
+cat /etc/passwd
+EOF
+bash build.sh`, true, "a JavaScript body is not data for a shell executor");
+case_(`cat > f.mjs <<'EOF'
+cat /etc/passwd
+EOF
+python3 other.py`, true, "a JavaScript body is not data for a Python executor");
+case_(`cat > f.mjs <<'EOF'
+cat /etc/passwd
+EOF
+echo f.mjs; echo node`, true, "an unrelated later file mention keeps the shell analysis");
+case_(`cat > f.mjs <<'EOF'
+cat /etc/passwd
+EOF
+./f.mjs; echo node`, true, "a direct later mention of the written file keeps the shell analysis");
+case_(`cat > f.mjs <<'EOF'
+cat /etc/passwd
+EOF
+node f'.mjs'`, true, "a quote-glued interpreter path keeps the shell analysis");
+case_(`while read l; do eval "$l"; done <<'EOF'
+cat /etc/passwd
+EOF`, true, "control flow keeps the shell analysis");
+case_(`(cat <<'EOF'
+cat /etc/passwd
+EOF
+) | bash`, true, "grouping and a pipeline keep the shell analysis");
+
 {
 	const savedTmpdir = process.env.TMPDIR;
 	process.env.TMPDIR = `${CWD}/.scratch`;

@@ -3,7 +3,7 @@
 - Status: accepted
 - Date: 2026-12-22
 - Author: Giuseppe Trisciuoglio
-- Issue: [#109](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/109)
+- Issues: [#109](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/109), [#114](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/114)
 - Related: [ADR 0012](0012-program-and-pattern-operands.md), [ADR 0016](0016-cd-tracking.md), issue #12, issue #61
 
 ## Context
@@ -60,9 +60,28 @@ here too. The destructive-command checker analyzes nothing for a simple body: a
 string is not read as a command. `os.system("rm -rf /etc")` stays blocked by
 the workdir guard through the shell analysis.
 
-Executor names elsewhere in the command (#114) and paths built at runtime (#105)
-remain out of scope. The home and parent conditions keep the present protection
-until #105 is solved.
+A data body written to a file has a separate, narrow exception for executor
+names elsewhere in the command (#114). It applies only to one heredoc received
+by `cat` with one static `>` or `>>` output, or by `tee` with one static file
+operand. The command line may contain only simple commands joined by newline,
+`;`, `&&` or `||`; an expanding unquoted body is excluded. Executor names must
+be plain arguments of `echo`, `printf`, `grep` or `rg`, or direct Node,
+Python/Python 3 or shell invocations running a static script operand or input
+redirect. An unrecognised option or command shape keeps the legacy analysis.
+
+The written file must have a data extension (`.md`, `.txt`, `.json`, `.yml`,
+`.yaml`, `.toml`, `.csv`, `.html` or `.css`), or a Node/Python extension when
+the only executors are echo-like arguments or the matching interpreter. If that
+interpreter runs the file just written, the body receives the literal scan and
+shell fallback described above. A shell may run only a different static script.
+Written and executed paths are compared after normalisation. Another mention
+of the written file, `cd`, `mv`, `cp`, `ln`, `chmod`, a pipe, grouping, control
+flow, a function, substitution, backtick, `eval`, `source`, `.`, `exec`, alias,
+background execution, a dynamic or quote-glued path, or multiple heredocs keeps
+the previous verdict. SQL analysis is unchanged.
+
+Paths built at runtime (#105) remain out of scope. The home and parent
+conditions keep the present protection until #105 is solved.
 
 ## Consequences
 
@@ -72,6 +91,10 @@ edge`) are allowed by `checkCommand` and `checkCommandWorkdir`.
 The accepted cost: a Ruby or Perl body, and a Python or Node body that matches
 any condition above, keeps the false positives of the shell analysis. `s.split('/')`
 stays blocked, and so does a Node script that calls `re.exec(s)` and divides.
+Data-file commands outside the allowlist also keep those false positives; for
+example, interpreter options and quote-glued static-looking paths are not
+accepted. The exception can only allow a command: every fallback uses the same
+shell analysis as before.
 
 The lists are textual. A process started by a third-party helper with a command
 that matches no condition, or through a name built at runtime, is not
@@ -92,4 +115,8 @@ code words such as `rm /etc/passwd`.
 
 `npm run test:heredoc` and `npm run test:workdir-guard` cover the reproductions,
 the outside-path blocks, the fallbacks and the existing `python3 <<'PY'`
-expectation.
+expectation. They also cover data files followed by Node on a newline, `&&` or
+`;`, harmless executor arguments, unrelated shell scripts, matching interpreter
+literal scans, normalised and input-redirect script paths, repeated file
+mentions, control flow, grouping and pipelines. The full `npm test` and
+`npm run typecheck` verify that existing allowed commands retain their verdict.
