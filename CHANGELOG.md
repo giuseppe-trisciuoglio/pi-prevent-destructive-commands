@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An apostrophe inside nested quotes no longer hides the commands that follow: `echo "$(echo "it's")"; git reset --hard`, `msg="$(printf "it's %s" 5)"; docker compose down -v`, `x="${y:-"it's"}"; git reset --hard`, ``echo "`echo "it's"`"; git reset --hard`` and `gh pr comment 5 --body $'It doesn\'t work' && git reset --hard`
+  are now blocked, also with `git push --force`, on one line and on several. Both command guards read the command a third time, replacing every complete `$'...'` and every complete double-quoted text
+  that contains `$(...)`, or a `${...}` or a backtick with a double quote inside, with a neutral word; when the scanner cannot decide the reading is skipped, and only blocks are added.
+  `source "$(dirname "$0")/x.sh"`, `echo "${y:-"it's"}"`, `printf $'it\'s\n'` and `"$(echo rm)" -rf x` keep their verdict.
+  See issue #163 and `docs/adr/0034-nested-quote-readings.md`.
 - Both command guards now analyse the whole shell word that a string executor runs (adjacent quoted and escaped pieces
   joined as the shell joins them) in addition to its first piece. An apostrophe written as `'\''` or `'"'"'` no longer splits
   the script of `bash -c`, `sh -c`, `eval`, `su -c`, `npx -c`, `trap`, `parallel`, `watch`/`strace`/`ltrace` or a shell here-string,

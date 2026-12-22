@@ -56,12 +56,21 @@ export function removeCertainComments(command: string): string {
 	return output + command.slice(copied);
 }
 
+interface Span {
+	start: number;
+	end: number;
+}
+
 class CommentScanner {
-	readonly comments: { start: number; end: number }[] = [];
+	readonly comments: Span[] = [];
+	readonly neutral: Span[] = [];
 	private steps: number;
 	private depth = 0;
 
-	constructor(private readonly source: string) {
+	constructor(
+		private readonly source: string,
+		private readonly collectNeutral = false,
+	) {
 		this.steps = source.length * 4 + 1000;
 	}
 
@@ -207,7 +216,10 @@ class CommentScanner {
 	private ansiQuoted(start: number, limit: number): number {
 		let index = start;
 		while (index < limit) {
-			if (this.source[index] === "'") return index + 1;
+			if (this.source[index] === "'") {
+				if (this.collectNeutral) this.neutral.push({ start: start - 2, end: index + 1 });
+				return index + 1;
+			}
 			index += this.source[index] === "\\" ? 2 : 1;
 		}
 		return FAILED;
@@ -222,16 +234,21 @@ class CommentScanner {
 
 	private doubleQuoted(start: number, limit: number): number {
 		let index = start;
+		let replaceable = false;
 		while (index < limit) {
 			if (this.steps-- <= 0) return FAILED;
 			const character = this.source[index]!;
-			if (character === '"') return index + 1;
+			if (character === '"') {
+				if (replaceable && this.collectNeutral) this.neutral.push({ start: start - 1, end: index + 1 });
+				return index + 1;
+			}
 			if (character === "\\") {
 				index += 2;
 				continue;
 			}
 			const nested = this.nested(index, limit, true);
 			if (nested === FAILED) return FAILED;
+			if (this.source.startsWith("$(", index) || (nested !== null && this.source.slice(index, nested).includes('"'))) replaceable = true;
 			index = nested ?? index + 1;
 		}
 		return FAILED;
@@ -301,6 +318,20 @@ export function removeComments(command: string): string {
 	return output + command.slice(copied);
 }
 
+export function neutralizeQuotedTexts(command: string): string | null {
+	if (!/[$`]/.test(command)) return null;
+	const scanner = new CommentScanner(command, true);
+	if (scanner.command(0, command.length, false) === FAILED || scanner.neutral.length === 0) return null;
+	let output = "";
+	let copied = 0;
+	for (const span of scanner.neutral.sort((a, b) => a.start - b.start)) {
+		if (span.start < copied) continue;
+		output += `${command.slice(copied, span.start)}x`;
+		copied = span.end;
+	}
+	return output + command.slice(copied);
+}
+
 export function checkReadings(command: string, depth: number, analyze: (text: string) => CheckResult): CheckResult {
 	const resolve = (text: string, read: (candidate: string) => CheckResult): CheckResult => {
 		const result = read(text);
@@ -311,9 +342,14 @@ export function checkReadings(command: string, depth: number, analyze: (text: st
 	const present = resolve(command, readPresent);
 	if (present.dangerous) return present;
 	const stripped = removeComments(command);
-	if (stripped === (depth > 0 ? command : removeCertainComments(command))) return present;
-	const second = resolve(stripped, analyze);
-	return second.dangerous ? second : present;
+	if (stripped !== (depth > 0 ? command : removeCertainComments(command))) {
+		const second = resolve(stripped, analyze);
+		if (second.dangerous) return second;
+	}
+	const neutral = neutralizeQuotedTexts(stripped);
+	if (neutral === null || neutral === stripped) return present;
+	const third = resolve(neutral, analyze);
+	return third.dangerous ? third : present;
 }
 
 export class NestedVerdicts {
