@@ -21,10 +21,17 @@ merely contained such text was refused without explanation.
 
 ## Decision
 
-A glob segment whose class is not a valid regular expression is treated as a
-segment that may match a protected name. The shell matches nothing for a
-reversed range, but refusing to decide keeps protected directories protected;
-emulating the shell's exact behaviour is out of scope.
+A character class always stands for exactly one character. Each class is
+compiled on its own; when it is not a valid regular expression, only that class
+is replaced by `.` in the segment expression. The rest of the segment keeps its
+meaning, and a negated class follows the same rule. Thus `app/[post-id]`,
+`app/[...post-id]` and `x[z-a]` cannot be `.git`, while `.g[z-a]t` and
+`.[z-a]it` can.
+
+When the whole expression cannot be built or run, as with a huge glob, the
+segment is treated as one that may match. The engine can report "Regular
+expression too large" only on the first use, so building and running the
+expression are covered by the same error handling.
 
 The `tool_call` handler wraps its whole analysis, for bash and for the file
 tools. When the analysis throws, the handler blocks the tool call with a reason
@@ -36,9 +43,18 @@ still surfaces as a failing test instead of being turned into a block.
 
 ## Consequences
 
-- `rm -rf x[z-a]` and `rm -rf src/a[9-0] /etc` no longer throw; both guards
-  block them with a reason.
-- A command that holds an invalid class is blocked even when the class would
-  select nothing, which is the safe direction for protected names.
+- `rm -rf x[z-a]` no longer throws and is allowed; `rm -rf src/a[9-0] /etc`
+  no longer throws and stays blocked because `/etc` is outside the working
+  directory.
+- Everyday Next.js routes such as `app/[post-id]/page.tsx` and
+  `app/[...post-id]/page.tsx` stay allowed for bash and for the write, edit and
+  patch tools. Replacing the whole segment would have blocked them.
+- `.g[z-a]t`, `.[z-a]it/x` and `.gi[!z-a]` stay blocked because only the invalid
+  class becomes a wildcard and the remainder can still name `.git`.
+- A huge glob whose expression cannot be built or run is treated as a possible
+  match instead of throwing.
 - An internal error in the analysis now produces a block with a reason instead
   of an unhandled exception, and the reason stays free of internal details.
+
+Known limit: the slow repeated inputs identified in the functional review (N3)
+are not addressed by this change.

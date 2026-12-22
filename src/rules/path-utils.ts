@@ -120,7 +120,7 @@ function isVcsMetadataName(segment: string): boolean {
 }
 
 /** Converts one shell glob segment into an anchored regular expression. */
-function globSegmentToRegExp(segment: string): RegExp | null {
+function globSegmentToRegExp(segment: string): RegExp {
 	let source = "";
 	for (let i = 0; i < segment.length; i++) {
 		const c = segment[i]!;
@@ -135,28 +135,33 @@ function globSegmentToRegExp(segment: string): RegExp | null {
 			let body = segment.slice(i + 1, close);
 			const negated = body[0] === "!" || body[0] === "^";
 			if (negated) body = body.slice(1);
-			source += `[${negated ? "^" : ""}${body.replace(/[\\\]^]/g, "\\$&")}]`;
+			const classSource = `[${negated ? "^" : ""}${body.replace(/[\\\]^]/g, "\\$&")}]`;
+			try {
+				new RegExp(classSource);
+				source += classSource;
+			} catch {
+				source += ".";
+			}
 			i = close;
 		} else source += c.replace(/[.+(){}|^$\\]/g, "\\$&");
 	}
-	try {
-		return new RegExp(`^${source}$`, "i");
-	} catch {
-		return null;
-	}
+	return new RegExp(`^${source}$`, "i");
 }
 
 /** Whether the glob `segment` can expand to the VCS metadata directory `name`. */
 function globSegmentMatches(segment: string, name: string): boolean {
-	const pattern = globSegmentToRegExp(segment);
-	if (pattern === null) return true;
-	// Without `dotglob`, a wildcard or class at the start of a segment never matches a dot-file,
-	// unless the class names the dot itself (`[.]git`), which is treated as a possible match.
-	const startsWithMagic = /^[*?[]/.test(segment);
-	if (startsWithMagic && !(segment.startsWith("[") && segment.slice(0, segment.indexOf("]") + 1).includes("."))) {
-		return false;
+	try {
+		const pattern = globSegmentToRegExp(segment);
+		// Without `dotglob`, a wildcard or class at the start of a segment never matches a dot-file,
+		// unless the class names the dot itself (`[.]git`), which is treated as a possible match.
+		const startsWithMagic = /^[*?[]/.test(segment);
+		if (startsWithMagic && !(segment.startsWith("[") && segment.slice(0, segment.indexOf("]") + 1).includes("."))) {
+			return false;
+		}
+		return pattern.test(name);
+	} catch {
+		return true;
 	}
-	return pattern.test(name);
 }
 
 /** The VCS metadata name a glob segment can expand to, or `null`. */
