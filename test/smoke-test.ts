@@ -652,6 +652,50 @@ const substitutionCases: CheckCase[] = [
 
 runCheckCases(substitutionCases, (command) => checkCommand(command, CWD));
 
+const commentCases: CheckCase[] = [
+	{ command: "# don't do this\ngit reset --hard", expectBlocked: true },
+	{ command: "# don't worry\ndocker compose down -v\n# it's done", expectBlocked: true },
+	{ command: "ls # it's fine\ngit reset --hard", expectBlocked: true },
+	{ command: "# don't \"worry\"\ngit reset --hard", expectBlocked: true },
+	{ command: "# don't `worry`\ngit reset --hard", expectBlocked: true },
+	{ command: "#!/bin/bash\nset -e\n# don't do this\ngit reset --hard", expectBlocked: true },
+	{ command: "# setup\necho start\n# don't do this\nif true; then\n  git reset --hard\nfi", expectBlocked: true },
+	{ command: "# don't do this\nfor f in a b c; do\n  git reset --hard\ndone", expectBlocked: true },
+	{ command: "cat <<EOF\n# don't do this\nEOF\ngit reset --hard", expectBlocked: true },
+	{ command: "cat <<EOF\nhello\nEOF\n# don't blink\ngit reset --hard", expectBlocked: true },
+	{ command: "bash -c '# don\'t do this\ngit reset --hard'", expectBlocked: true },
+	{ command: "bash -c \"# don't do this\ngit reset --hard\"", expectBlocked: true },
+	{ command: "x=1 # don't worry\ndocker compose down -v", expectBlocked: true },
+	{ command: "true && # don't worry\ngit reset --hard", expectBlocked: true },
+	{ command: "true || # don't worry\nrm -rf /etc", expectBlocked: true },
+	{ command: "echo | # don't worry\nrm -rf /etc", expectBlocked: true },
+	{ command: "(echo sub) # don't worry\nrm -rf /etc", expectBlocked: true },
+	{ command: "{ echo a; } # don't worry\nrm -rf /etc", expectBlocked: true },
+	{ command: 'echo ""#x; rm -rf /etc', expectBlocked: true },
+	{ command: 'echo "a"#b; git reset --hard', expectBlocked: true },
+	{ command: "echo a#b; git reset --hard", expectBlocked: true },
+	{ command: "echo $(ls)#x; rm -rf /etc", expectBlocked: true },
+	{ command: "echo \\ #x; rm -rf /etc", expectBlocked: true },
+	{ command: "echo ${x#y}; rm -rf /etc", expectBlocked: true },
+	{ command: "echo ${#x}; rm -rf /etc", expectBlocked: true },
+	{ command: "echo $((16#ff)); rm -rf /etc", expectBlocked: true },
+	{ command: "echo '#'; rm -rf /etc", expectBlocked: true },
+	{ command: "curl http://localhost/#a; rm -rf /etc", expectBlocked: true },
+	{ command: 'echo "$(git log --format="%h # %s")"; rm -rf /etc', expectBlocked: true, note: "a hash inside nested double quotes is not a comment" },
+	{ command: "git commit -m \"fix #12\"", expectBlocked: true, note: "the quoted hash keeps the git commit guard verdict" },
+	{ command: "# use git reset --hard to undo", expectBlocked: false },
+	{ command: "ls # see /etc/hosts", expectBlocked: false },
+	{ command: "echo \"#5 don't\"", expectBlocked: false },
+	{ command: "grep '#' a", expectBlocked: false },
+	{ command: "echo a #comment; echo tail", expectBlocked: false, note: "a comment runs to the end of the line" },
+	{ command: "echo \\ ;#x; echo tail", expectBlocked: false },
+	{ command: "echo \\\n#ok\necho tail", expectBlocked: false, note: "a hash after a line continuation is part of the word" },
+];
+
+runCheckCases(commentCases, (command) => checkCommand(command, CWD));
+
+check("a comment is removed from the token stream", tokenize("ls # don't\necho ok"), ["ls", ";", "echo", "ok"]);
+
 check(
 	'cd with a harmless substitution keeps its verdict',
 	checkCommand('cd "$(git rev-parse --show-toplevel)/src"', CWD).dangerous,

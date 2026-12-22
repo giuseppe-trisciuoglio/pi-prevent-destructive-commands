@@ -102,6 +102,189 @@ export function sliceTokens(tokens: readonly string[], start: number, end?: numb
 /** Tokens after which a newline does not end the command (or would only repeat a separator). */
 const NEWLINE_CONTINUES_AFTER: ReadonlySet<string> = new Set(["&&", "||", "|", ";", "(", "&"]);
 
+function trailingBackslashRun(source: string, index: number): number {
+	let length = 0;
+	while (index >= 0 && source[index] === "\\") {
+		length++;
+		index--;
+	}
+	return length;
+}
+
+function closesCommandSubstitution(source: string, closeIndex: number): boolean {
+	let depth = 0;
+	let index = closeIndex;
+	while (index >= 0) {
+		const character = source[index]!;
+		if (character === ")") depth++;
+		else if (character === "(") {
+			depth--;
+			if (depth === 0) {
+				const before = source[index - 1];
+				return before === "$" || before === "<";
+			}
+		} else if (character === "'" || character === '"') {
+			const opening = source.lastIndexOf(character, index - 1);
+			if (opening < 0) return false;
+			index = opening;
+		}
+		index--;
+	}
+	return false;
+}
+
+export function isShellCommentStart(source: string, index: number): boolean {
+	if (source[index] !== "#") return false;
+	if (index === 0) return true;
+	const previous = source[index - 1]!;
+	if (previous === "\n") return trailingBackslashRun(source, index - 2) % 2 === 0;
+	if (previous === "'" || previous === '"' || previous === "`" || previous === "}") return false;
+	if (previous === " " || previous === "\t") return trailingBackslashRun(source, index - 2) % 2 === 0;
+	if (";&|()<>".includes(previous)) {
+		if (previous === ")") return !closesCommandSubstitution(source, index - 1);
+		return true;
+	}
+	return false;
+}
+
+function backtickEndFrom(source: string, start: number): number | null {
+	let index = start;
+	while (index < source.length) {
+		if (source[index] === "`") return index + 1;
+		index += source[index] === "\\" ? 2 : 1;
+	}
+	return null;
+}
+
+function skipSingleQuotes(source: string, start: number): number | null {
+	const end = source.indexOf("'", start);
+	return end < 0 ? null : end + 1;
+}
+
+function skipBraceExpansion(source: string, start: number): number | null {
+	let depth = 1;
+	let index = start;
+	while (index < source.length) {
+		const character = source[index]!;
+		if (character === "\\") {
+			index += 2;
+			continue;
+		}
+		if (character === "'") {
+			const end = skipSingleQuotes(source, index + 1);
+			if (end === null) return null;
+			index = end;
+			continue;
+		}
+		if (character === '"') {
+			const end = doubleQuoteEndFrom(source, index + 1);
+			if (end === null) return null;
+			index = end + 1;
+			continue;
+		}
+		if (character === "`") {
+			const end = backtickEndFrom(source, index + 1);
+			if (end === null) return null;
+			index = end;
+			continue;
+		}
+		if (character === "{") depth++;
+		if (character === "}") {
+			depth--;
+			if (depth === 0) return index + 1;
+		}
+		if (character === "$" && source[index + 1] === "(") {
+			const end = substitutionEndFrom(source, index + 2);
+			if (end === null) return null;
+			index = end;
+			continue;
+		}
+		index++;
+	}
+	return null;
+}
+
+function substitutionEndFrom(source: string, start: number): number | null {
+	let depth = 0;
+	let index = start;
+	while (index < source.length) {
+		const character = source[index]!;
+		if (character === "\\") {
+			index += 2;
+			continue;
+		}
+		if (character === "'") {
+			const end = skipSingleQuotes(source, index + 1);
+			if (end === null) return null;
+			index = end;
+			continue;
+		}
+		if (character === '"') {
+			const end = doubleQuoteEndFrom(source, index + 1);
+			if (end === null) return null;
+			index = end + 1;
+			continue;
+		}
+		if (character === "`") {
+			const end = backtickEndFrom(source, index + 1);
+			if (end === null) return null;
+			index = end;
+			continue;
+		}
+		if (character === "$" && source[index + 1] === "(") {
+			const end = substitutionEndFrom(source, index + 2);
+			if (end === null) return null;
+			index = end;
+			continue;
+		}
+		if (character === "$" && source[index + 1] === "{") {
+			const end = skipBraceExpansion(source, index + 2);
+			if (end === null) return null;
+			index = end;
+			continue;
+		}
+		if (character === "(") depth++;
+		if (character === ")") {
+			if (depth === 0) return index + 1;
+			depth--;
+		}
+		index++;
+	}
+	return null;
+}
+
+function doubleQuoteEndFrom(source: string, start: number): number | null {
+	let index = start;
+	while (index < source.length) {
+		const character = source[index]!;
+		if (character === "\\") {
+			index += 2;
+			continue;
+		}
+		if (character === '"') return index;
+		if (character === "`") {
+			const end = backtickEndFrom(source, index + 1);
+			if (end === null) return null;
+			index = end;
+			continue;
+		}
+		if (character === "$" && source[index + 1] === "{") {
+			const end = skipBraceExpansion(source, index + 2);
+			if (end === null) return null;
+			index = end;
+			continue;
+		}
+		if (character === "$" && source[index + 1] === "(") {
+			const end = substitutionEndFrom(source, index + 2);
+			if (end === null) return null;
+			index = end;
+			continue;
+		}
+		index++;
+	}
+	return null;
+}
+
 /**
  * Tokenizes a shell command string into an array of tokens.
  *
@@ -128,6 +311,9 @@ export function tokenize(input: string): string[] {
 	/** Whether the last pushed token ends exactly at `input[i]`. */
 	let adjacent = false;
 	let currentGlued = false;
+	let parameterDepth = 0;
+	let arithmeticDepth = 0;
+	let commentSuppressedUntil = -1;
 
 	function flush(): boolean {
 		if (current.length > 0) {
@@ -188,6 +374,7 @@ export function tokenize(input: string): string[] {
 	 */
 	function readQuoted(): { text: string; expands: boolean; variable: boolean } {
 		const quote = input[i];
+		const quoteStart = i;
 		i++;
 		let text = "";
 		let expands = false;
@@ -211,11 +398,38 @@ export function tokenize(input: string): string[] {
 			i++;
 		}
 		if (i < input.length) i++; // skip closing quote
+		if (quote === '"') {
+			const trueEnd = doubleQuoteEndFrom(input, quoteStart + 1);
+			if (trueEnd === null || trueEnd !== i - 1) commentSuppressedUntil = trueEnd ?? input.length;
+		}
 		return { text, expands, variable };
 	}
 
 	while (i < input.length) {
 		const ch = input[i];
+
+		if (input.startsWith("${", i)) parameterDepth++;
+		if (input.startsWith("$((", i)) arithmeticDepth++;
+		else if (
+			arithmeticDepth === 0 &&
+			input.startsWith("((", i) &&
+			input[i - 1] !== "$" &&
+			(i === 0 || /[\s;&|()<>]/.test(input[i - 1]!))
+		)
+			arithmeticDepth++;
+		if (arithmeticDepth > 0 && input.startsWith("))", i)) arithmeticDepth--;
+		if (ch === "}" && parameterDepth > 0) parameterDepth--;
+
+		if (
+			ch === "#" &&
+			arithmeticDepth === 0 &&
+			parameterDepth === 0 &&
+			i >= commentSuppressedUntil &&
+			isShellCommentStart(input, i)
+		) {
+			while (i < input.length && input[i] !== "\n") i++;
+			continue;
+		}
 
 		// Shell operators are always separate tokens
 		if (readOperator()) {

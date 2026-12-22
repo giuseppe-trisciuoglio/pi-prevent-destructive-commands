@@ -67,6 +67,7 @@ The analyzer traverses common command wrappers and nested structures so a destru
 - **Execution delegation**: `find -exec`, `xargs`, `parallel`
 - **Quoted wrappers**: `watch "rm foo"`, `strace "..."`
 - **Pipelines & chains**: `|`, `&&`, `||`, `;`
+- **Shell comments**: a comment starts at an unquoted, unescaped `#` that begins a shell word and ends at the newline. An apostrophe, a double quote or a backtick in a comment can no longer hide the commands that follow (`# don't do this` before `git reset --hard` is blocked); a `#` that is not a word start keeps its meaning (`echo "a"#b; rm -rf /etc` and `echo ${x#y}` stay blocked), and a real comment keeps the verdict of the rest of the line (`ls # see /etc/hosts`). See [ADR 0033](docs/adr/0033-shell-comments.md)
 - **Executed heredoc bodies**: `bash <<'EOF' ... EOF`, `cat <<EOF | python3`, `ssh host <<EOF` — the body is stdin data, so it is only analyzed as commands when the command line contains an executor (shell, interpreter, `ssh`, `xargs`, ...) that would actually run it
 
 ### Heredoc Handling
@@ -411,7 +412,7 @@ Two cases that used to be listed here are now handled:
 When pi attempts to execute a tool call, this extension intercepts the `tool_call` event and:
 
 1. **Extracts heredoc bodies** so prose fed through `cat > file <<'EOF'` is treated as data, keeping bodies under analysis only when an executor on the command line would run them.
-2. **Tokenizes** the command string using a shlex-like shell tokenizer that respects quotes and escapes.
+2. **Tokenizes** the command string using a shlex-like shell tokenizer that respects quotes, escapes and comments.
 3. **Analyzes** the token stream recursively, traversing wrappers, shell invocations, and pipelines.
 4. **Checks writing tool calls** against the file-content guards: immutable Nx configuration, and new comments introduced into source files (string-aware, per language family, with only-newly-introduced comments blocked).
 5. **Blocks** if any destructive pattern is detected, returning a clear reason to the agent.
