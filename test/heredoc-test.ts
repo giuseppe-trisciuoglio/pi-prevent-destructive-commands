@@ -187,6 +187,16 @@ PY`,
 		note: `a string that only holds text is not a command: ${body}`,
 	})),
 
+	...[
+		["python3", "r = client.get(f'/api/users/{uid}')"],
+		["python3", "assert paths == ['../lib/a.js']"],
+		["node", "const routes = ['/api/users'];"],
+	].map(([interpreter, body]) => ({
+		command: `${interpreter} - <<'EOF'\n${body}\nEOF`,
+		expectBlocked: false,
+		note: `the literal scan can only allow a body: ${body}`,
+	})),
+
 	// ─── Conservative bail-out keeps the legacy whole-string analysis ────────
 	{
 		command: `cat <<EOF

@@ -685,6 +685,34 @@ for (const [interpreter, body] of [
 	case_(`${interpreter} - <<'EOF'\n${body}\nEOF`, true, "body outside the literal scan keeps the shell analysis");
 }
 
+for (const [group, interpreter, body, expectBlocked] of [
+	["B9", "python3", "r = client.get(f'/api/users/{uid}')", false],
+	["B9", "python3", "s = s.replace('<b>/api</b>', 'x')", false],
+	["B9", "python3", "print(r'/api/.*')\nprint(b'/foo')", false],
+	["B9", "python3", "assert paths == ['../lib/a.js']", false],
+	["B9", "node", "const routes = ['/api/users'];", false],
+	["B9", "node", "const p = `${dir()}/x.json`;", false],
+	["B9", "python3", "shutil.rmtree('/etc/app')", true],
+	["B10", "python3", "shutil.rmtree(Path(os.path.dirname(os.getcwd())) / 'other')", true],
+	["B10", "python3", "shutil.rmtree(P.home() / '.ssh')", true],
+	["B10", "python3", "shutil.rmtree(Path.cwd() / os.pardir / 'x')", true],
+	["B10", "python3", "shutil.rmtree(Path(sys.prefix) / 'lib')", true],
+	["B10", "python3", "shutil.rmtree(Path(os.environ['USERPROFILE']) / 'x')", true],
+	["B10", "python3", "shutil.rmtree(Path(os.sep) / 'etc')", true],
+	["B10", "python3", "shutil.rmtree(Path.cwd() / 'build')", false],
+	["B11", "node", `const a = \`<ul>\${xs.map(x => \`<li>don't \${x}</li>\`).join("")}</ul>\`;\nfs.rmSync('/etc/app');\nconst b = \`<ul>\${ys.map(y => \`<li>don't \${y}</li>\`).join("")}</ul>\`;`, true],
+	["B11", "node", "const a = `<li>${x}</li>`;\nconst b = 10 / 4;", false],
+	["B12", "python3", "cli.main(['--out=/etc/x'])", true],
+	["B12", "python3", 'os.remove(p + """/etc/passwd""")', true],
+	["B12", "python3", "cli.main(['--out=build/x'])", false],
+	["N8", "node", "await $`rm -rf ~`", true],
+	["N8", "node", "await $`find .. -delete`", true],
+	["N8", "python3", 'run("git clone https://a.b/c /etc/b")', true],
+	["N8", "python3", 'run("git clone https://a.b/c vendor/b")', false],
+] as const) {
+	case_(`${interpreter} - <<'EOF'\n${body}\nEOF`, expectBlocked, `review 3, ${group}`);
+}
+
 {
 	const savedTmpdir = process.env.TMPDIR;
 	process.env.TMPDIR = `${CWD}/.scratch`;

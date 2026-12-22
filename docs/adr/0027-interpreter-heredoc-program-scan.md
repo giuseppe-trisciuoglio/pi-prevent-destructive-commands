@@ -36,19 +36,29 @@ A body is simple when all of these hold:
   `eval`.
 - No literal changes directory (`cd`, `pushd`).
 - It has no string made only of slashes (`'/'`), which the scan drops.
-- It has no reference to the home or parent directory: `HOME`, `homedir`,
-  `Path.home`, `expanduser`, `.parent`, or a string starting with `/` after a
-  `+`.
-- In Node, it has no `//` or `/*` comment followed by a quote character.
+- It has no reference to the home, parent or a system directory: `HOME`,
+  `USERPROFILE`, `OLDPWD`, `homedir`, `.home(`, `expanduser`, `pw_dir`,
+  `.parent`, `pardir`, `dirname(os.getcwd` or `dirname(process.cwd`, `.anchor`,
+  `os.sep`, `getsitepackages`, `getusersitepackages`, `sysconfig`,
+  `sys.prefix`, `sys.base_prefix`.
+- It has no string starting with `/` after a `+`, triple quoted included.
+- It has no option string with an outside path after `=` (`'--out=/etc/x'`).
+- It has no literal holding both a URL and an outside path word.
+- It has no `` $` `` command (`zx`).
+- In Node, it has no `//` or `/*` comment followed by a quote character, and no
+  template literal nested in another one.
 - The literal scan finds no unterminated literal.
 
 The body conditions are textual, so strings and comments count too.
 
-For a simple body the workdir guard checks each literal with
-`checkProgramLiteral`, the scan used for `python -c` and `node -e`. The
-destructive-command checker analyzes nothing: a string is not read as a command.
-`os.system("rm -rf /etc")` stays blocked by the workdir guard through the shell
-analysis.
+The literal scan can only allow a body. For a simple body the workdir guard
+checks each literal with `checkProgramLiteral`, the scan used for `python -c`
+and `node -e`; when that reports a problem, the verdict is the one of the shell
+analysis, so a body allowed without this change is never blocked. An outside
+path that the shell analysis misses, such as `open(f'/etc/{name}')`, is missed
+here too. The destructive-command checker analyzes nothing for a simple body: a
+string is not read as a command. `os.system("rm -rf /etc")` stays blocked by
+the workdir guard through the shell analysis.
 
 Executor names elsewhere in the command (#114) and paths built at runtime (#105)
 remain out of scope. The home and parent conditions keep the present protection
@@ -64,9 +74,16 @@ any condition above, keeps the false positives of the shell analysis. `s.split('
 stays blocked, and so does a Node script that calls `re.exec(s)` and divides.
 
 The lists are textual. A process started by a third-party helper with a command
-that neither changes directory nor matches another condition, or through a name
-built at runtime, is not recognised. A JavaScript regex literal can still hide
-code from the scan.
+that matches no condition, or through a name built at runtime, is not
+recognised. A JavaScript regex literal can still hide code from the scan.
+
+Known limits:
+
+- N9: a folder returned by any other function, as in
+  `shutil.rmtree(Path(git_root()) / 'x')` or
+  `Path(os.environ['VIRTUAL_ENV']) / 'x'`, is allowed. A text rule cannot tell
+  it from `Path.cwd() / 'notes.md'`. To be handled with #105.
+- N10: HTML-style comments (`<!--`) in Node can hide code from the scan.
 
 Without `-`, `python3 <<'PY'` stays stricter than `python3 - <<'PY'` for bare
 code words such as `rm /etc/passwd`.
