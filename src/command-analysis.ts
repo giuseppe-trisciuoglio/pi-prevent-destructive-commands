@@ -142,7 +142,7 @@ export function shellCommandScript(tokens: readonly string[], index: number): st
 	let cursor = index + 1;
 	while (cursor < tokens.length) {
 		const token = tokens[cursor]!;
-		if (token === "-c" && cursor + 1 < tokens.length) {
+		if (/^-[A-Za-z]*c[A-Za-z]*$/.test(token) && cursor + 1 < tokens.length) {
 			return tokens[cursor + 1]!;
 		}
 		if (token.startsWith("-")) {

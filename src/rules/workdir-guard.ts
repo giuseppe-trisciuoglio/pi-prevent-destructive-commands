@@ -932,25 +932,26 @@ function checkCommandTokens(
 			for (let j = i + 1; j < tokens.length && !SHELL_OPERATORS.has(tokens[j]!); j++) {
 				const argument = tokens[j]!;
 				let script: string | undefined;
-				if (argument === "-c") {
+				if (/^-[A-Za-z]*c[A-Za-z]*$/.test(argument)) {
 					const attached = joinedWord(tokens, j);
 					if (attached.end > j + 1) {
-						script = attached.word.slice("-c".length);
+						script = attached.word.slice(argument.length);
 						j = attached.end - 1;
 					} else if (j + 1 < tokens.length && !SHELL_OPERATORS.has(tokens[j + 1]!)) {
 						const operand = joinedWord(tokens, j + 1);
 						script = operand.word;
 						j = operand.end - 1;
 					}
-				} else if (argument === "--command") {
+				} else if (argument === "--command" || argument === "--session-command") {
 					if (j + 1 < tokens.length && !SHELL_OPERATORS.has(tokens[j + 1]!)) {
 						const operand = joinedWord(tokens, j + 1);
 						script = operand.word;
 						j = operand.end - 1;
 					}
-				} else if (argument.startsWith("--command=")) {
+				} else if (argument.startsWith("--command=") || argument.startsWith("--session-command=")) {
+					const prefix = argument.startsWith("--command=") ? "--command=" : "--session-command=";
 					const attached = joinedWord(tokens, j);
-					script = attached.word.slice("--command=".length);
+					script = attached.word.slice(prefix.length);
 					j = attached.end - 1;
 				}
 				if (script !== undefined && script.length > 0) {
@@ -963,7 +964,9 @@ function checkCommandTokens(
 
 		if (token === "parallel" && isCommandPosition(tokens, i)) {
 			for (let j = i + 1; j < tokens.length && !SHELL_OPERATORS.has(tokens[j]!); j++) {
-				const result = checkNested(tokens[j]!);
+				const argument = tokens[j]!;
+				if (!argument.includes("\\")) continue;
+				const result = checkNested(argument);
 				if (result.dangerous) return result;
 			}
 		}
@@ -1043,7 +1046,7 @@ function checkCommandTokens(
 			continue;
 		}
 
-		if (/\s/.test(token) && (token.includes("/") || RUNS_CD.test(token))) {
+		if (/\s/.test(token) && (token.includes("/") || RUNS_CD.test(token.replace(/\\(.)/gs, "$1")))) {
 			const r = checkNested(token);
 			if (r.dangerous) return r;
 			continue;
