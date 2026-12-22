@@ -632,8 +632,8 @@ case_('mysql -e "/*! SELECT 1 INTO OUTFILE \'/etc/x\' */"', true, "MySQL conditi
 case_('mysql -e "/*!50000 SELECT 1 INTO OUTFILE \'/etc/x\' */"', true, "versioned MySQL conditional comment content stays visible");
 case_('psql -c "SELECT \'/*\'; COPY t FROM \'/etc/passwd\' /* c */"', true, "comment opener inside a string does not hide a path");
 case_('psql -c "/* unterminated SELECT \'/etc/passwd\'"', true, "unterminated block comment is not stripped");
-case_('psql -c "SELECT 1 /* comment with \'/etc/passwd\' */"', false, "path inside a block comment is not a target");
-case_('psql -c "SELECT 1 /* nested /* inner */ still comment \'/etc/passwd\' */"', false, "nested PostgreSQL block comment");
+case_('psql -c "SELECT 1 /* comment with \'/etc/passwd\' */"', true, "path mentioned in a block comment stays blocked");
+case_('psql -c "SELECT 1 /* nested /* inner */ still comment \'/etc/passwd\' */"', true, "path mentioned in a nested block comment stays blocked");
 case_('mysql -e "SELECT 1 /* nested /* inner */ \'/etc/passwd\'"', true, "non-nesting MySQL block comment");
 case_('sqlite3 app.db "SELECT 1 /* outer /* inner */ \'/etc/passwd\' */"', true, "non-nesting sqlite3 block comment");
 case_('psql -c "SELECT \'/etc/passwd\'"', true, "absolute path in a SQL string stays blocked");
@@ -655,7 +655,13 @@ case_("psql -c \"SELECT 1 AS é\\$x$, ' \\$x$ /* '; COPY t FROM '/etc/passwd' /*
 case_("psql -c \"/* c */ SELECT '\"'/etc/passwd'\"'\"", true, "glued SQL word is scanned unchanged");
 case_('psql <<<"/* x */ SELECT 1"', false, "attached here-string block comment is not a glob");
 case_('echo $(psql -c "/* x */ SELECT 1")', false, "SQL block comment in a command substitution is not a glob");
-case_('psql -c "-- note\n/* x */ SELECT 1"', true, "block comment next to a line comment is scanned unchanged");
+case_('psql -c "-- note\n/* x */ SELECT 1"', false, "block comment next to a line comment is not a glob");
+case_("sqlite3 app.db \"SELECT @a(/*), readfile('/etc/passwd') /* */\"", true, "R2 sqlite3 @ parameter");
+case_("sqlite3 app.db \"SELECT :a(/*), writefile('/etc/x','y') /* */\"", true, "R2 sqlite3 : parameter");
+case_("sqlite3 app.db <<< \"# /*\nSELECT readfile('/etc/passwd');\n# */\"", true, "R3 sqlite3 hash line on standard input");
+case_("sqlite3 -- app.db \"-- \"\"/*\nSELECT readfile('/etc/passwd'); /* */\"", true, "R4 marker in an adjacent quoted segment");
+case_("psql -v c=-- <<< \":c /*\nCOPY t FROM '/etc/passwd';\n:c */\"", true, "R5 psql variable supplies the marker");
+case_("mysql -e \"--x system rm -rf \"\"/* */\"", true, "quoted segment starting with a dash is not an option");
 
 if (failed > 0) {
 	console.error(`\n${failed} test(s) failed`);

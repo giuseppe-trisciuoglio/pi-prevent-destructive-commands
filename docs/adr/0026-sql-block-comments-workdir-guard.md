@@ -16,46 +16,49 @@ the SQL text must stay checked. The destructive-statement classification of
 
 ## Decision
 
-The guard does not mirror every SQL dialect. **Block comments are stripped only
-when the inline SQL is unambiguous; otherwise the text is scanned unchanged.**
+**The text of a comment is never removed.** Inside the inline SQL only the
+markers `/*` and `*/` are replaced with a space, and everything between them is
+still scanned. No SQL lexing is involved, so strings, quoted identifiers, line
+comments, nesting and dollar quotes need no special case.
 
-The text is ambiguous, and nothing is stripped, when it contains any of:
+The markers are not replaced, and the text is scanned unchanged, when it may
+contain a client directive, where `/*` is a real glob:
 
-1. a line comment marker: `--`, or `#` for `mysql`;
-2. a backslash (psql and mysql meta-commands, `E'...'` strings, MySQL escapes);
-3. a `[` for `sqlite3` (bracket-quoted identifiers);
-4. an executable comment: `/*!` (MySQL) or `/*M!` (MariaDB);
-5. a client directive: for `sqlite3`, a line whose first non-blank character is
-   `.`; for `mysql`, the words `system`, `source`, `tee`, `pager`, `edit` or
-   `delimiter`, case-insensitive;
-6. an unterminated comment or quote.
+1. any backslash in the text;
+2. for `sqlite3`, a line whose first non-blank character is `.`;
+3. for `mysql`, the words `system`, `source`, `tee`, `pager`, `edit` or
+   `delimiter`, case-insensitive.
 
-The rules apply to the whole text, including the inside of strings. Otherwise:
+The inline SQL is found by the parser of the destructive-statement guard
+(`parseSqlInputs`). A SQL argument with a shell expansion, or written as several
+glued shell words, keeps the generic analysis. The destructive-statement
+classification is untouched.
 
-- `stripSqlBlockComments` in `src/rules/data-store.ts` replaces each block
-  comment with a space. String literals, quoted identifiers and, for `psql`
-  only, `$tag$` bodies are copied verbatim. Only PostgreSQL comments nest.
-- The inline SQL is found by the parser of the destructive-statement guard
-  (`parseSqlInputs`), so every option form behaves the same in both guards.
-- A SQL argument written as several glued shell words, or containing a shell
-  expansion, keeps the generic analysis. So does text with no block comment.
-
-The destructive-statement classification is untouched.
+Earlier revisions removed the comment text. Two reviews found clients that read
+a `/*` differently from the guard, which hid executed SQL from the scan.
 
 ## Consequences
 
 - `psql -c "/* x */ SELECT 1"`, `mysql -e "SELECT 1 /* note */"` and
   `sqlite3 app.db "/* c */ SELECT 1"` are allowed by the workdir guard.
-- Paths outside comments stay blocked, e.g.
+- Paths stay blocked wherever they are written, e.g.
   `psql -c "/* c */ COPY t TO '/etc/x'"` and `sqlite3 app.db ".read /etc/x.sql"`.
 - `psql -c "/* x */ DROP TABLE t"` stays blocked by the data-store guard.
 - SQL files and heredocs are unchanged: their content is not path-scanned.
 
 ### Accepted cost
 
-SQL that combines a block comment with one of the ambiguous forms stays a false
-positive, e.g. `psql -c "SELECT 1; -- note /* x */"` or a `mysql` query with a
-column named `source`.
+A comment that mentions an outside path (`/* see /etc/x */`) stays blocked, as
+does SQL that combines a block comment with one of the directive forms.
+
+### Open problems
+
+- `src/tokenizer.ts` drops backslashes inside double quotes, so rule 1 does not
+  see them: `psql -c "\! rm -rf /* */"` is allowed. It is fixed by the tokenizer
+  change of #115; PR #119 must not be merged before the branch includes it.
+- SQL that runs a shell command from a string is not a directive under these
+  rules: `psql -c "COPY (SELECT 1) TO PROGRAM 'rm -rf /* */'"` is allowed,
+  although it is blocked without this change. Not yet decided.
 
 ### Known limitations
 

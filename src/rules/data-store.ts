@@ -41,7 +41,7 @@ function isWordChar(ch: string | undefined): boolean {
 	return ch !== undefined && /[A-Za-z0-9_$]/.test(ch);
 }
 
-/** Index after the quoted run starting at `text[start]` (`''`/`""` escapes; backslash escapes in MySQL mode), or -1 if unterminated. */
+/** Index after the quoted run starting at `text[start]` (`''`/`""` escapes; backslash escapes in MySQL mode). */
 function skipQuoted(text: string, start: number, mysql: boolean): number {
 	const quote = text[start]!;
 	let j = start + 1;
@@ -60,10 +60,11 @@ function skipQuoted(text: string, start: number, mysql: boolean): number {
 		}
 		j++;
 	}
-	return -1;
+	return text.length;
 }
 
-function blockCommentEnd(text: string, start: number, nested: boolean): number {
+/** Index after the block comment starting at `text[start]`; PostgreSQL comments nest, MySQL ones do not. */
+function skipBlockComment(text: string, start: number, nested: boolean): number {
 	let depth = 1;
 	let j = start + 2;
 	while (j < text.length) {
@@ -78,7 +79,7 @@ function blockCommentEnd(text: string, start: number, nested: boolean): number {
 			j++;
 		}
 	}
-	return -1;
+	return text.length;
 }
 
 function skipToLineEnd(text: string, start: number): number {
@@ -115,12 +116,10 @@ function neutraliseSql(text: string, mysql: boolean): string {
 			conditionalComments--;
 			out += " ";
 		} else if (ch === "/" && next === "*") {
-			const end = blockCommentEnd(text, i, !mysql);
-			i = end < 0 ? text.length : end;
+			i = skipBlockComment(text, i, !mysql);
 			out += " ";
 		} else if (ch === "'" || ch === '"' || ch === "`") {
-			const end = skipQuoted(text, i, mysql);
-			i = end < 0 ? text.length : end;
+			i = skipQuoted(text, i, mysql);
 			out += " ";
 		} else if (ch === "$" && !isWordChar(text[i - 1])) {
 			const tag = /^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/.exec(text.slice(i));
@@ -130,43 +129,6 @@ function neutraliseSql(text: string, mysql: boolean): string {
 			out += ch;
 			i++;
 		}
-	}
-	return out;
-}
-
-function isAmbiguousSql(text: string, client: string): boolean {
-	if (/--|\\|\/\*M?!/.test(text)) return true;
-	if (client === "mysql") return /#|\b(?:system|source|tee|pager|edit|delimiter)\b/i.test(text);
-	if (client === "sqlite3") return text.includes("[") || /^\s*\./m.test(text);
-	return false;
-}
-
-export function stripSqlBlockComments(text: string, client: string): string {
-	if (isAmbiguousSql(text, client)) return text;
-	const postgres = client === "psql";
-	let out = "";
-	let i = 0;
-	while (i < text.length) {
-		const ch = text[i]!;
-		let end = i + 1;
-		if (ch === "'" || ch === '"' || ch === "`") {
-			end = skipQuoted(text, i, false);
-		} else if (postgres && ch === "$" && !/[\p{L}\p{M}\p{N}_$]/u.test(text[i - 1] ?? "")) {
-			const tag = /^\$(?:[\p{L}_][\p{L}\p{M}\p{N}_]*)?\$/u.exec(text.slice(i));
-			if (tag !== null) {
-				const close = text.indexOf(tag[0], i + tag[0].length);
-				end = close < 0 ? -1 : close + tag[0].length;
-			}
-		} else if (ch === "/" && text[i + 1] === "*") {
-			end = blockCommentEnd(text, i, postgres);
-			if (end < 0) return text;
-			out += " ";
-			i = end;
-			continue;
-		}
-		if (end < 0) return text;
-		out += text.slice(i, end);
-		i = end;
 	}
 	return out;
 }

@@ -27,7 +27,7 @@ import {
 import { hasBraceList, hasGlobMagic, hasShellVariable } from "./glob";
 import { isExpandableToken, isGluedToPrevious, joinedWord, resetExpandableTokens, sliceTokens } from "../tokenizer";
 import { classifyProgramOperands, extractProgramLiterals, type ProgramLanguage } from "./program-operands";
-import { collectSqlInlineInputs, stripSqlBlockComments } from "./data-store";
+import { collectSqlInlineInputs } from "./data-store";
 import { isRunAsCommand } from "../cwd-tracking";
 import { isAbsolute } from "node:path";
 import {
@@ -687,10 +687,21 @@ const CDPATH_ASSIGNMENT = /^CDPATH\+?=/;
 /** A quoted command string that changes directory: `cd ..`, `x; cd ..`, `then cd ..`. */
 const RUNS_CD = /(?:^|[;&|({]\s*|\b(?:then|do|else|eval|builtin|command)\s+)(?:cd|pushd)(?:\s|$)/;
 
+const SQL_COMMENT_MARKERS = /\/\*|\*\//g;
+const GLUED_SQL_OPTION = /^--?[A-Za-z][\w-]*=?$/;
+
+function blankSqlCommentMarkers(sql: string, client: string): string {
+	const mayRunDirective =
+		sql.includes("\\") ||
+		(client === "sqlite3" && /^\s*\./m.test(sql)) ||
+		(client === "mysql" && /\b(?:system|source|tee|pager|edit|delimiter)\b/i.test(sql));
+	return mayRunDirective ? sql : sql.replace(SQL_COMMENT_MARKERS, " ");
+}
+
 function isWholeSqlWord(tokens: string[], i: number): boolean {
 	if (isGluedToPrevious(tokens, i + 1)) return false;
 	const previous = tokens[i - 1] ?? "";
-	return !isGluedToPrevious(tokens, i) || previous.startsWith("-") || previous === "<";
+	return !isGluedToPrevious(tokens, i) || GLUED_SQL_OPTION.test(previous) || previous === "<";
 }
 
 function checkCommandTokens(
@@ -803,7 +814,7 @@ function checkCommandTokens(
 
 		const sqlInline = sqlInlineIndices.get(i);
 		if (sqlInline !== undefined && !isExpandableToken(sqlInline.text) && isWholeSqlWord(tokens, i)) {
-			const text = stripSqlBlockComments(sqlInline.text, sqlInline.client);
+			const text = blankSqlCommentMarkers(sqlInline.text, sqlInline.client);
 			if (text !== sqlInline.text) {
 				const result = forEachCwd((candidate) => checkCommandWorkdir(text, candidate, depth + 1));
 				if (result.dangerous) return result;
