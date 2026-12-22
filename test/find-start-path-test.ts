@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { checkTokens } from "../src/checker";
+import { checkCommand, checkTokens } from "../src/checker";
+import { runCheckCases } from "./helpers";
 
 async function main(): Promise<void> {
 	const root = "/home/user/projects/demo";
@@ -44,6 +45,24 @@ async function main(): Promise<void> {
 				.dangerous,
 			true,
 		);
+
+		runCheckCases([
+			{ command: "find . \\( -name a \\) -print", expectBlocked: false },
+			{ command: "find . \\( -path ./node_modules -prune \\) -o -name '*.ts' -print", expectBlocked: false },
+			{ command: "find src \\( -name a -o -name b \\) -exec cat {} +", expectBlocked: false },
+			{ command: "find src \\( -name a -o -name b \\) -exec cat {} \\;", expectBlocked: false },
+			{ command: "find src '(' -name a -o -name b ')' -exec cat {} +", expectBlocked: false },
+			{ command: "find src \"(\" -name a -o -name b \")\" -exec cat {} +", expectBlocked: false },
+			{ command: "find src \\( -name a \\) \\( -name b \\) -print", expectBlocked: false },
+			{ command: "find src \\( \\( -name a -o -name b \\) -a -type f \\) -print", expectBlocked: false },
+			{ command: "find src \\( -name a \\) -print0 | xargs -0 grep x", expectBlocked: false },
+			{ command: "find /etc \\( -name a \\) -print", expectBlocked: true },
+			{ command: "find src \\( -name a \\) -exec rm -rf /etc {} +", expectBlocked: true },
+			{ command: "find .. \\( -name a \\) -delete", expectBlocked: true },
+			{ command: "cd /etc && find . \\( -name a \\) -print", expectBlocked: true },
+			{ command: "(cd /etc; find . -name a -delete)", expectBlocked: true },
+			{ command: "find src \\( -name a \\) ; rm -rf /etc", expectBlocked: true },
+		], (command) => checkCommand(command, root));
 
 		console.log("find start path tests passed");
 	}

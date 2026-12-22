@@ -32,7 +32,7 @@ import {
 	parseCdOperands,
 } from "../cwd-tracking";
 import { hasBraceList, hasGlobMagic, hasShellVariable } from "./glob";
-import { hasUncertainOperators, isExpandableToken, isGluedToPrevious, joinedWord, resetExpandableTokens, sliceTokens } from "../tokenizer";
+import { hasUncertainOperators, isExpandableToken, isGluedToPrevious, isShellOperator, joinedWord, resetExpandableTokens, sliceTokens } from "../tokenizer";
 import { classifyProgramOperands, extractProgramLiterals, isClassifiedToolCommand, interpreterLanguage, RUNS_CD, type ProgramLanguage } from "./program-operands";
 import { collectSqlInlineInputs } from "./data-store";
 import { isAbsolute } from "node:path";
@@ -557,13 +557,19 @@ function findPlaceholderCandidates(
 	while (j < tokens.length && tokens[j]?.startsWith("-")) j++;
 	const skippedLeadingDash = j > findIndex + 1;
 	const startPaths: string[] = [];
-	while (j < tokens.length && !tokens[j]!.startsWith("-") && !SHELL_OPERATORS.has(tokens[j]!)) {
+	while (
+		j < tokens.length &&
+		!tokens[j]!.startsWith("-") &&
+		tokens[j] !== "(" &&
+		tokens[j] !== ")" &&
+		!isShellOperator(tokens, j)
+	) {
 		startPaths.push(tokens[j]!);
 		j++;
 	}
 	const roots = startPaths.length === 0 || skippedLeadingDash ? [...startPaths, "."] : startPaths;
 	const placeholderIndices: number[] = [];
-	for (; j < tokens.length && !SHELL_OPERATORS.has(tokens[j]!); j++) {
+	for (; j < tokens.length && !isShellOperator(tokens, j); j++) {
 		if (!FIND_EXEC_FLAGS.has(tokens[j]!)) continue;
 		let end = j + 1;
 		while (end < tokens.length && !["\\;", "+", ";"].includes(tokens[end]!)) {
@@ -973,15 +979,19 @@ const COMMAND_WORD_PREFIXES: ReadonlySet<string> = new Set([
 	"!",
 ]);
 
+function isSimpleCommandSeparator(tokens: readonly string[], index: number): boolean {
+	return COMMAND_SEPARATORS.has(tokens[index]!) && isShellOperator(tokens, index);
+}
+
 function simpleCommandStart(tokens: readonly string[], index: number): number {
 	let start = index;
-	while (start > 0 && !COMMAND_SEPARATORS.has(tokens[start - 1]!) && tokens[start - 1] !== ">" && tokens[start - 1] !== ">>") start--;
+	while (start > 0 && !isSimpleCommandSeparator(tokens, start - 1) && tokens[start - 1] !== ">" && tokens[start - 1] !== ">>") start--;
 	return start;
 }
 
 function simpleCommandEnd(tokens: readonly string[], index: number): number {
 	let end = index;
-	while (end < tokens.length && !COMMAND_SEPARATORS.has(tokens[end]!)) end++;
+	while (end < tokens.length && !isSimpleCommandSeparator(tokens, end)) end++;
 	return end;
 }
 

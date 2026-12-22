@@ -49,7 +49,19 @@ export function isAttachedValue(tokens: readonly string[], index: number): boole
 /** Per token array: indices of tokens written right after the previous one, with no whitespace or operator between (`.'.'`). */
 const gluedTokens = new WeakMap<readonly string[], Set<number>>();
 
+const escapedOrQuotedOperators = new WeakMap<readonly string[], Set<number>>();
+
 const uncertainOperators = new WeakSet<readonly string[]>();
+
+export function isEscapedOrQuotedOperator(tokens: readonly string[], index: number): boolean {
+	return escapedOrQuotedOperators.get(tokens)?.has(index) ?? false;
+}
+
+export function isShellOperator(tokens: readonly string[], index: number): boolean {
+	const token = tokens[index]!;
+	if (!SHELL_OPERATORS.has(token)) return false;
+	return !((token === "(" || token === ")") && isEscapedOrQuotedOperator(tokens, index));
+}
 
 export function hasUncertainOperators(tokens: readonly string[]): boolean {
 	return uncertainOperators.has(tokens);
@@ -75,12 +87,13 @@ export function joinedWord(tokens: readonly string[], index: number): { word: st
 }
 
 /** `tokens.slice(start)`, keeping the attached-value and glued-token information of the source array. */
-export function sliceTokens(tokens: readonly string[], start: number): string[] {
-	const result = tokens.slice(start);
-	for (const map of [attachedValues, gluedTokens]) {
+export function sliceTokens(tokens: readonly string[], start: number, end?: number): string[] {
+	const result = tokens.slice(start, end);
+	const limit = end ?? tokens.length;
+	for (const map of [attachedValues, gluedTokens, escapedOrQuotedOperators]) {
 		const source = map.get(tokens);
 		if (source !== undefined) {
-			map.set(result, new Set([...source].filter((index) => index >= start).map((index) => index - start)));
+			map.set(result, new Set([...source].filter((index) => index >= start && index < limit).map((index) => index - start)));
 		}
 	}
 	return result;
@@ -108,6 +121,8 @@ export function tokenize(input: string): string[] {
 	attachedValues.set(tokens, attached);
 	const glued = new Set<number>();
 	gluedTokens.set(tokens, glued);
+	const escapedOrQuoted = new Set<number>();
+	escapedOrQuotedOperators.set(tokens, escapedOrQuoted);
 	let current = "";
 	let i = 0;
 	/** Whether the last pushed token ends exactly at `input[i]`. */
@@ -119,7 +134,10 @@ export function tokenize(input: string): string[] {
 			if (/`|\$[({]/.test(current)) expandableTokens.add(current);
 			if (SHELL_VARIABLE.test(current)) variableTokens.add(current);
 			if (currentGlued) glued.add(tokens.length);
-			if (SHELL_OPERATORS.has(current)) uncertainOperators.add(tokens);
+			if (SHELL_OPERATORS.has(current)) {
+				escapedOrQuoted.add(tokens.length);
+				uncertainOperators.add(tokens);
+			}
 			tokens.push(current);
 			current = "";
 			return true;
@@ -239,7 +257,10 @@ export function tokenize(input: string): string[] {
 			if (expands) expandableTokens.add(value);
 			if (variable) variableTokens.add(value);
 			if (adjacent) glued.add(tokens.length);
-			if (SHELL_OPERATORS.has(value)) uncertainOperators.add(tokens);
+			if (SHELL_OPERATORS.has(value)) {
+				escapedOrQuoted.add(tokens.length);
+				uncertainOperators.add(tokens);
+			}
 			tokens.push(value);
 			adjacent = true;
 			continue;
