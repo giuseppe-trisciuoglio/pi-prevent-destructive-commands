@@ -533,6 +533,12 @@ case_("p4 -Gx //etc/passwd files", true, "unknown grouped global option");
 case_("p4 -F %x% -x //etc/passwd files", true, "unknown global option before -x");
 case_('p4 -"x" //etc/passwd files', true, "glued quoted global option");
 case_('p4 print -"o" //etc/x //depot/x.c', true, "glued quoted output option");
+case_("p4 edit //depot/x.c && echo ok", false, "depot spec before a trailing operator");
+case_("p4 files //depot/... | head", false, "depot spec in a pipeline");
+case_('p4 edit //depot/x.c; p4 submit -d "x"', false, "depot spec before a semicolon and another p4 command");
+case_("p4 files //depot/... > out.txt", false, "depot spec with a trailing redirect");
+case_("p4 edit //depot/a && p4 edit //depot/b", false, "depot specs in two p4 commands");
+case_('p4 -"x" //etc/passwd files && p4 edit //depot/x.c', true, "non-plain first p4 command stays blocked");
 
 const READ_PASSWD = `require("fs").readFileSync("/etc/passwd")`;
 case_(`node --eval='${READ_PASSWD}'`, true, "node --eval= split program is scanned");

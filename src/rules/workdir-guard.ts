@@ -417,13 +417,19 @@ export function collectPerforceDepotSpecIndices(tokens: string[]): Set<number> {
 	let inGlobalOptions = false;
 	let skipNext = false;
 	let plain = true;
+	let current = new Set<number>();
+	const commitCurrent = () => {
+		if (plain) for (const index of current) indices.add(index);
+		current = new Set<number>();
+		plain = true;
+	};
 	for (let i = 0; i < tokens.length; i++) {
 		const token = tokens[i]!;
 		if (SHELL_OPERATORS.has(token)) {
+			commitCurrent();
 			inPerforce = false;
 			inGlobalOptions = false;
 			skipNext = WRITE_REDIRECT_OPERATORS.has(token) || token === "<";
-			if (plain && !inPerforce) indices.clear();
 			continue;
 		}
 		if (skipNext) {
@@ -432,6 +438,7 @@ export function collectPerforceDepotSpecIndices(tokens: string[]): Set<number> {
 		}
 		if (!inPerforce) {
 			if (token === "p4" && isCommandPosition(tokens, i)) {
+				commitCurrent();
 				inPerforce = true;
 				inGlobalOptions = true;
 			}
@@ -447,14 +454,13 @@ export function collectPerforceDepotSpecIndices(tokens: string[]): Set<number> {
 			!token.startsWith("--") &&
 			PERFORCE_GLOBAL_VALUE_OPTIONS.has(token.slice(0, 2));
 		if (attachedGlobalValue) continue;
-		if (token.startsWith("-") && !token.startsWith("--") && token.length > 2 && !token.includes("=")) {
-			const cluster = token.slice(1);
-			if (cluster.includes("o") || cluster.includes("O")) skipNext = true;
-			if (cluster.includes("o") || cluster.includes("O")) {
-				continue;
-			}
-		}
-		if (OUTPUT_OPTION_FLAGS.has(token)) {
+		const outputCluster =
+			token.startsWith("-") &&
+			!token.startsWith("--") &&
+			token.length > 2 &&
+			!token.includes("=") &&
+			/[oO]/.test(token.slice(1));
+		if (OUTPUT_OPTION_FLAGS.has(token) || outputCluster) {
 			skipNext = true;
 			continue;
 		}
@@ -470,11 +476,11 @@ export function collectPerforceDepotSpecIndices(tokens: string[]): Set<number> {
 			plain = false;
 		}
 		const { word, end } = joinedWord(tokens, i);
-		if (!inGlobalOptions && plain && word.startsWith("//")) {
-			for (let k = i; k < end; k++) indices.add(k);
+		if (!inGlobalOptions && word.startsWith("//")) {
+			for (let k = i; k < end; k++) current.add(k);
 		}
 	}
-	if (!plain) indices.clear();
+	commitCurrent();
 	return indices;
 }
 

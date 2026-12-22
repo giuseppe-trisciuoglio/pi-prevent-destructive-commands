@@ -27,10 +27,26 @@ operator.
 
 The decision is taken on the whole shell word, so a glued fragment that
 starts with `//` does not exempt a word that begins differently
-(`p4 add src"//../../../../etc/passwd"` stays blocked). A word holding a
-command substitution is never exempted, including a substitution whose
-opening backtick sits in an earlier token of the same command
-(`p4 edit \`cat //etc/passwd\`` stays blocked).
+(`p4 add src"//../../../../etc/passwd"` stays blocked). Plainness is decided
+per `p4` command: a plain command's specs stay exempt even when a command
+follows it (`p4 edit //depot/x.c && echo ok`), while a non-plain command's
+specs are dropped without affecting a later plain one.
+
+The exemption does not track where a substitution opens or closes; that
+pairing can be fooled. Instead the whole command line must be plain where
+substitutions are concerned, and each `p4` command must be plain where its
+options are concerned:
+
+- no token anywhere on the line contains a backtick or `$(`, quoted or not,
+  and `eval` does not run in it;
+- no option word of the `p4` command is written with glued quoted segments
+  (`-"x"`);
+- every global option before the subcommand is a known one (value options
+  `-b -c -C -d -H -L -p -P -Q -r -u -v -x -z`, or the boolean `-G -V -s -t -a -h`);
+  an unknown one (`-F`, `-Gx`) makes that command's specs non-exempt.
+
+Accepted cost: a depot spec next to a harmless substitution stays blocked,
+as on `main`.
 
 Local path operands of `p4` are still checked: `p4 add /etc/x` and
 `p4 edit ../x.c` stay blocked. A `//...` operand of any other command is
