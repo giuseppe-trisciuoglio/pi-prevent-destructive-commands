@@ -1,7 +1,3 @@
-/**
- * Tests for shell comments (issue #160): `src/comments.ts` and the two command guards.
- */
-
 import { checkCommand } from "../src/checker";
 import { removeCertainComments, removeComments } from "../src/comments";
 import { checkCommandWorkdir } from "../src/rules/workdir-guard";
@@ -108,6 +104,50 @@ runCheckCases(
 	[...reviewCases, ...nestedQuoteForms.map((command) => ({ command, expectBlocked: true }))],
 	either,
 );
+
+const joinedWordCases: CheckCase[] = [
+	{ command: "bash -c 'echo '\\''a'\\''; git reset --hard'", expectBlocked: true },
+	{ command: `bash -c 'echo '"'"'a'"'"'; git reset --hard'`, expectBlocked: true },
+	{ command: "bash -c '# don'\\''t\ngit reset --hard'", expectBlocked: true, note: "a split script with a comment and a newline" },
+	{ command: "sh -c 'echo '\\''a'\\''; docker compose down -v'", expectBlocked: true },
+	{ command: "eval 'echo '\\''a'\\''; git reset --hard'", expectBlocked: true },
+	{ command: "su -c 'echo '\\''a'\\''; git reset --hard'", expectBlocked: true },
+	{ command: "npx -c 'echo '\\''a'\\''; git reset --hard'", expectBlocked: true },
+	{ command: "trap 'echo '\\''a'\\''; git reset --hard' EXIT", expectBlocked: true },
+	{ command: "parallel 'echo '\\''a'\\''; git reset --hard'", expectBlocked: true },
+	{ command: "watch 'echo '\\''a'\\''; git reset --hard'", expectBlocked: true },
+	{ command: "strace 'echo '\\''a'\\''; git reset --hard'", expectBlocked: true },
+	{ command: "ltrace 'echo '\\''a'\\''; git reset --hard'", expectBlocked: true },
+	{ command: "bash <<< 'echo '\\''a'\\''; git reset --hard'", expectBlocked: true },
+	{ command: "bash -c 'echo '\\''a'\\''; rm -rf /etc'", expectBlocked: true },
+	{ command: "bash -c \"bash -c 'echo '\\''a'\\''; git reset --hard'\"", expectBlocked: true, note: "nested bash -c" },
+	{ command: "bash -c 'echo '\\''a'\\''\ngit reset --hard'", expectBlocked: true, note: "multi-line script" },
+	{ command: "bash -c 'echo '\\''a'\\''; ls'", expectBlocked: false },
+	{ command: "bash -c 'echo it'\\''s'", expectBlocked: false },
+	{ command: "bash -c 'grep '\\''git reset --hard'\\'' notes.md'", expectBlocked: false },
+	{ command: "bash -c 'echo it'\\''s; git reset --hard'", expectBlocked: false, note: "a bash syntax error runs nothing, so it keeps the verdict of main" },
+	{ command: "watch 'ls'", expectBlocked: false },
+];
+
+runCheckCases(joinedWordCases, either);
+
+for (const destructive of DESTRUCTIVE) {
+	for (const form of [
+		(command: string) => `bash -c 'echo '\''a'\''; ${command}`,
+		(command: string) => `bash -c 'echo '"'"'a'"'"'; ${command}`,
+		(command: string) => `bash -c '# don'\''t\n${command}`,
+		(command: string) => `sh -c 'echo '\''a'\''; ${command}`,
+		(command: string) => `eval 'echo '\''a'\''; ${command}`,
+		(command: string) => `su -c 'echo '\''a'\''; ${command}`,
+		(command: string) => `npx -c 'echo '\''a'\''; ${command}`,
+		(command: string) => `trap 'echo '\''a'\''; ${command}' EXIT`,
+		(command: string) => `parallel 'echo '\''a'\''; ${command}`,
+		(command: string) => `watch 'echo '\''a'\''; ${command}`,
+		(command: string) => `bash <<< 'echo '\''a'\''; ${command}`,
+	]) {
+		check(`joined word blocks ${destructive}`, either(form(destructive)).dangerous, true);
+	}
+}
 
 const tableAndLoopCases: CheckCase[] = [
 	{ command: "# don't do this\ngit reset --hard", expectBlocked: true },
