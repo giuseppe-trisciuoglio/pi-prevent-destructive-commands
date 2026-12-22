@@ -84,6 +84,58 @@ runCheckCases(workdirBlocked, (command) => checkCommandWorkdir(command, CWD));
 runCheckCases(destructiveAllowed, (command) => checkCommand(command, CWD, 0, CWD));
 runCheckCases(destructiveBlocked, (command) => checkCommand(command, CWD, 0, CWD));
 
+type Wrap = (script: string, quote: string) => string;
+
+const nestedShells: Wrap[] = [
+	(script, quote) => `bash -c ${quote}${script}${quote}`,
+	(script, quote) => `sudo bash -c ${quote}${script}${quote}`,
+	(script, quote) => `timeout 5 bash -c ${quote}${script}${quote}`,
+	(script, quote) => `docker exec c sh -c ${quote}${script}${quote}`,
+	(script, quote) => `find . -exec sh -c ${quote}${script}${quote} \\;`,
+	(script, quote) => `ls | xargs sh -c ${quote}${script}${quote}`,
+	(script, quote) => `bash <<${quote === "'" ? "'EOF'" : "EOF"}\n${script}\nEOF`,
+];
+
+const textRunners: Wrap[] = [
+	(script, quote) => `eval ${quote}${script}${quote}`,
+	(script, quote) => `echo ${quote}${script}${quote} | bash`,
+];
+
+const destructiveScripts = ["for d in build dist; do rm -rf $d/*; done", "for d in build dist; do rm -rf ./$d; done"];
+
+function wrapped(wraps: Wrap[]): CheckCase[] {
+	return destructiveScripts.flatMap((script) =>
+		wraps.flatMap((wrap) => ['"', "'"].map((quote) => ({ command: wrap(script, quote), expectBlocked: true }))),
+	);
+}
+
+const nestedDestructive: CheckCase[] = [
+	...wrapped(nestedShells),
+	{ command: "bash <<EOF\nfor f in a b; do rm -rf $f/x; done\nEOF", expectBlocked: true },
+];
+
+const nestedWorkdir: CheckCase[] = [
+	...wrapped(textRunners),
+	{ command: "git submodule foreach \"for d in build dist; do rm -rf $d/*; done\"", expectBlocked: true },
+	{ command: "ssh h \"for d in build dist; do rm -rf $d/*; done\"", expectBlocked: true },
+	{ command: "bash -c \"for d in build dist; do cat $d/x; done\"", expectBlocked: true },
+	{ command: "bash -c \"for d in build dist; do mv $d/x y; done\"", expectBlocked: true },
+	{ command: "bash -c \"for d in build dist; do echo x > $d/x; done\"", expectBlocked: true },
+	{ command: "for i in 1 2; do ((i++)); cat docs/$i/x; done", expectBlocked: true },
+	{ command: "for i in 1 2; do (( i *= 2 )); cat docs/$i/x; done", expectBlocked: true },
+	{ command: "for i in 1 2; do ((--i)); rm -rf dist/$i; done", expectBlocked: true },
+	{ command: "set-d() { f=..; }; for f in a b; do set-d; cat docs/$f/../x; done", expectBlocked: true },
+];
+
+const expandedByTheLoop: CheckCase[] = [{ command: "for f in a b; do bash -c \"cat docs/$f\"; done", expectBlocked: false }];
+
+runCheckCases(nestedDestructive, (command) => checkCommandWorkdir(command, CWD));
+runCheckCases(nestedDestructive, (command) => checkCommand(command, CWD, 0, CWD));
+runCheckCases(nestedWorkdir, (command) => checkCommandWorkdir(command, CWD));
+runCheckCases(expandedByTheLoop, (command) => checkCommandWorkdir(command, CWD));
+runCheckCases(expandedByTheLoop, (command) => checkCommand(command, CWD, 0, CWD));
+runCheckCases(workdirAllowed, (command) => checkCommand(command, CWD, 0, CWD));
+
 const escapeReason = checkCommandWorkdir("for f in etc; do cat /$f/passwd; done", CWD).reason;
 check("workdir block names the loop value", escapeReason.includes('f="etc"'), true);
 
@@ -111,9 +163,9 @@ check(
 	true,
 );
 check(
-	"a loop inside a nested shell is analysed per value",
+	"a loop inside a nested shell keeps the present verdict",
 	checkCommandWorkdir("bash -c 'for f in a b; do cat docs/$f.png; done'", CWD).dangerous,
-	false,
+	true,
 );
 check(
 	"source in another command line does not affect the loop",

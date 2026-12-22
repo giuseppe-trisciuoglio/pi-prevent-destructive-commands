@@ -1998,7 +1998,7 @@ function checkCommandTokens(
 
 export function checkCommandWorkdir(command: string, cwd: string, depth = 0): CheckResult {
 	const present = analyzeCommandWorkdir(command, cwd, depth);
-	if (!present.dangerous) return present;
+	if (depth > 0 || !present.dangerous) return present;
 	return resolveLoopValues(command, present, (candidate) => analyzeCommandWorkdir(candidate, cwd, depth));
 }
 

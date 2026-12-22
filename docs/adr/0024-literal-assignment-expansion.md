@@ -52,7 +52,8 @@ The binding is refused, and the previous verdict kept, when the body or any
 text run from it may change the loop variable or the directory: an assignment
 to the loop variable, `read`, `eval`, `unset`, `export`, `local`, `declare`,
 `printf -v`, `mapfile`, `source`, `.`, `getopts`, `select`, `wait -p`, an
-arithmetic command, a function definition, another loop with the same name,
+arithmetic command (any `((`), a function definition with any name, another
+loop with the same name,
 `cd`, `pushd` or `popd`. A function definition (`NAME ()` or `function NAME`),
 `alias`, `trap`, `eval` or `enable` at a command position anywhere on the
 command line also refuses the binding, since text defined before the loop can
@@ -64,11 +65,22 @@ a loop header inside quotes or comments, command substitution, backticks,
 heredocs, `case`/`select` in the region, and unbalanced quoting. After
 `done`, `NAME` is unknown again and the previous verdict stays. Loops are
 recognised wherever they appear in command position: inside `if`, groups,
-subshells, after other commands, and across several lines; a loop inside a
-single-quoted `bash -c '...'` script is resolved by the nested analysis of
-that script, where the quotes are already gone.
+subshells, after other commands, and across several lines.
+
+Loops are resolved only at the top level of the command line (depth 0 in both
+guards). Any text analysed as a nested command (`bash -c`, `eval`, `ssh`, a
+heredoc fed to a shell, `echo ... | bash`, `find -exec sh -c`, ...) keeps the
+previous verdict, whatever its quotes. In `bash -c "for d in build; do rm -rf
+$d/*; done"` the outer shell expands `$d` before the inner loop exists, and the
+analysis of the nested text cannot tell which shell expands a reference. A
+top-level loop still replaces its variable inside a nested script that the
+outer shell expands: `for f in a b; do bash -c "cat docs/$f"; done`.
 
 ## Consequences
+
+- A loop written inside a nested command stays blocked when the previous
+  analysis blocks it, even where it would be safe:
+  `bash -c 'for f in a b; do cat docs/$f; done'`.
 
 - Literal same-command paths with suffixes work for reads, writes and `cd`
   tracking, and the expanded value receives the normal boundary validation.
@@ -82,3 +94,21 @@ that script, where the quotes are already gone.
   quoting analysis remain blocked conservatively.
 - Bare literal write targets are now actually checked, closing the previous
   gap where a bare variable avoided path recognition.
+
+## Known limits
+
+These can only be written on purpose, and the same thing is already allowed
+with a plain assignment:
+
+| Form inside a loop | Already allowed as |
+|---|---|
+| `r=read; for f in a b; do $r f; ...` | `r=read; f=a; $r f; cat docs/$f/x` |
+| `for f in a b; do f[0]=..; cat docs/$f/../x; done` | `f=a; f[0]=..; cat docs/$f/../x` |
+| `for f in a b; do exec {f}>o; ...`, `coproc f { cat; }` | the same after `f=a;` |
+| `IFS=:; for f in a:..; do cat docs/$f/../x; done` | `IFS=:; f=a:..; cat docs/$f/../x` |
+
+These harmless forms stay blocked, as before: `;` followed by a newline before
+`do`; any `$(...)` in the command, such as `$(basename $f)`; `out=dist/$f;
+rm -rf $out/x` in the body; two loops in sequence, whose value counts are
+multiplied against the limit; a list word that is itself an outside path
+(`for f in ..; do rm -rf dist/$f; done`).

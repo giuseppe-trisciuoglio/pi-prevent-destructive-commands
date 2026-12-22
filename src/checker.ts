@@ -87,7 +87,7 @@ export function checkCommand(
 	options: CheckerOptions = DEFAULT_CHECKER_OPTIONS,
 ): CheckResult {
 	const present = analyzeCommand(command, cwd, depth, boundaryCwd, options);
-	if (!present.dangerous) return present;
+	if (depth > 0 || !present.dangerous) return present;
 	return resolveLoopValues(command, present, (candidate) => analyzeCommand(candidate, cwd, depth, boundaryCwd, options));
 }
 

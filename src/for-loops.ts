@@ -8,6 +8,7 @@ const UNSAFE_WORD_CHARACTERS = /[$`*?[\]{}~]/;
 const BARE_REFERENCE = /^\$([A-Za-z_][A-Za-z0-9_]*)/;
 const ASSIGNMENT_TARGET = /^([A-Za-z_][A-Za-z0-9_]*)\+?=/;
 const FUNCTION_DEFINITION = /^[A-Za-z_][A-Za-z0-9_]*\(\)$/;
+const FUNCTION_NAME = /^[^\s$`'"=]+$/;
 const PRINTF_ASSIGNMENT_FLAG = /^-[A-Za-z]*v/;
 
 const MUTATING_WORDS: ReadonlySet<string> = new Set([
@@ -269,6 +270,7 @@ function bodyIsSound(
 	const words = flattenedWords(bodyTokens);
 	for (let index = 0; index < bodyTokens.length; index++) {
 		if (definesFunctionAt(bodyTokens, index)) return false;
+		if (opensArithmeticAt(bodyTokens, index)) return false;
 	}
 	for (let index = 0; index < words.length; index++) {
 		const word = words[index]!;
@@ -423,10 +425,16 @@ function definesFunctionAt(tokens: readonly ScanToken[], index: number): boolean
 	const token = tokens[index]!;
 	return (
 		token.kind === "word" &&
-		IDENTIFIER.test(token.text) &&
+		FUNCTION_NAME.test(token.text) &&
 		tokens[index + 1]?.kind === "operator" && tokens[index + 1]?.text === "(" &&
 		tokens[index + 2]?.kind === "operator" && tokens[index + 2]?.text === ")"
 	);
+}
+
+function opensArithmeticAt(tokens: readonly ScanToken[], index: number): boolean {
+	const token = tokens[index]!;
+	const next = tokens[index + 1];
+	return token.kind === "operator" && token.text === "(" && next?.text === "(" && next.start === token.end;
 }
 
 function rangeIsSound(tokens: readonly ScanToken[], from: number, to: number, words: ReadonlySet<string>): boolean {
