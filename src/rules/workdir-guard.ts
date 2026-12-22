@@ -7,14 +7,20 @@ import {
 } from "../command-analysis";
 import {
 	DELEGATION_COMMANDS,
+	FILE_READING_COMMANDS,
 	FIND_EXEC_FLAGS,
+	HEREDOC_EXECUTOR_COMMANDS,
 	MAX_NESTING_DEPTH,
 	PATH_SENSITIVE_COMMANDS,
+	POWER_COMMANDS,
+	SQL_CLIENT_COMMANDS,
 	SQL_CLIENTS,
 	QUOTED_COMMAND_WRAPPERS,
 	SHELL_COMMANDS,
 	SHELL_OPERATORS,
+	STRING_EXECUTOR_COMMANDS,
 	WRITE_REDIRECT_OPERATORS,
+	WRAPPER_COMMANDS,
 } from "../config";
 import {
 	type CwdState,
@@ -27,9 +33,10 @@ import {
 } from "../cwd-tracking";
 import { hasBraceList, hasGlobMagic, hasShellVariable } from "./glob";
 import { isExpandableToken, isGluedToPrevious, joinedWord, resetExpandableTokens, sliceTokens } from "../tokenizer";
-import { classifyProgramOperands, extractProgramLiterals, RUNS_CD, type ProgramLanguage } from "./program-operands";
+import { classifyProgramOperands, extractProgramLiterals, isClassifiedToolCommand, interpreterLanguage, RUNS_CD, type ProgramLanguage } from "./program-operands";
 import { collectSqlInlineInputs } from "./data-store";
 import { isAbsolute } from "node:path";
+import { COMMAND_SEPARATORS } from "../token-segments";
 import {
 	checkBraceExpansions,
 	isOutsideCwd,
@@ -833,6 +840,208 @@ function isWholeSqlWord(tokens: string[], i: number): boolean {
 	return !isGluedToPrevious(tokens, i) || GLUED_SQL_OPTION.test(previous) || previous === "<";
 }
 
+const TEXT_COMMANDS: ReadonlySet<string> = new Set(["echo", "printf"]);
+
+const TEXT_OPTION_FLAGS: ReadonlySet<string> = new Set([
+	"--title", "-t",
+	"--body", "-b",
+	"--notes", "-n",
+	"--message", "-m",
+	"--comment", "-c",
+	"--description", "-d",
+]);
+
+const GH_SUBCOMMANDS: ReadonlySet<string> = new Set([
+	"pr",
+	"issue",
+	"release",
+	"repo",
+	"label",
+]);
+
+const COMMAND_WORD_PREFIXES: ReadonlySet<string> = new Set([
+	"builtin",
+	"command",
+	"eval",
+	"exec",
+	"then",
+	"do",
+	"else",
+	"elif",
+	"if",
+	"while",
+	"until",
+	"{",
+	"!",
+]);
+
+function simpleCommandStart(tokens: readonly string[], index: number): number {
+	let start = index;
+	while (start > 0 && !COMMAND_SEPARATORS.has(tokens[start - 1]!) && tokens[start - 1] !== ">" && tokens[start - 1] !== ">>") start--;
+	return start;
+}
+
+function simpleCommandEnd(tokens: readonly string[], index: number): number {
+	let end = index;
+	while (end < tokens.length && !COMMAND_SEPARATORS.has(tokens[end]!)) end++;
+	return end;
+}
+
+function commandWordOf(tokens: readonly string[], start: number, end: number): number {
+	let j = start;
+	while (j < end) {
+		const word = tokens[j]!;
+		if (ASSIGNMENT_PREFIX.test(word)) {
+			j = joinedWord(tokens, j).end;
+			continue;
+		}
+		if (COMMAND_WORD_PREFIXES.has(word) || WRAPPER_COMMANDS.has(word)) {
+			j++;
+			continue;
+		}
+		break;
+	}
+	return j;
+}
+
+const SHELL_BUILTIN_COMMANDS: ReadonlySet<string> = new Set([
+	"cd", "pushd", "popd", "dirs",
+	"echo", "printf",
+	"test", "[", "true", "false",
+	"pwd", "export", "local", "declare", "typeset", "readonly",
+	"unset", "shift", "set", "umask", "ulimit",
+	"alias", "unalias", "type", "hash", "help",
+	"bg", "fg", "jobs", "kill", "wait",
+	"read", "getopts", "let", "return", "exit", "break", "continue",
+	"source", ".",
+	"eval", "exec", "trap",
+	"history", "fc",
+	"command", "builtin",
+	"for", "while", "until", "if", "then", "else", "elif", "fi", "do", "case", "esac", "select", "time",
+]);
+
+const DIRECTORY_COMMANDS: ReadonlySet<string> = new Set([
+	"ls", "dir", "tree", "du", "df", "stat", "file", "tar", "zip",
+	"rsync", "make", "chown", "chgrp", "chmod", "mount", "open", "code",
+]);
+
+const COMMAND_RUNNERS: ReadonlySet<string> = new Set(["doas", "busybox", "chroot"]);
+
+function isKnownCommandWord(word: string): boolean {
+	return (
+		COMMAND_RUNNERS.has(word) ||
+		DIRECTORY_COMMANDS.has(word) ||
+		FILE_READING_COMMANDS.has(word) ||
+		PATH_SENSITIVE_COMMANDS.has(word) ||
+		SHELL_COMMANDS.has(word) ||
+		SHELL_BUILTIN_COMMANDS.has(word) ||
+		HEREDOC_EXECUTOR_COMMANDS.has(word) ||
+		QUOTED_COMMAND_WRAPPERS.has(word) ||
+		DELEGATION_COMMANDS.has(word) ||
+		WRAPPER_COMMANDS.has(word) ||
+		STRING_EXECUTOR_COMMANDS.has(word) ||
+		POWER_COMMANDS.has(word) ||
+		SQL_CLIENT_COMMANDS.has(word) ||
+		TEXT_COMMANDS.has(word) ||
+		isClassifiedToolCommand(word) ||
+		interpreterLanguage(word) !== null
+	);
+}
+
+function hasLineShell(tokens: readonly string[]): boolean {
+	return tokens.some((token, k) => {
+		if (SHELL_COMMANDS.has(token) || token === "eval" || token === "source") return true;
+		if (token !== ".") return false;
+		const start = simpleCommandStart(tokens, k);
+		return commandWordOf(tokens, start, tokens.length) === k;
+	});
+}
+
+const LINE_CONTROL_WORDS: ReadonlySet<string> = new Set(["alias", "unalias", "function"]);
+
+function hasLineControlWord(tokens: readonly string[]): boolean {
+	return tokens.some((token) => LINE_CONTROL_WORDS.has(token));
+}
+
+function hasFunctionDefinition(tokens: readonly string[]): boolean {
+	for (let k = 0; k + 1 < tokens.length; k++) {
+		if (tokens[k] === "(" && tokens[k + 1] === ")") return true;
+	}
+	return false;
+}
+
+const LONE_SLASH_FORBIDDEN = /[;&|()<>{}\n]/;
+
+function hasLoneSlashStructure(word: string): boolean {
+	return LONE_SLASH_FORBIDDEN.test(word);
+}
+
+function simpleCommandHasExecutor(tokens: readonly string[], start: number, end: number): boolean {
+	for (let k = start; k < end; k++) {
+		if (STRING_EXECUTOR_COMMANDS.has(tokens[k]!)) return true;
+	}
+	return false;
+}
+
+function simpleCommandWord(tokens: readonly string[], start: number, end: number): { word: string; index: number } | null {
+	const wordIndex = commandWordOf(tokens, start, end);
+	if (wordIndex >= end) return null;
+	return { word: tokens[wordIndex]!, index: wordIndex };
+}
+
+function skipAssignments(tokens: readonly string[], start: number, end: number): number {
+	let j = start;
+	while (j < end && ASSIGNMENT_PREFIX.test(tokens[j]!)) j = joinedWord(tokens, j).end;
+	return j;
+}
+
+function isInsideSubstitution(tokens: readonly string[], index: number): boolean {
+	const captures: boolean[] = [];
+	for (let k = 0; k < index; k++) {
+		if (tokens[k] === "(") captures.push(/[$<>]$/.test(tokens[k - 1] ?? ""));
+		else if (tokens[k] === ")") captures.pop();
+	}
+	return captures.includes(true);
+}
+
+function precedingTextOption(tokens: readonly string[], headIndex: number, end: number, index: number): boolean {
+	if (tokens[headIndex] !== "gh") return false;
+	const subcommand = tokens[headIndex + 1];
+	if (headIndex + 1 >= end || !GH_SUBCOMMANDS.has(subcommand!)) return false;
+	const previous = tokens[index - 1] ?? "";
+	if (subcommand === "release" && previous === "-d") return false;
+	if (TEXT_OPTION_FLAGS.has(previous) && !SHELL_OPERATORS.has(previous)) return true;
+	for (const flag of TEXT_OPTION_FLAGS) {
+		if (previous === `${flag}=`) return true;
+		if (!flag.startsWith("--") && previous === flag) return true;
+	}
+	return false;
+}
+
+function isTextArgument(tokens: readonly string[], start: number, end: number, index: number): boolean {
+	const headIndex = skipAssignments(tokens, start, end);
+	const headWord = tokens[headIndex];
+	if (headWord !== undefined && TEXT_COMMANDS.has(headWord)) return true;
+	return precedingTextOption(tokens, headIndex, end, index);
+}
+
+function hasLoneSlashBetween(token: string): boolean {
+	const words = token.split(/\s+/).filter((word) => word.length > 0);
+	for (let k = 1; k + 1 < words.length; k++) {
+		if (words[k] === "/") return true;
+	}
+	return false;
+}
+
+function startsWithKnownCommand(token: string): boolean {
+	const first = token
+		.split(/\s+/)
+		.map((word) => word.replace(/["'\\]/g, ""))
+		.find((word) => word.length > 0 && word !== "!" && !ASSIGNMENT_PREFIX.test(word));
+	if (first === undefined) return false;
+	return isKnownCommandWord(first);
+}
+
 function checkCommandTokens(
 	tokens: string[],
 	cwd: string,
@@ -1221,6 +1430,29 @@ function checkCommandTokens(
 		}
 
 		if (/\s/.test(token) && (token.includes("/") || RUNS_CD.test(token.replace(/\\(.)/gs, "$1")))) {
+			const from = simpleCommandStart(tokens, i);
+			const to = simpleCommandEnd(tokens, i);
+			const joined = joinedWord(tokens, i);
+			const word = joined.word;
+			const hasExpansion = isExpandableToken(word) || word.includes("`") || /\$[A-Za-z_]/.test(word);
+			const piped = tokens.slice(to).some((item) => item === "|") || tokens.slice(from, i).some((item) => item === "|");
+			const redirectedOut = tokens.slice(from).some((item) => WRITE_REDIRECT_OPERATORS.has(item));
+			const outputSubs = depth > 0 || word.includes("$(") || word.includes("${") || isInsideSubstitution(tokens, i) || tokens.some((item, k) => k < i && isExpandableToken(item));
+			const executorHere = simpleCommandHasExecutor(tokens, from, to);
+			const lineShell = hasLineShell(tokens);
+			const lineControl = hasLineControlWord(tokens) || hasFunctionDefinition(tokens);
+			const disqualified = hasExpansion || executorHere || lineShell || lineControl || piped || redirectedOut || outputSubs;
+			const textArg = !disqualified && isTextArgument(tokens, from, to, i);
+			const headWord = simpleCommandWord(tokens, from, to);
+			const headAtStart = headWord !== null && headWord.index === from;
+			const loneSlashText = !disqualified && headAtStart && /\s/.test(word) && hasLoneSlashBetween(word) && !startsWithKnownCommand(word) && !hasLoneSlashStructure(word);
+			if (textArg) continue;
+			if (loneSlashText) {
+				const filtered = word.split(/\s+/).filter((part) => part !== "/").join(" ");
+				const r = checkNested(filtered);
+				if (r.dangerous) return r;
+				continue;
+			}
 			const r = checkNested(token);
 			if (r.dangerous) return r;
 			continue;
