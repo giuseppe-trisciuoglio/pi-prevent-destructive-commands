@@ -7,7 +7,7 @@
 
 import { tokenize } from "../src/tokenizer";
 import { checkTokens } from "../src/checker";
-import { type CheckCase, runCheckCases } from "./helpers";
+import { type CheckCase, check, finishTest, runCheckCases } from "./helpers";
 
 const CWD = "/home/user/projects/demo";
 
@@ -454,3 +454,11 @@ const cases: CheckCase[] = [
 ];
 
 runCheckCases(cases, (command) => checkTokens(tokenize(command), CWD));
+
+check('double-quoted backslash before slash is kept', tokenize('echo "a\\/b"'), ["echo", "a\\/b"]);
+check('double-quoted backslash before dot is kept', tokenize('echo "a\\.b"'), ["echo", "a\\.b"]);
+check('double-quoted escaped quote is a bare quote', tokenize('echo "\\""'), ["echo", '"']);
+check('double-quoted escaped backslash is a bare backslash', tokenize('echo "\\\\"'), ["echo", "\\"]);
+check('double-quoted escaped dollar is a bare dollar', tokenize('echo "\\$"'), ["echo", "$"]);
+check('double-quoted escaped backtick is a bare backtick', tokenize('echo "\\`"'), ["echo", "`"]);
+finishTest('smoke');

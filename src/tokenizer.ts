@@ -151,9 +151,16 @@ export function tokenize(input: string): string[] {
 		let expands = false;
 		while (i < input.length && input[i] !== quote) {
 			if (quote === '"' && input[i] === "\\" && i + 1 < input.length) {
-				if (input[i + 1] !== "\n") text += input[i + 1];
-				i += 2;
-				continue;
+				const next = input[i + 1];
+				if (next === "\n") {
+					i += 2;
+					continue;
+				}
+				if (next === "$" || next === "`" || next === '"' || next === "\\") {
+					text += next;
+					i += 2;
+					continue;
+				}
 			}
 			if (quote === '"' && (input[i] === "`" || (input[i] === "$" && (input[i + 1] === "(" || input[i + 1] === "{")))) expands = true;
 			text += input[i];

@@ -182,6 +182,16 @@ case_("sed --file=/etc/script.sed src/file.txt", true, "an attached sed script f
 case_("sed -n '/pattern/w /etc/passwd' src/file.txt", true, "a sed script that writes outside remains blocked");
 case_("sed --expression='/pattern/w /etc/passwd' src/file.txt", true, "an attached unsafe sed expression remains blocked");
 case_("grep sed '/pattern/p'", true, "sed is only classified as a command at command start");
+case_("sed \"s/a..\\/..\\/..\\/..\\/..\\/..\\/..\\/x/y/\" file.txt", false, "double-quoted sed program keeps escaped delimiters");
+case_("sed 's/a..\\/..\\/..\\/..\\/..\\/..\\/..\\/x/y/' file.txt", false, "single-quoted sed program keeps escaped delimiters");
+case_("echo \"a..\\/..\\/..\\/..\\/..\\/..\\/..\\/x\"", false, "double-quoted echo text keeps escaped slashes");
+case_("echo 'a..\\/..\\/..\\/..\\/..\\/..\\/..\\/x'", false, "single-quoted echo text keeps escaped slashes");
+case_("sed \"s/x/y/\" ../../../../../../etc/hosts", true, "double-quoted sed input outside stays blocked");
+case_("cat \"../../../../../../etc/hosts\"", true, "double-quoted path outside stays blocked");
+case_("sed \"s/x/y/w ../../../../../../etc/x\" file.txt", true, "double-quoted sed write file outside stays blocked");
+case_("bash -c \"cat ..\\/..\\/..\\/..\\/etc\\/hosts\"", true, "nested shell removes the backslashes again");
+case_("sed \"s/x\\/y/z/\" file.txt", false, "double-quoted escaped slash inside");
+case_("sed \"s/a..\\/src/z/\" file.txt", false, "double-quoted parent followed by escaped slash inside");
 
 case_("awk '/^<<<<<<</,/^>>>>>>>/' js/a.js", false, "awk range program is not a path");
 case_("awk '/foo/' js/a.js", false, "awk regex program is not a path");
