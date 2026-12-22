@@ -704,6 +704,152 @@ function checkCommandPath(
 	return result;
 }
 
+interface AttachedPathOptionSpec {
+	options: ReadonlyMap<string, WorkdirAccess>;
+	subcommand?: string;
+	globalOnly?: boolean;
+	archiveModes?: boolean;
+}
+
+const COMPILER_ATTACHED_OPTIONS: ReadonlyMap<string, WorkdirAccess> = new Map([["o", "write"]]);
+
+const TARGET_DIRECTORY_ATTACHED_OPTIONS: ReadonlyMap<string, WorkdirAccess> = new Map([["t", "write"]]);
+
+const ATTACHED_PATH_OPTIONS: ReadonlyMap<string, AttachedPathOptionSpec> = new Map([
+	["curl", { options: new Map([["o", "redirect"], ["T", "read"]]) }],
+	["wget", { options: new Map([["O", "redirect"], ["P", "write"]]) }],
+	["sort", { options: new Map([["o", "redirect"], ["T", "write"]]) }],
+	["patch", { options: new Map([["o", "redirect"], ["d", "write"]]) }],
+	["gcc", { options: COMPILER_ATTACHED_OPTIONS }],
+	["cc", { options: COMPILER_ATTACHED_OPTIONS }],
+	["clang", { options: COMPILER_ATTACHED_OPTIONS }],
+	["g++", { options: COMPILER_ATTACHED_OPTIONS }],
+	["ld", { options: COMPILER_ATTACHED_OPTIONS }],
+	["go", { options: COMPILER_ATTACHED_OPTIONS, subcommand: "build" }],
+	["cp", { options: TARGET_DIRECTORY_ATTACHED_OPTIONS }],
+	["mv", { options: TARGET_DIRECTORY_ATTACHED_OPTIONS }],
+	["install", { options: TARGET_DIRECTORY_ATTACHED_OPTIONS }],
+	["ln", { options: TARGET_DIRECTORY_ATTACHED_OPTIONS }],
+	["unzip", { options: new Map([["d", "write"]]) }],
+	["grep", { options: new Map([["f", "read"]]) }],
+	["awk", { options: new Map([["f", "read"]]) }],
+	["make", { options: new Map([["f", "read"]]) }],
+	["xargs", { options: new Map([["a", "read"]]) }],
+	["p4", { options: new Map([["x", "read"], ["d", "read"]]), globalOnly: true }],
+	["tar", { options: new Map([["f", "read"]]), archiveModes: true }],
+]);
+
+const TAR_ARCHIVE_LETTERS = /[cruA]/;
+const TAR_ARCHIVE_LONG_OPTIONS: ReadonlySet<string> = new Set([
+	"--create", "--append", "--update", "--concatenate", "--catenate",
+]);
+
+const WRAPPER_VALUE_OPTIONS: ReadonlySet<string> = new Set(["-u", "-g", "-p", "-C", "-R", "-D", "-t", "-n", "-S"]);
+
+const ATTACHED_SHORT_OPTION = /^-([A-Za-z]+)([^A-Za-z].*)$/;
+
+function attachedValueIsPathLike(value: string): boolean {
+	return value.startsWith("/") || value.startsWith("~") || value.startsWith("..") || /(?:^|\/)\.\.(?:\/|$)/.test(value);
+}
+
+function tarCreatesArchive(tokens: readonly string[], head: number): boolean {
+	for (let j = head + 1; j < tokens.length; j++) {
+		const token = tokens[j]!;
+		if (COMMAND_SEPARATORS.has(token)) break;
+		if (TAR_ARCHIVE_LONG_OPTIONS.has(token)) return true;
+		const letters = /^-([A-Za-z]*)/.exec(token)?.[1];
+		if (letters !== undefined && TAR_ARCHIVE_LETTERS.test(letters)) return true;
+	}
+	return false;
+}
+
+function attachedOptionCommandHead(tokens: readonly string[], index: number): { word: string; index: number } | null {
+	const start = simpleCommandStart(tokens, index);
+	let j = start;
+	while (j < index) {
+		const token = tokens[j]!;
+		if (ASSIGNMENT_PREFIX.test(token)) {
+			j = joinedWord(tokens, j).end;
+			continue;
+		}
+		if (COMMAND_WORD_PREFIXES.has(token)) {
+			j++;
+			continue;
+		}
+		if (WRAPPER_COMMANDS.has(token)) {
+			j++;
+			while (j < index) {
+				const option = tokens[j]!;
+				if (ASSIGNMENT_PREFIX.test(option)) {
+					j = joinedWord(tokens, j).end;
+					continue;
+				}
+				if (option.startsWith("-")) {
+					j++;
+					if (WRAPPER_VALUE_OPTIONS.has(option) && j < index && !tokens[j]!.startsWith("-")) j++;
+					continue;
+				}
+				if (/^[0-9]+$/.test(option)) {
+					j++;
+					continue;
+				}
+				break;
+			}
+			continue;
+		}
+		if (DELEGATION_COMMANDS.has(token)) {
+			let k = j + 1;
+			while (k < index && tokens[k]!.startsWith("-")) {
+				if (XARGS_VALUE_OPTIONS.has(tokens[k]!) && k + 1 < index && !tokens[k + 1]!.startsWith("-")) k++;
+				k++;
+			}
+			if (k >= index) return { word: token, index: j };
+			j = k;
+			continue;
+		}
+		if (token === "find") {
+			let exec = -1;
+			for (let k = start; k < index; k++) {
+				if (FIND_EXEC_FLAGS.has(tokens[k]!)) exec = k;
+			}
+			if (exec < 0) return { word: "find", index: j };
+			j = exec + 1;
+			continue;
+		}
+		if (token === "go" && tokens[j + 1] === "build") return { word: "go", index: j };
+		return { word: token, index: j };
+	}
+	return null;
+}
+
+function attachedPathOptionVerdict(tokens: readonly string[], index: number): { value: string; access: WorkdirAccess } | null {
+	if (isGluedToPrevious(tokens, index)) return null;
+	const match = ATTACHED_SHORT_OPTION.exec(tokens[index]!);
+	if (match === null) return null;
+	const cluster = match[1]!;
+	const value = match[2]!;
+	const head = attachedOptionCommandHead(tokens, index);
+	if (head === null) return null;
+	const spec = ATTACHED_PATH_OPTIONS.get(head.word);
+	if (spec === undefined) return null;
+	if (spec.subcommand !== undefined && tokens[head.index + 1] !== spec.subcommand) return null;
+	if (spec.globalOnly) {
+		for (let k = head.index + 1; k < index; k++) {
+			if (!tokens[k]!.startsWith("-")) return null;
+		}
+	}
+	const option = cluster.at(-1)!;
+	const access = spec.options.get(option);
+	if (access === undefined) return null;
+	for (const letter of cluster.slice(0, -1)) {
+		if (spec.options.has(letter)) return null;
+	}
+	if (spec.archiveModes === true && option === "f" && tarCreatesArchive(tokens, head.index)) {
+		return { value, access: "write" };
+	}
+	return { value, access };
+}
+
 function addPositionals(
 	tokens: string[],
 	start: number,
@@ -1630,6 +1776,15 @@ function checkCommandTokens(
 			const r = checkPath(attachedDirectory[1]!, "read");
 			if (r.dangerous) return r;
 			continue;
+		}
+
+		if (token.length > 2 && token.startsWith("-") && !token.startsWith("--") && !token.includes("=")) {
+			const attached = attachedPathOptionVerdict(tokens, i);
+			if (attached !== null && attachedValueIsPathLike(attached.value)) {
+				const r = checkPath(attached.value, attached.access);
+				if (r.dangerous) return r;
+				continue;
+			}
 		}
 
 		if (/\s/.test(token) && (token.includes("/") || RUNS_CD.test(token.replace(/\\(.)/gs, "$1")))) {
