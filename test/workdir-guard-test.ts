@@ -131,6 +131,9 @@ case_(
 	"stderr redirected to the null device",
 );
 case_("echo output > /dev/null", false, "stdout redirected to the null device");
+case_("curl -s http://localhost:8139/x 2>/dev/null", false, "curl stderr discarded to the null device");
+case_("curl -s http://localhost:8139/x > out.txt", false, "curl stdout redirected inside the workdir");
+case_("curl -s http://localhost:8139/x > /etc/curl.out", true, "curl stdout redirected outside the workdir");
 case_("echo output >> /dev/null", false, "appended stdout redirected to the null device");
 case_("cat /dev/null", true, "direct null device reads remain blocked");
 case_("rm /dev/null", true, "destructive null device access remains blocked");
