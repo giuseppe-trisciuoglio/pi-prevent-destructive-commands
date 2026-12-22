@@ -109,8 +109,8 @@ function analyzeCommand(
 	const substitution = (substitution: string): CheckResult => {
 		const result = checkCommand(substitution, cwd, depth + 1, boundaryCwd, options);
 		if (!result.dangerous) return result;
-		if (result.reason.includes("in a command substitution")) return result;
-		return block(`${result.reason} — in a command substitution`);
+		if (result.kind === "in-substitution") return result;
+		return block(`${result.reason} — in a command substitution`, "in-substitution");
 	};
 	return analyzeHeredocCommand(
 		command,
@@ -291,7 +291,9 @@ export function checkTokens(
 		if (stringScripts.length > 0) {
 			for (const script of stringScripts) {
 				const result = forEachCwd((candidate) => checkCommand(script, candidate, depth + 1, boundaryCwd, options));
-				if (result.dangerous) return result;
+				if (!result.dangerous) continue;
+				if (token === "trap" && result.kind === "unresolved-variable") continue;
+				return result;
 			}
 			continue;
 		}

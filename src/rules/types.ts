@@ -7,7 +7,7 @@ export interface CheckResult {
 	dangerous: boolean;
 	reason: string;
 	/** Machine-readable category of a block, for callers that must not depend on the reason wording. */
-	kind?: "vcs-metadata";
+	kind?: "vcs-metadata" | "unresolved-variable" | "in-substitution" | "heredoc-substitution";
 }
 
 export const SAFE: CheckResult = { dangerous: false, reason: "" };

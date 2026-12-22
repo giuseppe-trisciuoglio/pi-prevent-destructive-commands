@@ -287,6 +287,7 @@ export function isOutsideCwd(
 	if (hasShellVariable(p)) {
 		return block(
 			`path contains a variable that cannot be resolved statically: ${JSON.stringify(p)}`,
+			"unresolved-variable",
 		);
 	}
 	if (hasBraceList(p)) {

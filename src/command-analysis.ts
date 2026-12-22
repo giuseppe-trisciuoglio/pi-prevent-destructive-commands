@@ -159,8 +159,8 @@ export function analyzeHeredocCommand(
 		for (const substitution of heredocSubstitutions(extraction.bodies[index]!)) {
 			const substitutionResult = analyzeBody(substitution);
 			if (!substitutionResult.dangerous) continue;
-			if (substitutionResult.reason.endsWith(HEREDOC_SUBSTITUTION_HINT)) return substitutionResult;
-			return { ...substitutionResult, reason: `${substitutionResult.reason} — ${HEREDOC_SUBSTITUTION_HINT}` };
+			if (substitutionResult.kind === "heredoc-substitution") return substitutionResult;
+			return { ...substitutionResult, kind: "heredoc-substitution", reason: `${substitutionResult.reason} — ${HEREDOC_SUBSTITUTION_HINT}` };
 		}
 	}
 
@@ -210,7 +210,11 @@ export function extractCommandSubstitutions(source: string): string[] {
 	const substitutionAt = (at: number, inDoubleQuotes: boolean): number | null | undefined => {
 		if (source.startsWith("$((", at)) {
 			const arithmetic = scanArithmetic(source, at + 3);
-			if (arithmetic !== null) return arithmetic.end;
+			if (arithmetic !== null) {
+				const inner = source.slice(at + 3, arithmetic.end - 2);
+				substitutions.push(...extractCommandSubstitutions(inner));
+				return arithmetic.end;
+			}
 		}
 		if (source.startsWith("$(", at)) {
 			const scanned = scanParenthesized(source, at + 2);
@@ -424,7 +428,6 @@ function scanCommand(source: string, start: number, parenthesized: boolean): Sca
 	let index = start;
 	let startsWord = true;
 	let startsCommand = true;
-	let braceDepth = 0;
 	let gluedToSubstitution = false;
 	while (index < source.length) {
 		const character = source[index]!;
@@ -436,8 +439,7 @@ function scanCommand(source: string, start: number, parenthesized: boolean): Sca
 			continue;
 		}
 		if (character === "#" && startsWord) {
-			const isComment = braceDepth === 0 && !gluedToSubstitution;
-			if (isComment) {
+			if (!gluedToSubstitution) {
 				while (index < source.length && source[index] !== "\n") index++;
 				continue;
 			}
@@ -447,13 +449,11 @@ function scanCommand(source: string, start: number, parenthesized: boolean): Sca
 		if (nested !== undefined) {
 			text += nested.text;
 			const nextCharacter = source[nested.end];
-			gluedToSubstitution = (nested.text.startsWith("$(") || nested.text.startsWith('"')) && nextCharacter !== undefined && !/\s/.test(nextCharacter);
-			if (nested.text.startsWith("${")) braceDepth++;
+			gluedToSubstitution = nested.text.startsWith("$(") && nextCharacter !== undefined && !/\s/.test(nextCharacter);
 			index = nested.end;
 			startsWord = startsCommand = false;
 			continue;
 		}
-		if (character === "}") braceDepth = Math.max(0, braceDepth - 1);
 		if (character === "\n") {
 			text += character;
 			index++;

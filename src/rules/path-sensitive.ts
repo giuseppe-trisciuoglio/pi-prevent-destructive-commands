@@ -57,6 +57,7 @@ export function checkPathSensitive(
 		if (r.dangerous) {
 			return block(
 				`${JSON.stringify(token)} targets a path outside the working directory — ${r.reason}`,
+				r.kind === "unresolved-variable" ? "unresolved-variable" : r.kind,
 			);
 		}
 		j++;

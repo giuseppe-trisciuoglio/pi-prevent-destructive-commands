@@ -492,7 +492,16 @@ const substitutionCases: CheckCase[] = [
 	{ command: 'VERSION="$(git describe --tags)"', expectBlocked: false },
 	{ command: 'eval "$(direnv hook bash)"', expectBlocked: false },
 	{ command: 'echo "$(ls -la | wc -l) files"', expectBlocked: false },
-	{ command: '# use $(git reset --hard)', expectBlocked: false },
+	{ command: 'echo "$((1 + $(git reset --hard)))"', expectBlocked: true },
+	{ command: 'echo $(( $(git reset --hard) ))', expectBlocked: true },
+	{ command: 'trap "rm -rf /etc" EXIT', expectBlocked: true },
+	{ command: 'echo "$(rm -rf /etc)"', expectBlocked: true },
+	{ command: 'echo ""#x; rm -rf /etc', expectBlocked: true },
+	{ command: 'echo "a"#b; git reset --hard', expectBlocked: true },
+	{ command: 'ls "$(dirname "$0")/x"', expectBlocked: false },
+	{ command: 'tmp=$(mktemp); trap \'rm -f "$tmp"\' EXIT', expectBlocked: false },
+	{ command: 'trap \'rm -rf "$TMPDIR/x"\' EXIT', expectBlocked: false },
+	{ command: 'trap \'kill $PID\' EXIT', expectBlocked: false },
 	{ command: 'echo "text" | bash', expectBlocked: false },
 	{ command: 'echo `date`\nls -la', expectBlocked: false },
 	{ command: 'echo ok\neval "git reset --hard"', expectBlocked: true },
@@ -507,9 +516,9 @@ check(
 	false,
 );
 check(
-	'trap text gets the verdict of the text alone',
+	'trap text with only an unresolved variable keeps its verdict',
 	checkCommand("trap 'rm -f \"$tmp\"' EXIT", CWD).dangerous,
-	checkCommand('rm -f "$tmp"', CWD).dangerous,
+	false,
 );
 check(
 	'substitution reason names where it was found',

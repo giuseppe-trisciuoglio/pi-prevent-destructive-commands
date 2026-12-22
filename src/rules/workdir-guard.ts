@@ -637,6 +637,7 @@ export function checkPathInsideWorkdir(
 	if (hasShellVariable(p)) {
 		return block(
 			`path contains a variable that cannot be resolved statically: ${JSON.stringify(p)}`,
+			"unresolved-variable",
 		);
 	}
 	if (hasGlobMagic(p)) {
@@ -681,14 +682,14 @@ function expandTmpdir(p: string): string | CheckResult {
 	TMPDIR_REFERENCE.lastIndex = 0;
 	if (!TMPDIR_REFERENCE.test(p)) return p;
 	if (tmpdirMayChange) {
-		return block(`path contains a variable that cannot be resolved statically: ${JSON.stringify(p)} (the command may change TMPDIR)`);
+		return block(`path contains a variable that cannot be resolved statically: ${JSON.stringify(p)} (the command may change TMPDIR)`, "unresolved-variable");
 	}
 	const value = process.env.TMPDIR;
 	if (!value) {
-		return block(`path contains a variable that cannot be resolved statically: ${JSON.stringify(p)} (TMPDIR is not set)`);
+		return block(`path contains a variable that cannot be resolved statically: ${JSON.stringify(p)} (TMPDIR is not set)`, "unresolved-variable");
 	}
 	if (!isAbsolute(value) || /[$`*?[\n]/.test(value)) {
-		return block(`path contains a variable that cannot be resolved statically: ${JSON.stringify(p)} (TMPDIR is not a plain absolute path)`);
+		return block(`path contains a variable that cannot be resolved statically: ${JSON.stringify(p)} (TMPDIR is not a plain absolute path)`, "unresolved-variable");
 	}
 	const directory = value.length > 1 ? value.replace(/\/+$/, "") : value;
 	return p.replace(TMPDIR_REFERENCE, () => directory);
@@ -1215,6 +1216,33 @@ function commandHeadAt(tokens: readonly string[], target: number, xargsDelegate 
 	return null;
 }
 
+const DD_READ_DEVICES: ReadonlySet<string> = new Set([
+	"/dev/zero",
+	"/dev/urandom",
+	"/dev/random",
+	"/dev/null",
+	"/dev/stdin",
+]);
+
+const COMMAND_SUBSTITUTION_START = /\$\(|`|[<>]\(/;
+
+function collectDdInputTargets(tokens: readonly string[], xargsDelegate: boolean): Map<number, { value: string; end: number }> {
+	const targets = new Map<number, { value: string; end: number }>();
+	for (let i = 0; i < tokens.length; i++) {
+		if (tokens[i] !== "dd") continue;
+		const head = commandHeadAt(tokens, i, xargsDelegate);
+		if (head?.index !== i || head.word !== "dd") continue;
+		for (let j = i + 1; j < head.end;) {
+			const operand = joinedWord(tokens, j);
+			if (operand.word.startsWith("if=")) {
+				targets.set(j, { value: operand.word.slice("if=".length), end: operand.end });
+			}
+			j = operand.end;
+		}
+	}
+	return targets;
+}
+
 const SHELL_BUILTIN_COMMANDS: ReadonlySet<string> = new Set([
 	"cd", "pushd", "popd", "dirs",
 	"echo", "printf",
@@ -1575,6 +1603,7 @@ function checkCommandTokens(
 	}
 
 	const { writeTargets, redirectTargets, outputOptionTargets, clusterOptionTargets } = collectWriteTargetIndices(tokens, xargsDelegate);
+	const ddInputTargets = collectDdInputTargets(tokens, xargsDelegate);
 	const gitMessageIndices = collectGitMessageIndices(tokens);
 	const { endpointIndices, atFilePaths } = collectApiEndpointIndices(tokens);
 	const depotSpecIndices = collectPerforceDepotSpecIndices(tokens);
@@ -1719,6 +1748,23 @@ function checkCommandTokens(
 			return block(`the command sets CDPATH, which makes "cd" resolve relative targets outside the working directory`);
 		}
 
+		const ddInput = ddInputTargets.get(i);
+		if (ddInput !== undefined) {
+			const value = expandLiteralAssignments(ddInput.value, literalAssignments);
+			const substitution = value.search(COMMAND_SUBSTITUTION_START);
+			const needsCheck = substitution < 0
+				? attachedValueNeedsCheck(value)
+				: attachedValueIsPathLike(value.slice(0, substitution));
+			if (!DD_READ_DEVICES.has(value) && needsCheck) {
+				const r = checkPath(value, "read");
+				if (r.dangerous) return r;
+			}
+			if (substitution < 0) {
+				cursor.skipTo(ddInput.end);
+				continue;
+			}
+		}
+
 		// `.'.'` is the single shell word `..`: check a word written as adjacent segments as a whole.
 		if (!isGluedToPrevious(tokens, i) && isGluedToPrevious(tokens, i + 1)) {
 			const { word, end } = joinedWord(tokens, i);
@@ -1830,7 +1876,7 @@ function checkCommandTokens(
 				if (operand.startsWith("-")) break;
 				const { word } = joinedWord(tokens, j);
 				const result = checkNested(word);
-				if (result.dangerous) return result;
+				if (result.dangerous && result.kind !== "unresolved-variable") return result;
 				break;
 			}
 			continue;
@@ -2070,8 +2116,8 @@ function analyzeCommandWorkdir(command: string, cwd: string, depth: number): Che
 	const substitution = (substitution: string): CheckResult => {
 		const result = checkCommandWorkdir(substitution, cwd, depth + 1);
 		if (!result.dangerous) return result;
-		if (result.reason.includes("in a command substitution")) return result;
-		return block(`${result.reason} — in a command substitution`);
+		if (result.kind === "in-substitution") return result;
+		return block(`${result.reason} — in a command substitution`, "in-substitution");
 	};
 	return analyzeHeredocCommand(
 		command,
