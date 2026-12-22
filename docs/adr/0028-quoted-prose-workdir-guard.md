@@ -3,7 +3,8 @@
 - Status: accepted
 - Date: 2026-12-22
 - Author: Giuseppe Trisciuoglio
-- Issue: [#110](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/110)
+- Issue: [#110](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/110), [#135](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/135)
+- Updated: 2026-12-22
 
 ## Context
 
@@ -27,6 +28,8 @@ Two rules apply to a quoted argument with whitespace in the generic branch of
    of `gh` (`--title`/`-t`, `--body`/`-b`, `--notes`/`-n`, `--message`/`-m`,
    `--comment`/`-c`, `--description`/`-d`) on `pr`, `issue`, `release`, `repo`
    and `label`, are data: the argument is neither split nor checked as a path.
+   `echo` and `printf` are also recognised after `then`, `do`, `else`, `{` and
+   `(` when the enclosing compound commands are balanced.
 2. **Every other command.** Only a lone slash is text. The string is analysed
    as before, but a word made only of `/` between two other words is ignored —
    implemented by removing lone-slash words before the nested analysis — when
@@ -53,13 +56,33 @@ No exemption of either rule applies when:
   `watch`, `xargs`, `parallel`, `su`, `find`, `docker`, `kubectl`, `npx`,
   `tmux`, `script`, ...), or `echo`/`printf`/`gh` is not at the start of the
   simple command (after assignments);
-- the output of the command goes through a pipe, is redirected to a file, or
-  is captured by `$(...)` or `<(...)` (a plain subshell does not capture);
-- a shell, `eval`, `source` or `.` runs anywhere on the command line (`.` as
-  an operand, as in `ls .`, does not count);
+- the output of the text's simple command, or of a matched enclosing group,
+  subshell, loop or `if`, reaches a pipe, a stdout file redirect or a
+  substitution. Pipes and redirects belonging to unrelated commands do not
+  count. `>&2`, `1>&2`, `2>&1`, stderr-only file redirects and stdout or stderr
+  redirects to `/dev/null` do not send the text to a file; combining a
+  stdout-to-stderr duplication with a stderr file redirect stays disqualified;
+- a shell, `eval`, `source` or `.` runs as a command on the command line.
+  Their names used as operands, as in `which bash`, and `.` as an operand, as
+  in `ls .`, do not count;
+- `exec` sits at a command position and any redirect appears on the line,
+  because its redirect changes the output of later commands. A subcommand named
+  `exec` after a wrapper (`sudo docker exec`, `timeout 60 pnpm exec`) does not
+  count;
+- the line has a quoted or escaped operator (`";"`, `\;`), a `2>` glued to the
+  previous word or to `)`, or an unclosed backtick, because the end of the text
+  command cannot be located with certainty;
 - `alias`, `unalias`, `function` or a function definition (`(` directly
   followed by `)`) appears anywhere on the command line, so
   `alias echo=eval; echo "cat /etc/passwd"` stays blocked.
+
+The end of the text's simple command skips `$(...)`, `<(...)` and `<&-`, so a
+redirect or pipe written after them is still seen.
+
+Unbalanced compound keywords, `case` patterns, functions and other structures
+that cannot be matched with certainty receive no new exemption. The previous
+decision remains as a fallback, so commands already allowed by main keep their
+verdict even when their enclosing syntax is outside the new analysis.
 
 The `gh` text options are compared exactly (`-b`, `--body`, `--body=` with the
 value attached by the tokenizer); an option sharing only the first letter is
@@ -68,21 +91,30 @@ boolean `--draft` and the next word is an asset to upload. The argument is judge
 (`joinedWord`); the fallback analysis is the untouched nested analysis of
 main (`checkNested(token)`).
 
-This change can only allow a command. A quoted argument that reaches exemptions
-through a path (`cat "/etc/my file"`, `cat "../../../../my file"`) stays
-blocked, and commands allowed by main stay allowed: the branch predicate is
-unchanged, and the rules only skip checks inside the whitespace branch.
+Apart from the explicitly closed `exec`-redirect hole, this change can only
+allow a command. A quoted argument that reaches exemptions through a path
+(`cat "/etc/my file"`, `cat "../../../../my file"`) stays blocked, and commands
+allowed by main stay allowed through the previous-decision fallback. The branch
+predicate is unchanged, and the rules only skip checks inside the whitespace
+branch.
 
 ## Consequences
 
 - `echo "done / see notes"`, `echo "done / see /etc/hosts"`,
   `notify-cli send agent-1 "done / see notes"` and
   `gh pr create --body "Closes #9 / see notes"` are allowed.
+- `echo "a / b"; ls 2>/dev/null`, `echo "a / b" && ls | head`,
+  `if true; then echo "a / b"; fi`, `which bash && echo "a / b"` and
+  `echo "a / b" >&2` are allowed. Loops and groups without an output capture
+  are allowed too, while expansions still disqualify them.
 - `bash -c "cat /etc/passwd"`, `ssh host "cat /etc/passwd"`,
   `watch "cat /etc/passwd"`, `sudo bash -c "cat /etc/passwd"`,
   `npx concurrently "cat /etc/passwd"`, `unknown-runner "cat /etc/passwd"`,
-  `echo "cat /etc/passwd" | bash`, `echo "cat /etc/passwd" > run.sh` and
-  `echo "x" > /etc/x` stay blocked.
+  `echo "cat /etc/passwd" | bash`, `echo "cat /etc/passwd" > run.sh`,
+  `{ echo "cat /etc/passwd"; } > run.sh`,
+  `while true; do echo "cat /etc/passwd"; done | sh`,
+  `(if true; then echo "cat /etc/passwd"; fi) | sh` and `echo "x" > /etc/x`
+  stay blocked. `exec > run.sh; echo "cat /etc/passwd"` is now blocked too.
 - `echo "$(cat /etc/passwd) / x"` stays blocked: an expansion disqualifies both
   rules.
 - `foo "a; ls / x"`, `foo "x && cat / y"`, `foo "a | cat / y"` and
@@ -92,19 +124,27 @@ unchanged, and the rules only skip checks inside the whitespace branch.
 
 These were blocked before and are now allowed:
 
-- `exec > run.sh; echo "cat /etc/passwd"; ./run.sh`: the redirect set by
-  `exec` is not tracked.
 - `printf -v cmd "cat /etc/passwd"; $cmd`: `-v` stores the text in a variable.
 - `enable -n echo; echo "cat /etc/passwd"`, with a different `echo` on `PATH`.
 - A string whose first word is not a known command but runs what follows it
   (for example `ncdu`), when its only path outside the boundary is a lone `/`.
+- K1: files or commands named like braces can fake a construct, as in
+  `{ echo "cat /etc/passwd"; ls > }; ls > {; } > r.sh`.
+- N1: a shell after a leading redirect is not seen as running, as in
+  `2>/dev/null bash r.sh; echo "cat /etc/passwd"`. The text itself does not
+  reach that shell.
 
 ### Remaining false positives
 
-Also still blocked, as before this change: prose when a later command on the
-same line has a pipe or redirect (`echo "a / b"; ls 2>/dev/null`), `echo` after
-`then`, `do` or `{`, `echo "a / b" >&2`, and shell names used as operands
-(`which bash && echo "a / b"`).
+New allowances are withheld when compound commands cannot be matched with
+certainty, including unbalanced keywords and `case` patterns. Existing allowed
+decisions are preserved by the fallback.
+
+- N3: `exec 2>&1; echo "a / b"` and `ls > f; exec node x; echo "a / b"` are
+  blocked, because any redirect on the line counts for `exec`.
+- `echo >&2 "see /etc/hosts"`, with the redirect before the text, stays blocked.
+- A line with a quoted operator keeps the verdict of main, for example
+  `find . -name x -exec ls {} \;; echo "a / b" >&2`.
 
 Prose passed as a quoted argument to a command outside rules 1 and 2's text
 case is still blocked when it contains an absolute path
