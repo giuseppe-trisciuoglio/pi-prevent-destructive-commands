@@ -60,6 +60,9 @@ const commentCases: CheckCase[] = [
 	{ command: "[[ a =~ (a)#x ]]; git reset --hard", expectBlocked: true },
 	{ command: "cat <<EOF\nit's\nEOF\n# <<EOF\ngit reset --hard", expectBlocked: true, note: "a << inside a comment does not open a heredoc" },
 	{ command: "(ls)# it's\ngit reset --hard", expectBlocked: true },
+	{ command: "[[ $line =~ ^//|# ]] && git reset --hard", expectBlocked: true, note: "a hash after | in a regex is not a comment" },
+	{ command: "if [[ $msg =~ issue|#[0-9]+ ]]; then git push --force; fi", expectBlocked: true },
+	{ command: "declare -A m; m[issue #5]=done; git reset --hard", expectBlocked: true, note: "a hash in an array subscript is not a comment" },
 	{ command: "# use git reset --hard to undo", expectBlocked: false },
 	{ command: "ls # see /etc/hosts", expectBlocked: false },
 	{ command: "echo \"#5 don't\"", expectBlocked: false },
@@ -157,7 +160,7 @@ const certain: [string, string, string][] = [
 	["after separators", "a;#x\nb&#x\nc|#x\n\t#x", "a;\nb&\nc|\n\t"],
 	["after quotes and variables", "echo 'a' \"b\" $HOME # x", "echo 'a' \"b\" $HOME "],
 	["inside a word", "echo a#x ''#y", "echo a#x ''#y"],
-	...["\\", "`", "(", ")", "<<", "$(x)", "${x}", "$1", "$'a'", '"$x"', "'", '"'].map(
+	...["\\", "`", "(", ")", "<<", "$(x)", "${x}", "$1", "$'a'", '"$x"', "'", '"', "=~", "m["].map(
 		(stop): [string, string, string] => [`stops at ${stop}`, `echo ${stop} # x`, `echo ${stop} # x`],
 	),
 ];

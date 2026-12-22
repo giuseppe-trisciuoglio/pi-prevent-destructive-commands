@@ -42,7 +42,8 @@ of one check, so two readings per level do not grow exponentially.
 
 **Certain comments** come before anything hard to read: a strict scan from the
 start accepts plain characters, `'...'`, `"..."` without `\`, `$` or backtick,
-and `$NAME`. It stops for good at a backslash, a backtick, `(`, `)`, `<<`, any
+and `$NAME`. It stops for good at a backslash, a backtick, `(`, `)`, `<<`, `=~`
+(`[[ $x =~ a|#b ]]`), a `[` right after a word character (`m[issue #5]=x`), any
 other `$` or an unclosed quote. Such a comment loses its text but keeps its
 quote characters (with the backslashes before them) and its `<<WORD`. The
 present reading sometimes blocks only because these pair with something later,
@@ -77,6 +78,11 @@ be wrong without hiding anything, because its reading only adds blocks.
 - Where the reading without comments gives up, a later comment can still hide
   commands: `let x=1<<2`, newline, `# don't`, newline, `git reset --hard` is
   allowed.
+- A block that came only from the words of a certain comment no longer covers an
+  unrelated misreading after it: `# see /etc/hosts`, newline, `echo $'it\'s'`,
+  newline, `git reset --hard` is allowed, as it always was without the comment.
+- An apostrophe written as `'\''` inside `bash -c '...'` splits the script, with
+  or without a comment: `bash -c 'echo it'\''s; git reset --hard'` is allowed.
 - Interactive zsh, where `#` is not a comment by default, is out of scope.
 
 ## Verification

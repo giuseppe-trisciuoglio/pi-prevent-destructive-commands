@@ -49,7 +49,8 @@ export function removeCertainComments(command: string): string {
 			index = VARIABLE.lastIndex;
 			continue;
 		}
-		if (CERTAIN_STOPS.includes(character) || command.startsWith("<<", index)) break;
+		if (CERTAIN_STOPS.includes(character) || command.startsWith("<<", index) || command.startsWith("=~", index)) break;
+		if (character === "[" && /\w/.test(command[index - 1] ?? "")) break;
 		index++;
 	}
 	return output + command.slice(copied);
