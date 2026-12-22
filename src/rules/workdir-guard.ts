@@ -961,6 +961,8 @@ function neutraliseMarkup(literal: string): string {
 	});
 }
 
+const LITERAL_FILE_COMMANDS: ReadonlySet<string> = new Set(["mv", "cp", "ln", "dd", "tee", "truncate", "scp", "umount", "mkfs", "srm", "trash"]);
+
 /**
  * Checks one string literal of an inline program: literals holding a shell
  * command line (whitespace and a `/`) are analyzed as commands, other
@@ -970,7 +972,7 @@ function checkProgramLiteral(literal: string, cwd: string, boundaryCwd: string, 
 	if (literal.includes("://")) return SAFE;
 	literal = neutraliseMarkup(literal);
 	if (/\s/.test(literal) && literal.includes("/")) {
-		if (hasLoneSlashBetween(literal) && !startsWithKnownCommand(literal) && !hasLoneSlashStructure(literal)) {
+		if (hasLoneSlashBetween(literal) && !startsWithKnownCommand(literal) && !LITERAL_FILE_COMMANDS.has(leadingWord(literal) ?? "") && !hasLoneSlashStructure(literal)) {
 			const filtered = literal.split(/\s+/).filter((part) => part !== "/").join(" ");
 			return checkCommandWorkdir(filtered, cwd, depth + 1);
 		}
@@ -1402,13 +1404,16 @@ function hasLoneSlashBetween(token: string): boolean {
 	return false;
 }
 
-function startsWithKnownCommand(token: string): boolean {
-	const first = token
+function leadingWord(token: string): string | undefined {
+	return token
 		.split(/\s+/)
 		.map((word) => word.replace(/["'\\]/g, ""))
 		.find((word) => word.length > 0 && word !== "!" && !ASSIGNMENT_PREFIX.test(word));
-	if (first === undefined) return false;
-	return isKnownCommandWord(first);
+}
+
+function startsWithKnownCommand(token: string): boolean {
+	const first = leadingWord(token);
+	return first !== undefined && isKnownCommandWord(first);
 }
 
 function checkCommandTokens(

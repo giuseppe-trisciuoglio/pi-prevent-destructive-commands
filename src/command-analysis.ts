@@ -5,7 +5,7 @@ import { forEachPositionalArg } from "./rules/args";
 import { interpreterLanguage, interpreterProgramInput, simpleProgramLiterals } from "./rules/program-operands";
 import { COMMAND_SEPARATORS } from "./token-segments";
 import { type CheckResult, SAFE } from "./rules/types";
-import { hasShellVariable, isAttachedValue, isExpandableToken, isGluedToPrevious, tokenize } from "./tokenizer";
+import { hasShellVariable, hasUncertainOperators, isAttachedValue, isExpandableToken, isGluedToPrevious, tokenize } from "./tokenizer";
 
 export interface CommandToken<T> {
 	token: string;
@@ -121,7 +121,7 @@ export function analyzeHeredocCommand(
 		const bodyResult = passesLiteralScan ? SAFE : analyzeBody(body);
 		if (bodyResult.dangerous) return bodyResult;
 	} else if (extraction.bodies.length > 0 && lineTokens.some((token) => HEREDOC_EXECUTOR_COMMANDS.has(token))) {
-		const programLanguage = stdinProgramLanguage(lineTokens);
+		const programLanguage = stdinProgramLanguage(lineTokens, extraction.bodies);
 		for (let index = 0; index < extraction.bodies.length; index++) {
 			const body = extraction.bodies[index]!;
 			const expanded = extraction.expands[index]! && /[$`\\]/.test(body);
@@ -592,6 +592,7 @@ interface CommandEntry {
 }
 
 interface ParsedSimpleCommand {
+	entries: CommandEntry[];
 	argv: CommandEntry[];
 	word: string | null;
 	args: string[];
@@ -819,6 +820,12 @@ function parseSimpleCommands(tokens: readonly string[]): ParsedSimpleCommand[] {
 			}
 			if (token === ">" || token === ">>" || token === "2>" || token === "2>>") {
 				const target = entries[i + 1]?.token;
+				const descriptor = entries[i + 2]?.token ?? "";
+				if (target === "&" && /^[0-9]$/.test(descriptor)) {
+					if (descriptor !== "1" && descriptor !== "2") writesOutput = true;
+					i += 2;
+					continue;
+				}
 				if (target !== undefined && target !== "/dev/null") writesOutput = true;
 				i++;
 				continue;
@@ -827,6 +834,7 @@ function parseSimpleCommands(tokens: readonly string[]): ParsedSimpleCommand[] {
 		}
 		const resolved = resolveCommandWord(argv, tokens);
 		commands.push({
+			entries,
 			argv,
 			word: resolved?.word ?? null,
 			args: resolved?.args ?? [],
@@ -869,7 +877,39 @@ function hasExecutorArgument(command: ParsedSimpleCommand): boolean {
 	return command.argEntries.some((entry) => HEREDOC_EXECUTOR_COMMANDS.has(entry.token));
 }
 
-function scanStdinProgram(tokens: readonly string[]): "js" | "python" | null {
+function capturesGroupOutput(tokens: readonly string[]): boolean {
+	return tokens.some((token, start) => {
+		if (token !== ")") return false;
+		for (let i = start + 1; i < tokens.length; i++) {
+			if (tokens[i] === ">" || tokens[i] === ">>" || tokens[i] === "2>" || tokens[i] === "2>>") {
+				if (tokens[i + 1] === "/dev/null" || (tokens[i] === "2>" && tokens[i + 1] === "&")) continue;
+				return true;
+			}
+			if (tokens[i] === "|") return true;
+			if (tokens[i] !== ")" && isSimpleCommandSeparator(tokens, i)) return false;
+		}
+		return false;
+	});
+}
+
+function runsMentionedFile(command: ParsedSimpleCommand, bodies: readonly string[]): boolean {
+	const word = command.word ?? "";
+	const isShell = SHELL_COMMANDS.has(basename(word)) || word === "source" || word === ".";
+	const isPath = word.includes("/");
+	if (!isShell && !isPath && interpreterLanguage(word) === null) return false;
+	const operands = command.entries.map((entry) => entry.token);
+	const firstOperand = command.args.find((arg) => !arg.startsWith("-"));
+	const names = operands
+		.filter((operand) => operand === firstOperand || /[./]/.test(operand))
+		.flatMap((operand) => operand.split(/[\s;&|<>()'"`=]+/))
+		.map((name) => basename(name))
+		.filter((name) => name !== "" && name !== "." && !name.startsWith("-") && !HEREDOC_EXECUTOR_COMMANDS.has(name));
+	if (isShell && names.some((name) => /[$*?]/.test(name))) return true;
+	return names.some((name) => bodies.some((body) => body.toLowerCase().includes(name.toLowerCase())));
+}
+
+function scanStdinProgram(tokens: readonly string[], bodies: readonly string[]): "js" | "python" | null {
+	if (hasUncertainOperators(tokens)) return null;
 	const commands = parseSimpleCommands(tokens);
 	const receivers = commands.filter((command) => command.hasHeredoc);
 	if (receivers.length === 0) return null;
@@ -882,7 +922,11 @@ function scanStdinProgram(tokens: readonly string[]): "js" | "python" | null {
 	if (languages.size !== 1) return null;
 	const targetLanguage = [...languages][0]!;
 	const receiverPipelines = new Set(receivers.map((receiver) => receiver.pipelineId));
-	const captured = receivers.some((receiver) => receiver.writesOutput || receiver.inSubstitution || receiver.outputPiped);
+	const captured = receivers.some((receiver) => receiver.writesOutput || receiver.inSubstitution || receiver.outputPiped)
+		|| capturesGroupOutput(tokens);
+	const firstReceiver = commands.indexOf(receivers[0]!);
+	if (commands.some((command, index) => index > firstReceiver && !command.hasHeredoc && runsMentionedFile(command, bodies))) return null;
+	if (commands.some((command) => command.word === "exec")) return null;
 	for (const command of commands) {
 		if (!receiverPipelines.has(command.pipelineId)) continue;
 		if (command.hasHeredoc) continue;
@@ -894,6 +938,7 @@ function scanStdinProgram(tokens: readonly string[]): "js" | "python" | null {
 		if (HEREDOC_EXECUTOR_COMMANDS.has(command.word)) return null;
 		if (!HARMLESS_ARGUMENT_COMMANDS.has(command.word) && hasExecutorArgument(command)) return null;
 	}
+	if (captured && commands.some((command) => !command.hasHeredoc && command.word?.includes("/"))) return null;
 	for (const command of commands) {
 		if (receiverPipelines.has(command.pipelineId)) continue;
 		if (command.word === null) {
@@ -903,7 +948,7 @@ function scanStdinProgram(tokens: readonly string[]): "js" | "python" | null {
 		const program = jsOrPythonProgram(command);
 		if (program !== null) {
 			if (program.input === "stdin") {
-				if (program.language !== targetLanguage) return null;
+				if (program.language !== targetLanguage || captured) return null;
 				continue;
 			}
 			if (captured) return null;
@@ -929,8 +974,8 @@ function legacyStdinProgramLanguage(tokens: readonly string[]): "js" | "python" 
 	return language;
 }
 
-function stdinProgramLanguage(tokens: readonly string[]): "js" | "python" | null {
-	return scanStdinProgram(tokens) ?? legacyStdinProgramLanguage(tokens);
+function stdinProgramLanguage(tokens: readonly string[], bodies: readonly string[]): "js" | "python" | null {
+	return scanStdinProgram(tokens, bodies) ?? legacyStdinProgramLanguage(tokens);
 }
 
 export function checkQuotedCommandWrapper(

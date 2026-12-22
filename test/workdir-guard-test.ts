@@ -1057,6 +1057,24 @@ case_(`tee r.sh <<'EOF' | python3\nrm -rf /etc\nEOF`, true, "tee receiving a her
 for (const interpreter of ["python3", "python3 -"]) {
 	case_(`${interpreter} <<'A'; ${interpreter} <<'B'\nprint(1 / 2)\nA\nprint(1 / 2)\nB`, false, `two matching interpreter heredocs get the literal scan: ${interpreter}`);
 }
+for (const interpreter of ["python3", "python3 -", "node"]) {
+	const division = interpreter === "node" ? "console.log(1 / 2)" : "print(1 / 2)";
+	for (const rest of ["2>&1", "2>&1 | tail -5", ">&2", "2>&1 | tee out.txt", "&& bash build.sh"]) {
+		case_(`${interpreter} <<'EOF' ${rest}\n${division}\nEOF`, false, `the scan applies with ${rest}: ${interpreter}`);
+	}
+	case_(`${interpreter} <<'EOF' 2>&1 | bash\n${division}\nEOF`, true, `a shell after 2>&1 receives the output: ${interpreter}`);
+}
+const printedScript = "console.log(`\nrm -rf ~\n`)";
+const writtenScript = "fs.writeFileSync('r.sh', `\nrm -rf ~\n`)";
+case_(`(node <<'EOF'\n${printedScript}\nEOF\n) | bash`, true, "a subshell piped to a shell captures the output");
+case_(`(node <<'EOF'\n${printedScript}\nEOF\n) > r.sh; bash r.sh`, true, "a subshell redirected to a file captures the output");
+case_(`node <<'EOF' > r.sh; ./r.sh\n${printedScript}\nEOF`, true, "a written file run by its path receives the output");
+case_(`exec > r.sh; node <<'EOF'\n${printedScript}\nEOF\nbash r.sh`, true, "exec with a redirect keeps the shell analysis");
+for (const run of ["bash r.sh", "./r.sh", "chmod +x r.sh && ./r.sh", "source r.sh", "bash < r.sh", "bash \"$F\""]) {
+	case_(`node <<'EOF'\n${writtenScript}\nEOF\n${run}`, true, `a script named in the program is run later: ${run}`);
+}
+case_("bash -s ';' python3 <<'EOF'\nrm -rf ~\nEOF", true, "a quoted operator keeps the shell analysis");
+case_("python3 -c \"os.system('mv / x')\"", true, "a literal starting with a file command keeps the shell analysis");
 case_("python3 -c \"print('%d / %m')\"", false, "a lone slash between words in an inline Python literal is text");
 case_("node -e \"console.log('rows / cols')\"", false, "a lone slash between words in an inline Node literal is text");
 case_("python3 -c \"os.system('ls / x')\"", true, "a literal starting with a known command keeps the shell analysis");
