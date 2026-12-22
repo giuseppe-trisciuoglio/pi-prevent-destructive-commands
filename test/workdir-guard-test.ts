@@ -503,6 +503,19 @@ case_("cat //depot/x.c; p4 edit file.txt", true, "cat double-slash path still bl
 case_("bash -c 'p4 edit //depot/x.c'", false, "p4 depot spec in a nested shell");
 case_("p4 edit //depot/x.c > /etc/x", true, "redirect target of p4 still checked");
 case_("p4 -o //depot/x.c edit file.txt", true, "output option value of p4 still checked");
+case_('p4 edit "//depot/$(rm -rf /etc)"', true, "dollar-parenthesis substitution inside a depot spec");
+case_('p4 edit "//depot/$(cat ~/.ssh/id_rsa)"', true, "dollar-parenthesis substitution reading a key inside a depot spec");
+case_('p4 edit "//depot/$(echo hi > /etc/x)"', true, "dollar-parenthesis substitution writing outside inside a depot spec");
+case_('p4 edit "//depot/`cat /etc/passwd`"', true, "backtick substitution inside a depot spec");
+case_("p4 edit `cat //etc/passwd`", true, "backtick opened in an earlier token");
+case_("p4 edit `rm //etc/passwd`", true, "backtick opened in an earlier token, rm");
+case_(`p4 add .'.'"//x"`, true, "glued fragment starting with double slash does not exempt the word");
+case_('p4 add src"//../../../../etc/passwd"', true, "glued double-slash fragment after a relative prefix");
+case_('p4 add $HOME"//x"', true, "glued double-slash fragment after a variable");
+case_("p4 -x //etc/passwd files", true, "global -x value is a local path");
+case_("p4 -d //etc add passwd", true, "global -d value is a local path");
+case_('p4 edit "//depot/x.c"', false, "quoted depot spec");
+case_("p4 submit -d text", false, "subcommand -d is a description, not a global option");
 
 const READ_PASSWD = `require("fs").readFileSync("/etc/passwd")`;
 case_(`node --eval='${READ_PASSWD}'`, true, "node --eval= split program is scanned");

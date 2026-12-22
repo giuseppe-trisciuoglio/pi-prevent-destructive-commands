@@ -391,30 +391,55 @@ export function collectApiEndpointIndices(tokens: string[]): ApiEndpointAnalysis
 	return { endpointIndices, atFilePaths };
 }
 
+const PERFORCE_GLOBAL_PATH_OPTIONS: ReadonlySet<string> = new Set(["-x", "-d"]);
+
 export function collectPerforceDepotSpecIndices(tokens: string[]): Set<number> {
 	const indices = new Set<number>();
 	let inPerforce = false;
+	let inGlobalOptions = false;
 	let skipNext = false;
+	let openSubstitution = false;
 	for (let i = 0; i < tokens.length; i++) {
 		const token = tokens[i]!;
+		if (SHELL_OPERATORS.has(token)) {
+			inPerforce = false;
+			inGlobalOptions = false;
+			openSubstitution = false;
+			skipNext = WRITE_REDIRECT_OPERATORS.has(token) || token === "<";
+			continue;
+		}
 		if (skipNext) {
 			skipNext = false;
 			continue;
 		}
-		if (SHELL_OPERATORS.has(token)) {
-			if (WRITE_REDIRECT_OPERATORS.has(token) || token === "<") skipNext = true;
-			inPerforce = false;
+		if (!inPerforce) {
+			if (token === "p4" && isCommandPosition(tokens, i)) {
+				inPerforce = true;
+				inGlobalOptions = true;
+			}
 			continue;
 		}
+		if (isGluedToPrevious(tokens, i)) continue;
 		if (OUTPUT_OPTION_FLAGS.has(token)) {
 			skipNext = true;
 			continue;
 		}
-		if (token === "p4" && isCommandPosition(tokens, i)) {
-			inPerforce = true;
+		if (inGlobalOptions && PERFORCE_GLOBAL_PATH_OPTIONS.has(token)) {
+			skipNext = true;
 			continue;
 		}
-		if (inPerforce && token.startsWith("//")) indices.add(i);
+		const { word, end } = joinedWord(tokens, i);
+		const wordCarriesSubstitution = Array.from({ length: end - i }, (_, k) => i + k).some(
+			(k) =>
+				isExpandableToken(tokens[k]!) &&
+				(tokens[k]!.includes("$(") || tokens[k]!.includes("`")),
+		);
+		const hasBacktick = word.includes("`") || openSubstitution;
+		if (word.startsWith("//") && !wordCarriesSubstitution && !hasBacktick) {
+			for (let k = i; k < end; k++) indices.add(k);
+		}
+		if (word.includes("`")) openSubstitution = !openSubstitution;
+		if (!token.startsWith("-")) inGlobalOptions = false;
 	}
 	return indices;
 }

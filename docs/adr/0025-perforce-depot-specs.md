@@ -25,11 +25,21 @@ command position (behind wrappers such as `sudo`/`env`, after shell
 operators, or inside `bash -c`), and the exemption lasts until the next shell
 operator.
 
+The decision is taken on the whole shell word, so a glued fragment that
+starts with `//` does not exempt a word that begins differently
+(`p4 add src"//../../../../etc/passwd"` stays blocked). A word holding a
+command substitution is never exempted, including a substitution whose
+opening backtick sits in an earlier token of the same command
+(`p4 edit \`cat //etc/passwd\`` stays blocked).
+
 Local path operands of `p4` are still checked: `p4 add /etc/x` and
 `p4 edit ../x.c` stay blocked. A `//...` operand of any other command is
 still a filesystem path: `cat //etc/passwd` stays blocked. A `//...` value
 written after an output option or a redirection in a `p4` command is a local
-file destination, not a depot spec, and stays checked.
+file destination, not a depot spec, and stays checked. The same applies to
+the values of the global options `-x` and `-d`, which name local files
+(`p4 -x //etc/passwd files` stays blocked); `-d` after the subcommand is a
+different option (`p4 submit -d "text"` stays allowed).
 
 ## Consequences
 
