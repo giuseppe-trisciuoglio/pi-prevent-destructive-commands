@@ -809,7 +809,13 @@ function neutraliseMarkup(literal: string): string {
 function checkProgramLiteral(literal: string, cwd: string, boundaryCwd: string, depth: number): CheckResult {
 	if (literal.includes("://")) return SAFE;
 	literal = neutraliseMarkup(literal);
-	if (/\s/.test(literal) && literal.includes("/")) return checkCommandWorkdir(literal, cwd, depth + 1);
+	if (/\s/.test(literal) && literal.includes("/")) {
+		if (hasLoneSlashBetween(literal) && !startsWithKnownCommand(literal) && !hasLoneSlashStructure(literal)) {
+			const filtered = literal.split(/\s+/).filter((part) => part !== "/").join(" ");
+			return checkCommandWorkdir(filtered, cwd, depth + 1);
+		}
+		return checkCommandWorkdir(literal, cwd, depth + 1);
+	}
 	if (looksLikePath(literal)) return checkPathInsideWorkdir(literal, cwd, boundaryCwd, "read");
 	return SAFE;
 }

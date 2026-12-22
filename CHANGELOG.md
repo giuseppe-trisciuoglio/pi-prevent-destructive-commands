@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Heredoc interpreter programs no longer require the `-` flag or a lone `python3 -` form: `python3 <<'EOF'`, `python3 -u <<'EOF'`, `node --input-type=module <<'EOF'` and the same forms behind `sudo`, `env X=1`, `timeout 5`, `uv run` and `poetry run` receive the literal scan, so divisions and prose such as `'%d / %m'` and `'rows / cols'` pass while outside path literals and process runs stay blocked. Options are read from the same tables as inline programs; `-c`, `-e`, `-m` and script files keep the shell analysis for the data body, and an unknown option that could take a value keeps the previous verdict. Another executor disables the scan only when it can receive the body (same pipeline, heredoc receiver, or interpreter output written to a file or substitution), so `python3 - <<EOF && sed -n 1p a.txt` is allowed while `python3 <<EOF | bash` and `python3 <<EOF > r.sh; bash r.sh` stay blocked. A lone `/` between words inside a program string literal is text unless the literal starts with a known command, so `'rows / cols'` is allowed and `'ls / x'` stays blocked. The invalid Python body `python3 <<'PY'` with `rm /etc/passwd` is now allowed, since it runs nothing. See issue #132 and `docs/adr/0027-interpreter-heredoc-program-scan.md`.
+
 ## [1.7.0] - 2026-12-22
 
 ### Added

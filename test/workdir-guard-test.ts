@@ -841,7 +841,7 @@ rm -rf /etc
 EOF`, true, "a shell executor on the command line keeps the shell analysis of the body");
 case_(`python3 <<'PY'
 rm /etc/passwd
-PY`, true, "without the stdin flag the body keeps the shell analysis");
+PY`, false, "without the stdin operand a simple Python body gets the literal scan");
 case_(`python3 - <<PY
 print($(rm -rf /etc))
 PY`, true, "an unquoted delimiter with a shell expansion keeps the shell analysis");
@@ -849,6 +849,63 @@ case_(`python3 - <<PY
 from pathlib import Path
 root = Path.cwd() / 'notes.md'
 PY`, false, "an unquoted delimiter without expansions still gets the literal scan");
+
+const interpreterHeredocPrefixes = [
+	"python3",
+	"python3 -u",
+	"python3 -",
+	"python3 -u - arg",
+	"node",
+	"node --input-type=module",
+	"sudo python3",
+	"env X=1 python3",
+	"timeout 5 python3",
+	"uv run python3",
+	"poetry run python3",
+	"sudo node",
+	"env X=1 node",
+	"timeout 5 node",
+	"uv run node",
+	"poetry run node",
+];
+const interpreterBlockedBodies = [
+	"open('/etc/passwd')",
+	"os.system('rm -rf /etc')",
+	"shutil.rmtree(Path('/') / 'etc')",
+	"fs.rmSync('/etc/x')",
+	"os.system('ls / x')",
+];
+for (const prefix of interpreterHeredocPrefixes) {
+	const js = prefix.includes("node");
+	const division = js ? "const a = 10 / 4;\nconsole.log(a)" : "print(10 / 4)";
+	const prose = js ? "console.log('rows / cols');\nconsole.log('%d / %m');" : "print('rows / cols')\nprint('%d / %m')";
+	case_(`${prefix} <<'EOF'\n${division}\nEOF`, false, `interpreter heredoc program form: ${prefix}`);
+	case_(`${prefix} <<'EOF'\n${prose}\nEOF`, false, `prose and lone slash literals in interpreter heredoc: ${prefix}`);
+	for (const body of interpreterBlockedBodies) {
+		case_(`${prefix} <<'EOF'\n${body}\nEOF`, true, `blocked body in interpreter heredoc: ${prefix}`);
+	}
+}
+for (const command of [
+	"python3 -c code <<'EOF'",
+	"node -e code <<'EOF'",
+	"python3 -m mod <<'EOF'",
+	"python3 a.py <<'EOF'",
+	"node a.js <<'EOF'",
+	"python3 --unknown-opt value <<'EOF'",
+	"node --unknown-opt value <<'EOF'",
+]) {
+	case_(`${command}\nprint(10 / 4)\nEOF`, true, `body stays data for the program: ${command}`);
+}
+case_(`python3 - <<'EOF' && sed -n 1p a.txt\nprint(10 / 4)\nEOF`, false, "an executor in another pipeline cannot receive the body");
+case_(`python3 <<'EOF' && sed -n 1p a.txt\nprint(10 / 4)\nEOF`, false, "an executor in another pipeline cannot receive the body without the dash flag");
+case_(`python3 - <<'EOF' && bash build.sh\nprint(10 / 4)\nEOF`, false, "an unrelated later shell command cannot receive the body");
+case_(`python3 <<'EOF' | bash\nrm -rf /etc\nEOF`, true, "a shell in the same pipeline receives the heredoc body");
+case_(`python3 <<'EOF' > r.sh; bash r.sh\nrm -rf /etc\nEOF`, true, "interpreter output written to a file and run by another executor");
+case_(`python3 - <<'EOF' > r.sh; bash r.sh\nrm -rf /etc\nEOF`, true, "interpreter output written to a file and run by another executor with the dash flag");
+case_(`cat <<'EOF' | python3 -\nprint(10 / 4)\nEOF`, false, "a pipeline receiver feeding a Python stdin program gets the literal scan");
+case_("python3 -c \"print('%d / %m')\"", false, "a lone slash between words in an inline Python literal is text");
+case_("node -e \"console.log('rows / cols')\"", false, "a lone slash between words in an inline Node literal is text");
+case_("python3 -c \"os.system('ls / x')\"", true, "a literal starting with a known command keeps the shell analysis");
 
 for (const [interpreter, body] of [
 	["python3", 'os.system("rm -rf /etc")'],

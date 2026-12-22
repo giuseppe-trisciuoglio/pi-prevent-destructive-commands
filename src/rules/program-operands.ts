@@ -261,6 +261,58 @@ export function interpreterLanguage(command: string): ProgramLanguage | null {
 	return specFor(command)?.spec.language ?? null;
 }
 
+const INTERPRETER_PROGRAM_LETTERS: Record<string, string> = { node: "ep", python: "cm" };
+
+export function interpreterProgramInput(command: string, args: readonly string[]): "stdin" | "other" | "unknown" | null {
+	const found = specFor(command);
+	if (found === null || (found.spec.language !== "js" && found.spec.language !== "python")) return null;
+	const { spec, name } = found;
+	const programLetters = INTERPRETER_PROGRAM_LETTERS[name] ?? "";
+	let optionsEnded = false;
+	let i = 0;
+	while (i < args.length) {
+		const token = args[i]!;
+		if (!optionsEnded && token === "--") {
+			optionsEnded = true;
+			i++;
+			continue;
+		}
+		if (!optionsEnded && token.startsWith("--")) {
+			const eq = token.indexOf("=");
+			const option = eq > 0 ? token.slice(0, eq) : token;
+			if (spec.longPatternOptions.has(option)) return "other";
+			if (spec.longValueOptions.has(option)) {
+				if (eq > 0) {
+					i++;
+					continue;
+				}
+				if (i + 1 >= args.length) return "unknown";
+				i += 2;
+				continue;
+			}
+			return "unknown";
+		}
+		if (!optionsEnded && token.startsWith("-") && token !== "-") {
+			const letters = token.slice(1);
+			let consumesNext = false;
+			for (let k = 0; k < letters.length; k++) {
+				const letter = letters[k]!;
+				if (programLetters.includes(letter)) return "other";
+				if (spec.shortValueLetters.includes(letter)) {
+					consumesNext = letters.slice(k + 1) === "";
+					break;
+				}
+			}
+			if (consumesNext && i + 1 >= args.length) return "unknown";
+			i += consumesNext ? 2 : 1;
+			continue;
+		}
+		if (token === "-") return "stdin";
+		return "other";
+	}
+	return "stdin";
+}
+
 export function isClassifiedToolCommand(command: string): boolean {
 	return specFor(command) !== null;
 }

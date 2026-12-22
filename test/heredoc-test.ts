@@ -232,8 +232,36 @@ EOF`,
 		command: `python3 <<'PY'
 rm /etc/passwd
 PY`,
+		expectBlocked: false,
+		note: "interpreter reading from stdin without the dash flag gets the literal scan",
+	},
+	{
+		command: `python3 <<'EOF' | bash
+rm -rf /etc
+EOF`,
 		expectBlocked: true,
-		note: "interpreter reading from stdin: body analyzed at token level",
+		note: "a shell in the same pipeline receives the body",
+	},
+	{
+		command: `python3 <<'EOF' > r.sh; bash r.sh
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "interpreter output written to a file and run by another executor",
+	},
+	{
+		command: `python3 - <<'EOF' > r.sh; bash r.sh
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "interpreter output written to a file and run by another executor with the dash flag",
+	},
+	{
+		command: `python3 - <<'EOF' && sed -n 1p a.txt
+print(10 / 4)
+EOF`,
+		expectBlocked: false,
+		note: "an executor in another pipeline cannot receive the body",
 	},
 	{
 		command: `bash -c 'bash <<EOF
