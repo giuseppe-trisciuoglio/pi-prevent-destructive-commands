@@ -4,7 +4,7 @@
 - Date: 2026-10-27
 - Author: Giuseppe Trisciuoglio
 - Issue: [#33](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/33)
-- Related: [#34](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/34), [#113](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/113)
+- Related: [#34](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/34), [#113](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/113), [#130](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/130)
 - Amends: [ADR 0002](0002-workdir-guard.md)
 
 ## Context
@@ -99,6 +99,60 @@ Known limits:
   `w` command (`sed 's/a/b/w $x' f`) is blocked as an unresolvable variable.
 - D4: shell brace expansion can build a `w` target that is not checked. This
   predates the change.
+
+## Amendment: sed behind wrappers, xargs, loops and find -exec (2026-12)
+
+Command analysis reached a `sed` script only when `sed` was the first word of
+an unguarded simple command. The classification now runs whenever `sed` runs as
+a command: after `do`, `then`, `else`, `{`, `(`, after wrappers with their
+options and arguments (`sudo -u bob`, `env X=1`, `timeout 5`), after `xargs`
+with its options, and between `-exec`, `-execdir`, `-ok` or `-okdir` and its
+terminator (`;`, `\;` or `+`). `gsed` is an alias of `sed`. In a `find -exec`
+delegate, `{}` is a file operand already checked by the find rules; with
+`xargs`, the input files come from standard input and their handling is
+unchanged. The command position after wrappers, `xargs` and `find -exec` is
+resolved by the same table and function used for attached short options (see
+[ADR 0030](0030-attached-short-options.md)).
+
+The BSD and GNU readings of `-i SUFFIX` differ: BSD sed takes the next word as
+the backup suffix, GNU sed does not. `-i ''` and `-i .bak` (a word starting
+with a dot and containing no slash) are accepted only when a script and at
+least one file follow, with `xargs` (files from standard input) and `{}` in
+`find -exec` (files from the search) supplying that file even when it is not
+in the argument list. Every remaining operand that is not the script is
+checked as a file, so a single operand such as `sed -i .bak /etc/passwd` stays
+blocked while `grep -rl x src | xargs sed -i '' 's#../../../../lib#@/lib#g'`
+and the same with `-i .bak` are allowed. A script starting with `/` is
+recognised after an empty suffix when a script and a file follow, allowing
+`sed -i '' '/^import/d' f` while keeping `sed -i '' /etc/p` blocked.
+
+The script parser now accepts labels (`:a`, ended by `;` or a newline as GNU
+sed does, and containing no blank or slash), the branch commands `b`, `t` and
+`T` with a label (ended by `;`, a newline or `}`, so `b}` ends a label), and a
+comment (`#` at the start of a command, to the end of the line). BSD sed reads
+a label up to the newline, so sed versions disagree on where a label ends
+when text follows it after a blank; such a script does not parse and keeps its
+previous verdict, so `sed ':a w /etc/x' f` stays blocked, as do the same forms
+with `b`, `t` and `T`. A semicolon still separates the command:
+`sed ':a;w /etc/x' f` remains blocked because GNU sed reads the `w` command,
+while `sed ':a;s|../../../../x|y|;ta' f` is allowed. In doubt the present
+verdict stays.
+
+Known limits L1 to L5 and changed verdicts M3:
+
+- L1: a label followed by a backslash-newline is read differently by BSD sed;
+  the parser rejects it and keeps the previous verdict.
+- L2: a path that also reads as a script after `-i ''` (for example
+  `sed -i '' /home/bob/x f`) is checked as a path, not exempted as a script.
+- L3: a file named `sed` used as an argument of `sudo -e` can be read as the
+  command word.
+- L4: a command substitution in a sed comment is not covered by the comment
+  parsing and remains conservatively analyzed.
+- L5: a `w`/`r` path without a blank in a script that does not parse is left
+  to the previous generic analysis.
+- M3: attached options behind `xargs -L 1`, `xargs -I %` and `sudo --user`
+  are now checked; their verdicts can change from allowed on 1.7.0 to blocked
+  when the attached value names an outside path.
 
 ## Consequences
 
