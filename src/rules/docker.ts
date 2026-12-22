@@ -41,6 +41,7 @@ const COMPOSE_VALUELESS_OPTIONS: ReadonlySet<string> = new Set([
 	"--verbose",
 ]);
 const REDIRECTION_OPERATORS: ReadonlySet<string> = new Set([">", ">>", "<", "<<", "2>", "2>>"]);
+const VARIABLE_WORD = /^\$(?:[A-Za-z_]\w*|[@*0-9]|\{(?:[A-Za-z_]\w*(?:\[(?:[@*]|\d+)\])?|[@*0-9])\})$/;
 
 function groupEnd(tokens: string[], open: number): number {
 	let depth = 0;
@@ -55,10 +56,6 @@ function hasUnpairedBacktick(token: string): boolean {
 	return token.split("`").length % 2 === 0;
 }
 
-/**
- * Arguments from `start` to the end of the simple command: redirections are dropped and an
- * unquoted substitution, which the tokenizer splits, becomes a single argument.
- */
 function simpleCommandArgs(tokens: string[], start: number): string[] {
 	const args: string[] = [];
 	let position = start;
@@ -128,7 +125,7 @@ function findAfterGlobalOptions(
 	while (position < tokens.length) {
 		const arg = tokens[position]!;
 		if (!arg || SHELL_OPERATORS.has(arg)) break;
-		if (valuelessOptions.has(arg)) {
+		if (valuelessOptions.has(arg) || VARIABLE_WORD.test(arg)) {
 			position++;
 			continue;
 		}
@@ -208,8 +205,8 @@ export function checkDocker(allTokens: string[], i: number): CheckResult {
 	if (sub1 === "context" && sub2 === "rm") {
 		return block("docker context rm removes Docker contexts");
 	}
-	if (sub1 === "swarm" && sub2 === "leave" && allTokens.includes("--force", i + 1)) {
-		return block("docker swarm leave --force forcibly removes the node from the swarm");
+	if (sub1 === "swarm" && sub2 === "leave" && (allTokens.includes("--force", i + 1) || tokens.includes("-f", subcommandIndex + 2))) {
+		return block("docker swarm leave -f/--force forcibly removes the node from the swarm");
 	}
 	return SAFE;
 }

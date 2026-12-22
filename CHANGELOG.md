@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Docker guards now find destructive subcommands after the global options of `docker` and `docker compose` / `docker-compose`, with attached or separate option values. `docker compose down --volumes` and short-option clusters such as `-vt 5` are blocked like `down -v`, while explicit `--volumes=false` and `-v=false`, non-destructive subcommands and words after the real subcommand stay allowed. The checks apply to every Docker destructive rule and stop at the end of each simple command, including in multi-line scripts. See issue #98.
+- Docker guards now find destructive subcommands after the global options of `docker` and `docker compose` / `docker-compose`, with attached or separate option values. `docker compose down --volumes` and short-option clusters such as `-vt 5` are blocked like `down -v`, while explicit `--volumes=false` and `-v=false`, non-destructive subcommands and words after the real subcommand stay allowed. The checks apply to every Docker destructive rule and stop at the end of each simple command, including in multi-line scripts. Redirections (`down 2>/dev/null -v`) and unquoted substitutions (`-p $(basename $PWD)`, backticks) no longer hide `down`, `-v` or a subcommand, `--debug`, `--dry-run`, `--compatibility`, `--all-resources` and `--verbose` are read as options without a value, a variable alone before the subcommand (`docker compose $OPTS down -v`) is skipped, and `docker swarm leave -f` is blocked like `--force`. Known limits are listed in the README. See issue #98.
 
 ## [1.8.0] - 2026-12-22
 
