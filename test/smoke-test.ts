@@ -6,7 +6,7 @@
  */
 
 import { isEscapedOrQuotedOperator, isShellOperator, sliceTokens, tokenize } from "../src/tokenizer";
-import { checkTokens } from "../src/checker";
+import { checkCommand, checkTokens } from "../src/checker";
 import { type CheckCase, check, finishTest, runCheckCases } from "./helpers";
 
 const CWD = "/home/user/projects/demo";
@@ -570,6 +570,103 @@ const cases: CheckCase[] = [
 ];
 
 runCheckCases(cases, (command) => checkTokens(tokenize(command), CWD));
+
+const substitutionCases: CheckCase[] = [
+	{ command: 'echo `git reset --hard`', expectBlocked: true },
+	{ command: 'echo "$(git reset --hard)"', expectBlocked: true },
+	{ command: 'echo "`git reset --hard`"', expectBlocked: true },
+	{ command: 'x=`terraform destroy`', expectBlocked: true },
+	{ command: 'x=`docker system prune -af`', expectBlocked: true },
+	{ command: 'echo "${X:-$(git reset --hard)}"', expectBlocked: true },
+	{ command: 'cat <(git reset --hard)', expectBlocked: true },
+	{ command: 'echo "$(echo "$(git reset --hard)")"', expectBlocked: true },
+	{ command: 'eval "git reset --hard"', expectBlocked: true },
+	{ command: "eval 'terraform destroy'", expectBlocked: true },
+	{ command: 'eval "rm -rf /etc/x"', expectBlocked: true },
+	{ command: 'eval git "reset --hard"', expectBlocked: true },
+	{ command: 'trap "git reset --hard" EXIT', expectBlocked: true },
+	{ command: 'su -c "git reset --hard"', expectBlocked: true },
+	{ command: 'npx -c "git reset --hard"', expectBlocked: true },
+	{ command: 'parallel "git reset --hard"', expectBlocked: true },
+	{ command: 'bash <<< "git reset --hard"', expectBlocked: true },
+	{ command: 'echo `date`', expectBlocked: false },
+	{ command: 'echo `git status`', expectBlocked: false },
+	{ command: 'eval "ls -la"', expectBlocked: false },
+	{ command: 'eval "$(ssh-agent -s)"', expectBlocked: false },
+	{ command: 'eval "$CMD"', expectBlocked: false },
+	{ command: "echo 'run `git reset --hard` to undo'", expectBlocked: false },
+	{ command: 'echo "\\$(git reset --hard)"', expectBlocked: false },
+	{ command: 'echo "$((1 + 2))"', expectBlocked: false },
+	{ command: 'VERSION="$(git describe --tags)"', expectBlocked: false },
+	{ command: 'eval "$(direnv hook bash)"', expectBlocked: false },
+	{ command: 'echo "$(ls -la | wc -l) files"', expectBlocked: false },
+	{ command: 'echo "$((1 + $(git reset --hard)))"', expectBlocked: true },
+	{ command: 'echo $(( $(git reset --hard) ))', expectBlocked: true },
+	{ command: 'trap "rm -rf /etc" EXIT', expectBlocked: true },
+	{ command: 'echo "$(rm -rf /etc)"', expectBlocked: true },
+	{ command: 'echo ""#x; rm -rf /etc', expectBlocked: true },
+	{ command: 'echo "a"#b; git reset --hard', expectBlocked: true },
+	{ command: 'ls "$(dirname "$0")/x"', expectBlocked: false },
+	{ command: 'tmp=$(mktemp); trap \'rm -f "$tmp"\' EXIT', expectBlocked: false },
+	{ command: 'trap \'rm -rf "$TMPDIR/x"\' EXIT', expectBlocked: false },
+	{ command: 'trap \'kill $PID\' EXIT', expectBlocked: false },
+	{ command: 'trap \'rm -f "$tmp"; git reset --hard\' EXIT', expectBlocked: true },
+	{ command: 'trap \'rm -f "$tmp"; docker compose down -v\' EXIT', expectBlocked: true },
+	{ command: 'trap \'rm -rf "$HOME"\' EXIT', expectBlocked: true },
+	{ command: 'trap \'rm -rf "$PWD"\' EXIT', expectBlocked: true },
+	{ command: 'trap \'rm -rf "$OLDPWD"\' EXIT', expectBlocked: true },
+	{ command: 'trap \'rm -rf "${tmp:-/etc}"\' EXIT', expectBlocked: true },
+	{ command: 'trap \'rm -f "$a" "${b}"\' EXIT', expectBlocked: false },
+	{ command: 'trap \'rm -rf "$DIR"/*\' EXIT', expectBlocked: false },
+	{ command: 'trap \'kill $PID; rm -f "$tmp"; echo done\' EXIT', expectBlocked: false },
+	{ command: 'trap \'kill $PID\nrm -f "$tmp"\necho done\' EXIT', expectBlocked: false },
+	{ command: 'echo "text" | bash', expectBlocked: false },
+	{ command: 'echo `date`\nls -la', expectBlocked: false },
+	{ command: 'echo ok\neval "git reset --hard"', expectBlocked: true },
+	{ command: '`git reset --hard`\nls -la', expectBlocked: true },
+	{ command: 'grep -rn "cat <(git reset --hard)" docs', expectBlocked: false },
+	{ command: 'echo "avoid cat <(git reset --hard)"', expectBlocked: false },
+	{ command: 'gh pr create --title x --body "Blocked now: cat <(git reset --hard)"', expectBlocked: false },
+	{ command: 'echo "avoid tee >(git reset --hard)"', expectBlocked: false },
+	{ command: 'tee >(git reset --hard)', expectBlocked: true },
+	{ command: 'echo "$(cat <(git reset --hard))"', expectBlocked: true },
+	{ command: 'tmp=$(mktemp -d); trap "rm -rf \'$tmp\'" EXIT', expectBlocked: false },
+	{ command: 'trap "rm -f \'$a\' \'$b\'" EXIT', expectBlocked: false },
+	{ command: 'trap \'rm -rf "${tmp:-}"\' EXIT', expectBlocked: false },
+	{ command: 'trap \'rm -rf "${tmp:?}"\' EXIT', expectBlocked: false },
+	{ command: 'trap \'rm -rf "${tmp:?tmp is unset}"\' EXIT', expectBlocked: false },
+	{ command: 'trap "rm -rf \'$tmp\'; git reset --hard" EXIT', expectBlocked: true },
+	{ command: 'trap "rm -rf \'$HOME\'" EXIT', expectBlocked: true },
+	{ command: 'trap \'rm -rf "${HOME:?}"\' EXIT', expectBlocked: true },
+	{ command: 'cat > a.txt <<\'EOF\'\nhi\nEOF\necho "$(git reset --hard)"', expectBlocked: true },
+	{ command: 'cat > a.txt <<\'EOF\'\nhi\nEOF\nx=`git reset --hard`', expectBlocked: true },
+	{ command: 'cat > a.txt <<\'EOF\'\nhi\nEOF\necho "$(date)"', expectBlocked: false },
+	{ command: 'cat <<EOF\n$(ls $(pwd)/src # don\'t\ngit reset --hard)\nEOF', expectBlocked: true },
+	{ command: 'cat <<EOF\n$(ls $(pwd)/src # don\'t\nls -la)\nEOF', expectBlocked: false },
+	{ command: 'echo "${X}" # use `git reset --hard`', expectBlocked: false },
+	{ command: 'echo "${X}" # don\'t\necho "$(git reset --hard)"', expectBlocked: true },
+	{ command: 'x="$(curl -s https://example.com/a)"', expectBlocked: true },
+	{ command: 'out="$(git push 2>&1)"', expectBlocked: true },
+	{ command: 'x="$(find "$DIR" -name x)"', expectBlocked: true },
+];
+
+runCheckCases(substitutionCases, (command) => checkCommand(command, CWD));
+
+check(
+	'cd with a harmless substitution keeps its verdict',
+	checkCommand('cd "$(git rev-parse --show-toplevel)/src"', CWD).dangerous,
+	false,
+);
+check(
+	'trap text with only an unresolved variable keeps its verdict',
+	checkCommand("trap 'rm -f \"$tmp\"' EXIT", CWD).dangerous,
+	false,
+);
+check(
+	'substitution reason names where it was found',
+	checkCommand('echo `git reset --hard`', CWD).reason.includes('in a command substitution'),
+	true,
+);
 
 check('double-quoted backslash before slash is kept', tokenize('echo "a\\/b"'), ["echo", "a\\/b"]);
 check('double-quoted backslash before dot is kept', tokenize('echo "a\\.b"'), ["echo", "a\\.b"]);

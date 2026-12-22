@@ -1,9 +1,12 @@
 import {
 	analyzeHeredocCommand,
+	analyzeTrapOperand,
 	checkQuotedCommandWrapper,
 	classifySedOperands,
 	createCommandTokenCursor,
+	hereStringScript,
 	shellCommandScript,
+	stringExecutorScripts,
 } from "../command-analysis";
 import {
 	DELEGATION_COMMANDS,
@@ -635,6 +638,7 @@ export function checkPathInsideWorkdir(
 	if (hasShellVariable(p)) {
 		return block(
 			`path contains a variable that cannot be resolved statically: ${JSON.stringify(p)}`,
+			"unresolved-variable",
 		);
 	}
 	if (hasGlobMagic(p)) {
@@ -679,14 +683,14 @@ function expandTmpdir(p: string): string | CheckResult {
 	TMPDIR_REFERENCE.lastIndex = 0;
 	if (!TMPDIR_REFERENCE.test(p)) return p;
 	if (tmpdirMayChange) {
-		return block(`path contains a variable that cannot be resolved statically: ${JSON.stringify(p)} (the command may change TMPDIR)`);
+		return block(`path contains a variable that cannot be resolved statically: ${JSON.stringify(p)} (the command may change TMPDIR)`, "unresolved-variable");
 	}
 	const value = process.env.TMPDIR;
 	if (!value) {
-		return block(`path contains a variable that cannot be resolved statically: ${JSON.stringify(p)} (TMPDIR is not set)`);
+		return block(`path contains a variable that cannot be resolved statically: ${JSON.stringify(p)} (TMPDIR is not set)`, "unresolved-variable");
 	}
 	if (!isAbsolute(value) || /[$`*?[\n]/.test(value)) {
-		return block(`path contains a variable that cannot be resolved statically: ${JSON.stringify(p)} (TMPDIR is not a plain absolute path)`);
+		return block(`path contains a variable that cannot be resolved statically: ${JSON.stringify(p)} (TMPDIR is not a plain absolute path)`, "unresolved-variable");
 	}
 	const directory = value.length > 1 ? value.replace(/\/+$/, "") : value;
 	return p.replace(TMPDIR_REFERENCE, () => directory);
@@ -941,9 +945,9 @@ function checkProgramLiteral(literal: string, cwd: string, boundaryCwd: string, 
 	if (/\s/.test(literal) && literal.includes("/")) {
 		if (hasLoneSlashBetween(literal) && !startsWithKnownCommand(literal) && !LITERAL_FILE_COMMANDS.has(leadingWord(literal) ?? "") && !hasLoneSlashStructure(literal)) {
 			const filtered = literal.split(/\s+/).filter((part) => part !== "/").join(" ");
-			return checkCommandWorkdir(filtered, cwd, depth + 1);
+			return checkCommandWorkdir(filtered, cwd, depth + 1, false);
 		}
-		return checkCommandWorkdir(literal, cwd, depth + 1);
+		return checkCommandWorkdir(literal, cwd, depth + 1, false);
 	}
 	if (looksLikePath(literal)) return checkPathInsideWorkdir(literal, cwd, boundaryCwd, "read");
 	return SAFE;
@@ -1660,8 +1664,8 @@ function checkCommandTokens(
 			forEachCwd((candidate) =>
 				checkCommandPath(expandLiteralAssignments(p, literalAssignments), candidate, boundaryCwd, access),
 			);
-		const checkNested = (command: string): CheckResult =>
-			forEachCwd((candidate) => checkCommandWorkdir(command, candidate, depth + 1));
+		const checkNested = (command: string, runsSubstitutions = true): CheckResult =>
+			forEachCwd((candidate) => checkCommandWorkdir(command, candidate, depth + 1, runsSubstitutions));
 
 		if (token === "find") {
 			const { roots, placeholderIndices } = findPlaceholderCandidates(tokens, i);
@@ -1844,6 +1848,11 @@ function checkCommandTokens(
 				const result = checkNested(script);
 				if (result.dangerous) return result;
 			}
+			const hereString = hereStringScript(tokens, i);
+			if (hereString !== undefined) {
+				const result = checkNested(hereString);
+				if (result.dangerous) return result;
+			}
 			continue;
 		}
 
@@ -1867,7 +1876,7 @@ function checkCommandTokens(
 				if (operand === "--") continue;
 				if (operand.startsWith("-")) break;
 				const { word } = joinedWord(tokens, j);
-				const result = checkNested(word);
+				const result = analyzeTrapOperand(word, (command) => checkNested(command));
 				if (result.dangerous) return result;
 				break;
 			}
@@ -2038,11 +2047,11 @@ function checkCommandTokens(
 			if (textArg) continue;
 			if (loneSlashText) {
 				const filtered = word.split(/\s+/).filter((part) => part !== "/").join(" ");
-				const r = checkNested(filtered);
+				const r = checkNested(filtered, false);
 				if (r.dangerous) return r;
 				continue;
 			}
-			const r = checkNested(token);
+			const r = checkNested(token, false);
 			if (r.dangerous) return r;
 			continue;
 		}
@@ -2088,13 +2097,13 @@ function checkCommandTokens(
 	return SAFE;
 }
 
-export function checkCommandWorkdir(command: string, cwd: string, depth = 0): CheckResult {
-	const present = analyzeCommandWorkdir(command, cwd, depth);
+export function checkCommandWorkdir(command: string, cwd: string, depth = 0, runsSubstitutions = true): CheckResult {
+	const present = analyzeCommandWorkdir(command, cwd, depth, runsSubstitutions);
 	if (depth > 0 || !present.dangerous) return present;
-	return resolveLoopValues(command, present, (candidate) => analyzeCommandWorkdir(candidate, cwd, depth));
+	return resolveLoopValues(command, present, (candidate) => analyzeCommandWorkdir(candidate, cwd, depth, runsSubstitutions));
 }
 
-function analyzeCommandWorkdir(command: string, cwd: string, depth: number): CheckResult {
+function analyzeCommandWorkdir(command: string, cwd: string, depth: number, runsSubstitutions: boolean): CheckResult {
 	if (depth === 0) {
 		resetExpandableTokens();
 		tmpdirMayChange = TMPDIR_MENTION.test(command);
@@ -2105,6 +2114,12 @@ function analyzeCommandWorkdir(command: string, cwd: string, depth: number): Che
 		);
 	}
 
+	const substitution = (substitution: string): CheckResult => {
+		const result = checkCommandWorkdir(substitution, cwd, depth + 1);
+		if (!result.dangerous) return result;
+		if (result.kind === "in-substitution") return result;
+		return block(`${result.reason} — in a command substitution`, "in-substitution");
+	};
 	return analyzeHeredocCommand(
 		command,
 		(tokens) => checkCommandTokens(tokens, cwd, depth, cwd),
@@ -2117,6 +2132,7 @@ function analyzeCommandWorkdir(command: string, cwd: string, depth: number): Che
 			}
 			return SAFE;
 		},
+		runsSubstitutions ? substitution : undefined,
 	);
 }
 

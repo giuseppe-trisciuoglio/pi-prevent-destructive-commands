@@ -1471,10 +1471,12 @@ EOF
 	case_(`cat "$TMPDIR/../../../../etc/passwd"`, true, "expanded path escaping the cwd is blocked");
 	case_(`cd "$TMPDIR" && cat ../../../../../etc/passwd`, true, "relative escape after cd $TMPDIR is blocked");
 	case_(`ls "$X"/*.pid`, true, "unresolvable quoted variable + glob is not read as a glob from /");
+	case_('trap \'rm -rf "$TMPDIR/x"\' EXIT', false, "trap cleanup of a $TMPDIR path inside cwd is allowed");
 	process.env.TMPDIR = "/home/user/other";
 	case_(`cat "$TMPDIR/x"`, true, "TMPDIR outside cwd and temp is blocked");
 	delete process.env.TMPDIR;
 	case_(`cat "$TMPDIR/x"`, true, "unset TMPDIR is blocked");
+	case_('trap \'rm -rf "$TMPDIR/x"\' EXIT', true, "trap cleanup of an unset TMPDIR path is blocked");
 	if (savedTmpdir === undefined) delete process.env.TMPDIR;
 	else process.env.TMPDIR = savedTmpdir;
 }
@@ -1734,6 +1736,44 @@ case_("cat > a.md <<EOF\nv$(cut -d. -f1 <<< \"$V\")\n\nEdit /etc/app.conf (optio
 case_("cat > a.md <<EOF\n$(echo $((1 << 4)))\nsee /etc/hosts (y)\nEOF", false, "prose after a shift stays data");
 case_("cat > a.md <<EOF\n$(case \"$E\" in prod) echo p;; *) echo d;; esac)\n\nEdit /etc/app.conf (optional)\nEOF", false, "prose after a case statement stays data");
 case_("cat > a.md <<EOF\n$(cat <<'X'\nhello (x)\nX\n)\nsee /etc/hosts (y)\nEOF", false, "prose after a nested heredoc stays data");
+case_('echo "$(cat /etc/passwd)"', true, "double-quoted substitution reading outside is blocked");
+case_('echo `cat /etc/passwd`', true, "backtick substitution reading outside is blocked");
+case_('cat <(cat /etc/passwd)', true, "process substitution reading outside is blocked");
+case_('echo "${X:-$(cat /etc/passwd)}"', true, "substitution inside a parameter expansion reading outside is blocked");
+case_('bash <<< "cat /etc/passwd"', true, "here-string given to a shell reading outside is blocked");
+case_('echo `date`', false, "harmless backtick substitution stays allowed");
+case_('echo "$(date)"', false, "harmless double-quoted substitution stays allowed");
+case_('eval "$(ssh-agent -s)"', false, "eval of a substitution output keeps its verdict");
+case_('eval "$(direnv hook bash)"', false, "eval of a harmless substitution output stays allowed");
+case_('echo "$(ls -la | wc -l) files"', false, "harmless substitution in a report stays allowed");
+case_("echo ''#x; cat /etc/passwd", true, "a hash glued to a quoted segment does not hide the next command");
+case_('echo "a"#b; cat /etc/passwd', true, "a hash glued to a double-quoted segment does not hide the next command");
+case_('echo "$(cat /etc/passwd)"', true, "double-quoted substitution reading outside is blocked");
+case_('source "$(dirname "$0")/x.sh"', false, "a path with a harmless substitution keeps its verdict");
+case_('cat "$(dirname "$0")/../a"', false, "a path with a harmless substitution and a parent segment keeps its verdict");
+case_('tmp=$(mktemp); trap \'rm -f "$tmp"\' EXIT', false, "trap cleanup with only a variable keeps its verdict");
+case_('trap \'kill $PID\' EXIT', false, "trap with only a variable keeps its verdict");
+case_('trap \'rm -f "$tmp"; cat /etc/passwd\' EXIT', true, "a destructive command after a variable in a trap operand is blocked");
+case_('trap \'cat "$HOME/x"\' EXIT', true, "trap operand naming HOME with a path is blocked");
+case_('trap \'rm -rf "$HOME"\' EXIT', false, "workdir guard allows a bare variable target, as before");
+case_('trap \'rm -rf "${tmp:-/etc}"\' EXIT', true, "other expansions in a trap operand keep the block");
+case_('trap \'rm -f "$a" "${b}"\' EXIT', false, "trap cleanup with two variables keeps its verdict");
+case_('trap \'kill $PID\nrm -f "$tmp"\necho done\' EXIT', false, "multi-line trap cleanup keeps its verdict");
+case_('echo `date`\ncat src/a.ts', false, "harmless substitution on the first line, inside path on the next");
+case_('echo ok\nbash <<< "cat /etc/passwd"', true, "here-string to a shell on the second line is blocked");
+case_('echo "text" | bash', false, "piped text to a shell stays out of scope");
+case_("echo 'see `~/.nvm`'", false, "single-quoted backticks around a home path are text");
+case_("gh pr comment 1 --body 'see `/etc/hosts`'", false, "single-quoted backticks in a comment body are text");
+case_("gh issue create --title x --body 'see `~/.nvm` and `/etc/hosts`'", false, "single-quoted backticks in an issue body are text");
+case_("git log --grep 'see `/etc/hosts`'", false, "single-quoted backticks in a search pattern are text");
+case_("curl -s localhost:3000 -d 'see `~/.nvm`'", false, "single-quoted backticks in request data are text");
+case_('echo "see `cat /etc/passwd`"', true, "double-quoted backticks still run");
+case_('gh pr comment 1 --body "see $(cat /etc/passwd)"', true, "double-quoted substitution in a comment body still runs");
+case_("cat > a.txt <<'EOF'\nhi\nEOF\necho \"$(cat /etc/passwd)\"", true, "substitution after a heredoc is found");
+case_("cat > a.txt <<'EOF'\nhi\nEOF\nx=`cat /etc/passwd`", true, "backticks after a heredoc are found");
+case_("cat > a.txt <<'EOF'\nhi\nEOF\necho \"$(date)\"", false, "harmless substitution after a heredoc");
+case_("cat <<EOF\n$(ls $(pwd)/src # don't\ncat /etc/passwd)\nEOF", true, "a comment after a substitution does not break the scan");
+case_("cat <<EOF\n$(ls $(date) src # don't\nls -la)\nEOF", false,"harmless lines after a comment after a substitution");
 
 if (failed > 0) {
 	console.error(`\n${failed} test(s) failed`);

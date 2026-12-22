@@ -61,7 +61,9 @@ All rules are defined in [`src/config.ts`](src/config.ts) and can be customized.
 The analyzer traverses common command wrappers and nested structures so a destructive command can't hide:
 
 - **Wrappers**: `sudo`, `env`, `timeout`, `nice`, `nohup`, `ionice`, `time`
-- **Shell invocations**: `bash -c "..."`, `sh -c "..."`, `zsh -c "..."`
+- **Shell invocations**: `bash -c "..."`, `sh -c "..."`, `zsh -c "..."`, `bash <<< "..."`
+- **Command substitutions**: `$(...)` and backticks, also inside double quotes, `${...}` and `$((...))`, and unquoted `<(...)` and `>(...)` (inside double quotes they are text) — each is analysed as a nested command, one level deeper. A command inside a quoted `$(...)` gets the verdict it has on its own, so `x="$(curl -s https://...)"`, `out="$(git push 2>&1)"` and `x="$(find "$DIR" -name x)"` are blocked. Single-quoted text is never searched. Known limits are listed in [ADR 0032](docs/adr/0032-command-substitutions.md)
+- **String executors**: `eval <words>`, `trap <command> <signal>`, `su -c`/`--command`/`--session-command`, `npx -c`, `parallel "<command>"`
 - **Execution delegation**: `find -exec`, `xargs`, `parallel`
 - **Quoted wrappers**: `watch "rm foo"`, `strace "..."`
 - **Pipelines & chains**: `|`, `&&`, `||`, `;`
