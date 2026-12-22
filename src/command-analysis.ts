@@ -1,4 +1,5 @@
-import { HEREDOC_EXECUTOR_COMMANDS, SHELL_OPERATORS, SQL_CLIENT_COMMANDS } from "./config";
+import { basename, extname, normalize } from "node:path";
+import { HEREDOC_EXECUTOR_COMMANDS, SHELL_COMMANDS, SHELL_OPERATORS, SQL_CLIENT_COMMANDS } from "./config";
 import { extractHeredocs } from "./heredoc";
 import { forEachPositionalArg } from "./rules/args";
 import { interpreterLanguage, simpleProgramLiterals } from "./rules/program-operands";
@@ -105,7 +106,17 @@ export function analyzeHeredocCommand(
 	const result = analyzeTokens(lineTokens);
 	if (result.dangerous) return result;
 
-	if (extraction.bodies.length > 0 && lineTokens.some((token) => HEREDOC_EXECUTOR_COMMANDS.has(token))) {
+	const dataHeredoc = extraction.bodies.length === 1
+		? plainDataHeredoc(lineTokens, extraction.bodies[0]!, extraction.expands[0]!)
+		: null;
+	if (dataHeredoc !== null) {
+		const body = extraction.bodies[0]!;
+		const literals = dataHeredoc.language === null ? null : simpleProgramLiterals(body, dataHeredoc.language);
+		const passesLiteralScan = dataHeredoc.language === null
+			|| (literals !== null && !analyzeProgramLiterals(literals).dangerous);
+		const bodyResult = passesLiteralScan ? SAFE : analyzeBody(body);
+		if (bodyResult.dangerous) return bodyResult;
+	} else if (extraction.bodies.length > 0 && lineTokens.some((token) => HEREDOC_EXECUTOR_COMMANDS.has(token))) {
 		const programLanguage = stdinProgramLanguage(lineTokens);
 		for (let index = 0; index < extraction.bodies.length; index++) {
 			const body = extraction.bodies[index]!;
@@ -125,6 +136,204 @@ export function analyzeHeredocCommand(
 	}
 
 	return result;
+}
+
+interface PlainDataHeredoc {
+	language: "js" | "python" | null;
+}
+
+const SIMPLE_SEPARATORS: ReadonlySet<string> = new Set([";", "&&", "||"]);
+const ECHO_LIKE_COMMANDS: ReadonlySet<string> = new Set(["echo", "printf", "grep", "rg"]);
+const DATA_EXTENSIONS: ReadonlySet<string> = new Set([".md", ".txt", ".json", ".yml", ".yaml", ".toml", ".csv", ".html", ".css"]);
+const NODE_EXTENSIONS: ReadonlySet<string> = new Set([".js", ".mjs", ".cjs", ".ts"]);
+const REJECTED_SIMPLE_TOKENS: ReadonlySet<string> = new Set([
+	"|", "&", "(", ")", "{", "}", "2>", "2>>", "!",
+	"if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case", "esac", "in", "select", "function", "coproc",
+	"eval", "source", ".", "exec", "alias", "cd", "mv", "cp", "ln", "chmod",
+]);
+
+function plainDataHeredoc(tokens: readonly string[], body: string, expands: boolean): PlainDataHeredoc | null {
+	if (expands && /[$`\\]/.test(body)) return null;
+	if (tokens.filter((token) => token === "<<").length !== 1) return null;
+	if (tokens.some((token, index) => REJECTED_SIMPLE_TOKENS.has(token) || /[$`\\]/.test(token) || isGluedToPrevious(tokens, index))) return null;
+	const commands = simpleCommandList(tokens);
+	if (commands === null) return null;
+	const receiverIndex = commands.findIndex((command) => command.includes("<<"));
+	if (receiverIndex < 0) return null;
+	const writtenFile = dataReceiverFile(commands[receiverIndex]!);
+	if (writtenFile === null) return null;
+
+	const extension = extname(writtenFile);
+	const matchingKind = extension === ".py" ? "python" : NODE_EXTENSIONS.has(extension) ? "node" : null;
+	const executorKinds: string[] = [];
+	let language: "js" | "python" | null = null;
+	for (let index = 0; index < commands.length; index++) {
+		if (index === receiverIndex) continue;
+		const command = commands[index]!;
+		const executorIndices = command.flatMap((token, tokenIndex) => HEREDOC_EXECUTOR_COMMANDS.has(token) ? [tokenIndex] : []);
+		let scriptIndex = -1;
+		if (executorIndices.length > 0) {
+			const name = command[0]!;
+			if (ECHO_LIKE_COMMANDS.has(name)) {
+				const args = plainArgumentIndices(command);
+				if (args === null || executorIndices.some((tokenIndex) => !args.has(tokenIndex))) return null;
+				executorKinds.push("echo");
+			} else if (name === "node" || name === "python" || name === "python3" || SHELL_COMMANDS.has(name)) {
+				if (executorIndices.length !== 1 || executorIndices[0] !== 0) return null;
+				const script = staticScriptFile(command);
+				if (script === null) return null;
+				scriptIndex = script.index;
+				if (SHELL_COMMANDS.has(name)) {
+					if (samePath(script.path, writtenFile)) return null;
+					executorKinds.push("shell");
+				} else {
+					const kind = name === "node" ? "node" : "python";
+					executorKinds.push(kind);
+					if (kind === matchingKind || samePath(script.path, writtenFile)) language = kind === "node" ? "js" : "python";
+				}
+			} else {
+				return null;
+			}
+		}
+		for (let tokenIndex = 0; tokenIndex < command.length; tokenIndex++) {
+			if (tokenIndex !== scriptIndex && mentionsPath(command[tokenIndex]!, writtenFile)) return null;
+		}
+	}
+
+	if (!DATA_EXTENSIONS.has(extension)) {
+		if (matchingKind === null || executorKinds.some((kind) => kind !== "echo" && kind !== matchingKind)) return null;
+	}
+	return { language };
+}
+
+function simpleCommandList(tokens: readonly string[]): string[][] | null {
+	const commands: string[][] = [[]];
+	for (const token of tokens) {
+		if (SIMPLE_SEPARATORS.has(token)) {
+			if (commands.at(-1)!.length === 0) return null;
+			commands.push([]);
+		} else {
+			commands.at(-1)!.push(token);
+		}
+	}
+	if (commands.at(-1)!.length === 0) commands.pop();
+	return commands.length > 0 && commands.every((command) => command.length > 0) ? commands : null;
+}
+
+function staticPath(token: string | undefined): string | null {
+	if (token === undefined || token === "" || token === "-" || SHELL_OPERATORS.has(token)) return null;
+	if (/[$`\\*?\[\]{}~]/.test(token)) return null;
+	return normalize(token);
+}
+
+function samePath(left: string | null, right: string): boolean {
+	return left !== null && basename(left).toLowerCase() === basename(right).toLowerCase();
+}
+
+function mentionsPath(token: string, writtenFile: string): boolean {
+	if (samePath(staticPath(token), writtenFile)) return true;
+	const equals = token.indexOf("=");
+	return equals > 0 && samePath(staticPath(token.slice(equals + 1)), writtenFile);
+}
+
+function heredocOperandEnd(command: readonly string[], index: number): number {
+	let cursor = index + 1;
+	if (command[cursor] === "-") cursor++;
+	const delimiter = command[cursor];
+	if (delimiter === undefined || SHELL_OPERATORS.has(delimiter)) return -1;
+	return cursor + 1;
+}
+
+function dataReceiverFile(command: readonly string[]): string | null {
+	if (command[0] === "cat") {
+		let output: string | null = null;
+		let heredocs = 0;
+		for (let index = 1; index < command.length;) {
+			const token = command[index]!;
+			if (token === "<<") {
+				const end = heredocOperandEnd(command, index);
+				if (end < 0) return null;
+				heredocs++;
+				index = end;
+			} else if (token === ">" || token === ">>") {
+				if (output !== null) return null;
+				output = staticPath(command[index + 1]);
+				if (output === null) return null;
+				index += 2;
+			} else if (token.startsWith("-") && token !== "-") {
+				index++;
+			} else {
+				return null;
+			}
+		}
+		return heredocs === 1 ? output : null;
+	}
+	if (command[0] !== "tee") return null;
+	let output: string | null = null;
+	let heredocs = 0;
+	let optionsEnded = false;
+	for (let index = 1; index < command.length;) {
+		const token = command[index]!;
+		if (token === "<<") {
+			const end = heredocOperandEnd(command, index);
+			if (end < 0) return null;
+			heredocs++;
+			index = end;
+		} else if (!optionsEnded && (token === "-a" || token === "--append")) {
+			index++;
+		} else if (!optionsEnded && token === "--") {
+			optionsEnded = true;
+			index++;
+		} else {
+			if (output !== null || (!optionsEnded && token.startsWith("-"))) return null;
+			output = staticPath(token);
+			if (output === null) return null;
+			index++;
+		}
+	}
+	return heredocs === 1 ? output : null;
+}
+
+function plainArgumentIndices(command: readonly string[]): Set<number> | null {
+	const indices = new Set<number>();
+	let optionsEnded = false;
+	for (let index = 1; index < command.length; index++) {
+		const token = command[index]!;
+		if (!optionsEnded && token === "--") {
+			optionsEnded = true;
+			continue;
+		}
+		if (SHELL_OPERATORS.has(token) || (!optionsEnded && token.startsWith("-"))) return null;
+		indices.add(index);
+	}
+	return indices;
+}
+
+function staticScriptFile(command: readonly string[]): { path: string; index: number } | null {
+	let script: { path: string; index: number } | null = null;
+	let optionsEnded = false;
+	for (let index = 1; index < command.length; index++) {
+		const token = command[index]!;
+		if (!optionsEnded && token === "--") {
+			optionsEnded = true;
+			continue;
+		}
+		if (token === "<") {
+			if (script !== null) return null;
+			const path = staticPath(command[index + 1]);
+			if (path === null) return null;
+			script = { path, index: index + 1 };
+			index++;
+			continue;
+		}
+		if (SHELL_OPERATORS.has(token) || (!optionsEnded && token.startsWith("-"))) return null;
+		if (script === null) {
+			const path = staticPath(token);
+			if (path === null) return null;
+			script = { path, index };
+		}
+	}
+	return script;
 }
 
 function stdinProgramLanguage(tokens: readonly string[]): "js" | "python" | null {

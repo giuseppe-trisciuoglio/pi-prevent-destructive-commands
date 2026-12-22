@@ -28,7 +28,6 @@ export const PATH_SENSITIVE_COMMANDS: ReadonlySet<string> = new Set([
  * files (e.g., `.env`, SSH keys, credentials).
  */
 export const FILE_READING_COMMANDS: ReadonlySet<string> = new Set([
-	"ls",
 	"cat",
 	"less",
 	"more",

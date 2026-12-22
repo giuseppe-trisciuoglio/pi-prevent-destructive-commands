@@ -921,8 +921,14 @@ const SHELL_BUILTIN_COMMANDS: ReadonlySet<string> = new Set([
 	"for", "while", "until", "if", "then", "else", "elif", "fi", "do", "case", "esac", "select", "time",
 ]);
 
+const DIRECTORY_COMMANDS: ReadonlySet<string> = new Set([
+	"ls", "dir", "tree", "du", "df", "stat", "file", "tar", "zip",
+	"rsync", "make", "chown", "chgrp", "chmod", "mount", "open", "code",
+]);
+
 function isKnownCommandWord(word: string): boolean {
 	return (
+		DIRECTORY_COMMANDS.has(word) ||
 		FILE_READING_COMMANDS.has(word) ||
 		PATH_SENSITIVE_COMMANDS.has(word) ||
 		SHELL_COMMANDS.has(word) ||
@@ -944,6 +950,25 @@ function hasLineShell(tokens: readonly string[]): boolean {
 	return tokens.some((token) => SHELL_COMMANDS.has(token) || token === "eval" || token === "source" || token === ".");
 }
 
+const LINE_CONTROL_WORDS: ReadonlySet<string> = new Set(["alias", "unalias", "function"]);
+
+function hasLineControlWord(tokens: readonly string[]): boolean {
+	return tokens.some((token) => LINE_CONTROL_WORDS.has(token));
+}
+
+function hasFunctionDefinition(tokens: readonly string[]): boolean {
+	for (let k = 0; k + 1 < tokens.length; k++) {
+		if (tokens[k] === "(" && tokens[k + 1] === ")") return true;
+	}
+	return false;
+}
+
+const LONE_SLASH_FORBIDDEN = /[;&|()<>{}\n]/;
+
+function hasLoneSlashStructure(word: string): boolean {
+	return LONE_SLASH_FORBIDDEN.test(word);
+}
+
 function simpleCommandHasExecutor(tokens: readonly string[], start: number, end: number): boolean {
 	for (let k = start; k < end; k++) {
 		if (STRING_EXECUTOR_COMMANDS.has(tokens[k]!)) return true;
@@ -962,13 +987,10 @@ function precedingTextOption(tokens: readonly string[], start: number, end: numb
 	if (head === null || head.word !== "gh") return false;
 	if (!(head.index + 1 < end && GH_SUBCOMMANDS.has(tokens[head.index + 1]!))) return false;
 	const previous = tokens[index - 1] ?? "";
-	const previousPrevious = tokens[index - 2] ?? "";
 	if (TEXT_OPTION_FLAGS.has(previous) && !SHELL_OPERATORS.has(previous)) return true;
 	for (const flag of TEXT_OPTION_FLAGS) {
-		if (flag.startsWith("--") && previous === `${flag}=`) return true;
-		if (!flag.startsWith("--") && previous.length > flag.length - 1 && previous.startsWith(flag)) {
-			if (previousPrevious !== flag) return true;
-		}
+		if (previous === `${flag}=`) return true;
+		if (!flag.startsWith("--") && previous === flag) return true;
 	}
 	return false;
 }
@@ -1387,17 +1409,18 @@ function checkCommandTokens(
 			const to = simpleCommandEnd(tokens, i);
 			const joined = joinedWord(tokens, i);
 			const word = joined.word;
-			const hasExpansion = isExpandableToken(word) || word.includes("`") || /\t/.test(word) || /\$[A-Za-z_]/.test(word);
+			const hasExpansion = isExpandableToken(word) || word.includes("`") || /\$[A-Za-z_]/.test(word);
 			const piped = tokens.slice(to).some((item) => item === "|") || tokens.slice(from, i).some((item) => item === "|");
 			const redirectedOut = tokens.slice(from).some((item) => WRITE_REDIRECT_OPERATORS.has(item));
 			const outputSubs = tokens.some((item, k) => k < i && (word.includes("$(") || isExpandableToken(item)));
 			const executorHere = simpleCommandHasExecutor(tokens, from, to);
 			const lineShell = hasLineShell(tokens);
-			const disqualified = hasExpansion || executorHere || lineShell || piped || redirectedOut || outputSubs;
+			const lineControl = hasLineControlWord(tokens) || hasFunctionDefinition(tokens);
+			const disqualified = hasExpansion || executorHere || lineShell || lineControl || piped || redirectedOut || outputSubs;
 			const textArg = !disqualified && isTextArgument(tokens, from, to, i);
 			const headWord = simpleCommandWord(tokens, from, to);
 			const headAtStart = headWord !== null && headWord.index === from;
-			const loneSlashText = !disqualified && headAtStart && /\s/.test(word) && hasLoneSlashBetween(word) && !startsWithKnownCommand(word);
+			const loneSlashText = !disqualified && headAtStart && /\s/.test(word) && hasLoneSlashBetween(word) && !startsWithKnownCommand(word) && !hasLoneSlashStructure(word);
 			if (textArg) continue;
 			if (loneSlashText) {
 				const filtered = word.split(/\s+/).filter((part) => part !== "/").join(" ");
@@ -1405,7 +1428,7 @@ function checkCommandTokens(
 				if (r.dangerous) return r;
 				continue;
 			}
-			const r = checkNested(word);
+			const r = checkNested(token);
 			if (r.dangerous) return r;
 			continue;
 		}

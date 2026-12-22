@@ -217,6 +217,138 @@ $DELIM`,
 		expectBlocked: true,
 		note: "here-string: untouched by extraction (legacy token behavior)",
 	},
+	{
+		command: `cat > t/f.mjs <<'EOF'
+rm -rf /etc
+EOF
+echo node`,
+		expectBlocked: false,
+		note: "an executor name used only as an echo argument does not execute the data body",
+	},
+	{
+		command: `cat > t/f.mjs <<'EOF' && node t/f.mjs
+rm -rf /etc
+EOF`,
+		expectBlocked: false,
+		note: "a matching Node interpreter uses the program scan instead of shell analysis",
+	},
+	{
+		command: `cat > notes.md <<'EOF'
+rm -rf /etc
+EOF
+bash build.sh`,
+		expectBlocked: false,
+		note: "a markdown body is not code for a later shell script",
+	},
+	{
+		command: `tee notes.md <<'EOF'
+rm -rf /etc
+EOF
+printf bash`,
+		expectBlocked: false,
+		note: "tee is a plain data receiver and printf arguments are harmless",
+	},
+	{
+		command: `cat > notes.md <<'EOF'; grep python notes.txt
+rm -rf /etc
+EOF`,
+		expectBlocked: false,
+		note: "a harmless grep argument can follow the receiver with a semicolon",
+	},
+	{
+		command: `cat > notes.md <<'EOF' || rg node notes.txt
+rm -rf /etc
+EOF`,
+		expectBlocked: false,
+		note: "a harmless rg argument can follow the receiver with an OR separator",
+	},
+	...["bash run.sh", "bash ./run.sh", "bash < run.sh"].map((executor) => ({
+		command: `cat > run.sh <<'EOF'
+rm -rf /etc
+EOF
+${executor}`,
+		expectBlocked: true,
+		note: `a shell script written by the heredoc stays shell-analyzed: ${executor}`,
+	})),
+	...["bash x.md", "bash ./X.MD"].map((executor) => ({
+		command: `cat > X.md <<'EOF'
+rm -rf /etc
+EOF
+${executor}`,
+		expectBlocked: true,
+		note: `written and executed paths compare case-insensitively: ${executor}`,
+	})),
+	{
+		command: `cat > n.md <<'EOF'
+rm -rf /etc
+EOF
+bash ${CWD}/n.md`,
+		expectBlocked: true,
+		note: "an absolute shell script path matches the written file by base name",
+	},
+	{
+		command: `cat > config.sh <<'EOF'
+rm -rf /etc
+EOF
+bash build.sh`,
+		expectBlocked: true,
+		note: "a shell-extension body stays shell-analyzed even when another script runs",
+	},
+	{
+		command: `cat > f.mjs <<'EOF'
+rm -rf /etc
+EOF
+bash build.sh`,
+		expectBlocked: true,
+		note: "a code-extension body is not data for a different shell executor",
+	},
+	{
+		command: `cat > f.mjs <<'EOF'
+rm -rf /etc
+EOF
+python3 other.py`,
+		expectBlocked: true,
+		note: "a JavaScript body is not data for a Python executor",
+	},
+	{
+		command: `cat > f.mjs <<'EOF'
+rm -rf /etc
+EOF
+echo f.mjs; echo node`,
+		expectBlocked: true,
+		note: "an unrelated later mention of the written file keeps the legacy analysis",
+	},
+	{
+		command: `cat > notes.md <<'EOF'
+rm -rf /etc
+EOF
+sudo bash build.sh`,
+		expectBlocked: true,
+		note: "a wrapped executor keeps the legacy analysis",
+	},
+	{
+		command: `cat > notes.md <<EOF
+print($(rm -rf /etc))
+EOF
+echo node`,
+		expectBlocked: true,
+		note: "an expanding unquoted body keeps the legacy analysis",
+	},
+	{
+		command: `while read l; do eval "$l"; done <<'EOF'
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "control flow keeps the legacy analysis",
+	},
+	{
+		command: `(cat <<'EOF'
+rm -rf /etc
+EOF
+) | bash`,
+		expectBlocked: true,
+		note: "grouping and a pipeline keep the legacy analysis",
+	},
 ];
 
 runCheckCases(cases, (command) => checkCommand(command, CWD), (command) => command.split("\n")[0]);

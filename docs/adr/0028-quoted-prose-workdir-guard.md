@@ -31,10 +31,14 @@ Two rules apply to a quoted argument with whitespace in the generic branch of
    as before, but a word made only of `/` between two other words is ignored —
    implemented by removing lone-slash words before the nested analysis — when
    the first word of the string is not a known command (shell builtin, file,
-   delete, wrapper or interpreter command of `src/config.ts`, plus classified
-   text tools). `notify-cli send agent-1 "done / see notes"` is allowed;
-   `notify-cli send agent-1 "cat /etc/passwd"`, `foo "ls / x"` and
-   `notify-cli send agent-1 "done / see /etc/hosts"` stay blocked.
+   delete, wrapper or interpreter command of `src/config.ts`, directory
+   commands such as `ls`, `tar` or `make`, plus classified text tools) and
+   the string contains no shell structure (`;`, `&`, `|`, `(`, `)`, `<`, `>`,
+   `{`, `}` or a newline), so a second command inside the string is never
+   prose. `notify-cli send agent-1 "done / see notes"` is allowed;
+   `notify-cli send agent-1 "cat /etc/passwd"`, `foo "ls / x"`,
+   `foo "a; ls / x"` and `notify-cli send agent-1 "done / see /etc/hosts"`
+   stay blocked.
 
 No exemption of either rule applies when:
 
@@ -47,9 +51,16 @@ No exemption of either rule applies when:
   simple command (after assignments);
 - the output of the command goes through a pipe, is redirected to a file, or
   is captured by a substitution;
-- a shell, `eval`, `source` or `.` runs anywhere on the command line.
+- a shell, `eval`, `source` or `.` runs anywhere on the command line;
+- `alias`, `unalias`, `function` or a function definition (`(` directly
+  followed by `)`) appears anywhere on the command line, so
+  `alias echo=eval; echo "cat /etc/passwd"` stays blocked.
 
-The argument is judged as a whole shell word (`joinedWord`).
+The `gh` text options are compared exactly (`-b`, `--body`, `--body=` with the
+value attached by the tokenizer); an option sharing only the first letter is
+not a text option. The argument is judged as a whole shell word
+(`joinedWord`); the fallback analysis is the untouched nested analysis of
+main (`checkNested(token)`).
 
 This change can only allow a command. A quoted argument that reaches exemptions
 through a path (`cat "/etc/my file"`, `cat "../../../../my file"`) stays
@@ -68,6 +79,8 @@ unchanged, and the rules only skip checks inside the whitespace branch.
   `echo "x" > /etc/x` stay blocked.
 - `echo "$(cat /etc/passwd) / x"` stays blocked: an expansion disqualifies both
   rules.
+- `foo "a; ls / x"`, `foo "x && cat / y"`, `foo "a | cat / y"` and
+  `alias echo=eval; echo "cat /etc/passwd"` stay blocked.
 
 ### Remaining false positives
 
