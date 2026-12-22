@@ -901,6 +901,57 @@ function checkCommandTokens(
 			continue;
 		}
 
+		if (token === "eval" && isCommandPosition(tokens, i)) {
+			const operands: string[] = [];
+			for (let j = i + 1; j < tokens.length && !SHELL_OPERATORS.has(tokens[j]!); j++) {
+				operands.push(tokens[j]!);
+			}
+			if (operands.length > 0) {
+				const result = checkNested(operands.join(" "));
+				if (result.dangerous) return result;
+			}
+			continue;
+		}
+
+		if (token === "trap" && isCommandPosition(tokens, i)) {
+			for (let j = i + 1; j < tokens.length && !SHELL_OPERATORS.has(tokens[j]!); j++) {
+				const operand = tokens[j]!;
+				if (operand === "--") continue;
+				if (operand.startsWith("-")) break;
+				const result = checkNested(operand);
+				if (result.dangerous) return result;
+				break;
+			}
+			continue;
+		}
+
+		if (token === "su" && isCommandPosition(tokens, i)) {
+			for (let j = i + 1; j < tokens.length && !SHELL_OPERATORS.has(tokens[j]!); j++) {
+				const argument = tokens[j]!;
+				if (argument === "-c" || argument === "--command") {
+					const script = tokens[j + 1];
+					if (script !== undefined && !SHELL_OPERATORS.has(script)) {
+						const result = checkNested(script);
+						if (result.dangerous) return result;
+					}
+					j++;
+					continue;
+				}
+				if (argument.startsWith("--command=")) {
+					const result = checkNested(argument.slice("--command=".length));
+					if (result.dangerous) return result;
+				}
+			}
+			continue;
+		}
+
+		if (token === "parallel" && isCommandPosition(tokens, i)) {
+			for (let j = i + 1; j < tokens.length && !SHELL_OPERATORS.has(tokens[j]!); j++) {
+				const result = checkNested(tokens[j]!);
+				if (result.dangerous) return result;
+			}
+		}
+
 		if (QUOTED_COMMAND_WRAPPERS.has(token)) {
 			const result = forEachCwd((candidate) =>
 				checkQuotedCommandWrapper(
