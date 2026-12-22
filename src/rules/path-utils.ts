@@ -119,6 +119,20 @@ function isVcsMetadataName(segment: string): boolean {
 	return VCS_METADATA_DIRECTORIES.includes(lower);
 }
 
+function globClassEnd(segment: string, open: number): number {
+	let i = open + 1;
+	if (segment[i] === "!" || segment[i] === "^") i++;
+	if (segment[i] === "]") i++;
+	for (; i < segment.length; i++) {
+		if (segment[i] === "]") return i;
+		if (segment[i] === "[" && segment[i + 1] === ":") {
+			const end = segment.indexOf(":]", i + 2);
+			if (end !== -1) i = end + 1;
+		}
+	}
+	return -1;
+}
+
 /** Converts one shell glob segment into an anchored regular expression. */
 function globSegmentToRegExp(segment: string): RegExp {
 	let source = "";
@@ -127,7 +141,7 @@ function globSegmentToRegExp(segment: string): RegExp {
 		if (c === "*") source += ".*";
 		else if (c === "?") source += ".";
 		else if (c === "[") {
-			const close = segment.indexOf("]", i + 2);
+			const close = globClassEnd(segment, i);
 			if (close === -1) {
 				source += "\\[";
 				continue;
@@ -135,7 +149,13 @@ function globSegmentToRegExp(segment: string): RegExp {
 			let body = segment.slice(i + 1, close);
 			const negated = body[0] === "!" || body[0] === "^";
 			if (negated) body = body.slice(1);
-			source += `[${negated ? "^" : ""}${body.replace(/[\\\]^]/g, "\\$&")}]`;
+			const classSource = `[${negated ? "^" : ""}${body.replace(/[\\\]^]/g, "\\$&")}]`;
+			try {
+				new RegExp(classSource);
+				source += body.includes("[:") ? "." : classSource;
+			} catch {
+				source += ".";
+			}
 			i = close;
 		} else source += c.replace(/[.+(){}|^$\\]/g, "\\$&");
 	}
@@ -144,13 +164,18 @@ function globSegmentToRegExp(segment: string): RegExp {
 
 /** Whether the glob `segment` can expand to the VCS metadata directory `name`. */
 function globSegmentMatches(segment: string, name: string): boolean {
-	// Without `dotglob`, a wildcard or class at the start of a segment never matches a dot-file,
-	// unless the class names the dot itself (`[.]git`), which is treated as a possible match.
-	const startsWithMagic = /^[*?[]/.test(segment);
-	if (startsWithMagic && !(segment.startsWith("[") && segment.slice(0, segment.indexOf("]") + 1).includes("."))) {
-		return false;
+	try {
+		const pattern = globSegmentToRegExp(segment);
+		// Without `dotglob`, a wildcard or class at the start of a segment never matches a dot-file,
+		// unless the class names the dot itself (`[.]git`), which is treated as a possible match.
+		const startsWithMagic = /^[*?[]/.test(segment);
+		if (startsWithMagic && !(segment.startsWith("[") && segment.slice(0, segment.indexOf("]") + 1).includes("."))) {
+			return false;
+		}
+		return pattern.test(name);
+	} catch {
+		return true;
 	}
-	return globSegmentToRegExp(segment).test(name);
 }
 
 /** The VCS metadata name a glob segment can expand to, or `null`. */
