@@ -502,6 +502,12 @@ case_("find .. \\( -name a \\) -delete", true, "outside delete root with an esca
 case_("cd /etc && find . \\( -name a \\) -print", true, "outside cd before a grouped find");
 case_("(cd /etc; find . -name a -delete)", true, "unescaped subshell keeps its meaning");
 case_("find src \\( -name a \\) ; rm -rf /etc", true, "a real shell separator still starts another command");
+case_("echo '('\ncd \"$HOME\"\nrm -rf build", true, "a newline after a quoted parenthesis ends the command");
+case_("echo '('\ncd\nrm -rf build", true, "a cd without a target on the line after a quoted parenthesis");
+case_("echo \\(\n'rm -rf /etc'", true, "a newline after an escaped parenthesis ends the command");
+case_("echo '('\nawk '/foo/ {print}' a.ts", false, "a command after a quoted parenthesis line is classified on its own");
+case_("echo '('\ngrep '/etc/x' a.ts", false, "a pattern after a quoted parenthesis line");
+case_("$(printf '%.0s%s' ')' 'rm -rf /etc')", true, "a quoted parenthesis does not close a substitution");
 case_("find src -name '*.ts' -exec sed -i 's|../../../../x|y|' {} +", false, "sed behind find -exec with a plus terminator");
 case_("find src -name '*.ts' -exec sed -i 's|../../../../x|y|' {} \\;", false, "sed behind find -exec with a semicolon terminator");
 case_("find src -name '*.ts' -execdir sed -i 's|../../../../x|y|' {} +", false, "sed behind find -execdir");

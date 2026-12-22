@@ -272,7 +272,12 @@ export function checkTokens(
 			const startPaths: string[] = [];
 			while (j < tokens.length && !tokens[j]!.startsWith("-")) {
 				const startPath = tokens[j]!;
-				if (startPath === "(" && !isShellOperator(tokens, j)) break;
+				if (startPath === "(" && !isShellOperator(tokens, j)) {
+					if (startPaths.length === 0 && forEachCwd((candidate) => isOutsideCwd(".", candidate, boundaryCwd)).dangerous) {
+						return block(`${JSON.stringify("find")} searches outside the working directory — its implicit search root "." is outside it`);
+					}
+					break;
+				}
 				startPaths.push(startPath);
 				if (cwds.includes(null) || isShellOperator(tokens, j)) {
 					return block(

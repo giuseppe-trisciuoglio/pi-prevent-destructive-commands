@@ -61,6 +61,10 @@ async function main(): Promise<void> {
 			{ command: "find .. \\( -name a \\) -delete", expectBlocked: true },
 			{ command: "cd /etc && find . \\( -name a \\) -print", expectBlocked: true },
 			{ command: "(cd /etc; find . -name a -delete)", expectBlocked: true },
+			{ command: "cd /etc && find \\( -name a \\) -print", expectBlocked: true },
+			{ command: "find \\( -name a \\) -print", expectBlocked: false },
+			{ command: "echo '('\nshutdown now", expectBlocked: true },
+			{ command: "echo '('\ncd\nrm -rf build", expectBlocked: true },
 			{ command: "find src \\( -name a \\) ; rm -rf /etc", expectBlocked: true },
 		], (command) => checkCommand(command, root));
 

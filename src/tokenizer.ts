@@ -278,7 +278,7 @@ export function tokenize(input: string): string[] {
 		if (/\s/.test(ch)) {
 			flush();
 			adjacent = false;
-			if (ch === "\n" && tokens.length > 0 && !NEWLINE_CONTINUES_AFTER.has(tokens[tokens.length - 1]!)) {
+			if (ch === "\n" && tokens.length > 0 && !(NEWLINE_CONTINUES_AFTER.has(tokens[tokens.length - 1]!) && isShellOperator(tokens, tokens.length - 1))) {
 				tokens.push(";");
 			}
 			i++;

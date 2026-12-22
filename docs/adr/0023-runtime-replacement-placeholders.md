@@ -44,7 +44,12 @@ boundaries, working-directory tracking, `find` analysis and placeholder
 validation, an escaped or quoted parenthesis is an expression word rather than
 a subshell operator. Unescaped parentheses retain their shell meaning, an
 escaped `\;` still terminates `-exec`, and other escaped operators keep their
-existing handling.
+existing handling. A newline continues the command after `(` only when that
+parenthesis is a real, unescaped shell operator; after an escaped or quoted
+parenthesis, the newline separates commands as usual. A grouped `find` with no
+explicit search root still validates the implicit `.` against the effective
+working directory, and escaped or quoted parentheses do not open or close
+command substitutions during path analysis.
 
 ## Consequences
 
@@ -60,3 +65,7 @@ existing handling.
   value inference.
 - Grouped `find` expressions no longer cause false search-root or unresolved
   placeholder blocks, while outside roots and delegate paths remain checked.
+- Known limits include `eval \( cd \; rm -rf foo \)` and
+  `eval \( poweroff \)`, where `eval` rebuilds a real subshell from escaped
+  words; a `case` pattern written `\(` after a `cd`; and commands newly blocked
+  by the stricter analysis, such as `git commit -m '(' -m 'fix / x'`.

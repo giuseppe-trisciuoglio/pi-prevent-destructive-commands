@@ -1468,6 +1468,7 @@ function skipAssignments(tokens: readonly string[], start: number, end: number):
 function isInsideSubstitution(tokens: readonly string[], index: number): boolean {
 	const captures: boolean[] = [];
 	for (let k = 0; k < index; k++) {
+		if (!isShellOperator(tokens, k)) continue;
 		if (tokens[k] === "(") captures.push(/[$<>]$/.test(tokens[k - 1] ?? ""));
 		else if (tokens[k] === ")") captures.pop();
 	}
