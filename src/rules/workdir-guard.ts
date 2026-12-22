@@ -691,12 +691,14 @@ const SQL_COMMENT_MARKERS = /\/\*|\*\//g;
 const GLUED_SQL_OPTION = /^--?[A-Za-z][\w-]*=?$/;
 
 function blankSqlCommentMarkers(sql: string, client: string): string {
-	const mayRunDirective =
+	const keepMarkers =
+		!/\s/.test(sql) ||
+		sql.lastIndexOf("*/") <= sql.lastIndexOf("/*") + 1 ||
 		sql.includes("\\") ||
 		(client === "psql" && /\bprogram\b/i.test(sql)) ||
-		(client === "sqlite3" && /^\s*\./m.test(sql)) ||
+		(client === "sqlite3" && /^\s*\.|\bedit\b/im.test(sql)) ||
 		(client === "mysql" && /\b(?:system|source|tee|pager|edit|delimiter)\b/i.test(sql));
-	return mayRunDirective ? sql : sql.replace(SQL_COMMENT_MARKERS, " ");
+	return keepMarkers ? sql : sql.replace(SQL_COMMENT_MARKERS, " ");
 }
 
 function isWholeSqlWord(tokens: string[], i: number): boolean {
@@ -818,8 +820,7 @@ function checkCommandTokens(
 			const text = blankSqlCommentMarkers(sqlInline.text, sqlInline.client);
 			if (text !== sqlInline.text) {
 				const result = forEachCwd((candidate) => checkCommandWorkdir(text, candidate, depth + 1));
-				if (result.dangerous) return result;
-				continue;
+				if (!result.dangerous) continue;
 			}
 		}
 
