@@ -391,7 +391,22 @@ export function collectApiEndpointIndices(tokens: string[]): ApiEndpointAnalysis
 	return { endpointIndices, atFilePaths };
 }
 
-const PERFORCE_GLOBAL_PATH_OPTIONS: ReadonlySet<string> = new Set(["-x", "-d"]);
+const PERFORCE_GLOBAL_VALUE_OPTIONS: ReadonlySet<string> = new Set([
+	"-b",
+	"-c",
+	"-C",
+	"-d",
+	"-H",
+	"-L",
+	"-p",
+	"-P",
+	"-Q",
+	"-r",
+	"-u",
+	"-v",
+	"-x",
+	"-z",
+]);
 
 export function collectPerforceDepotSpecIndices(tokens: string[]): Set<number> {
 	const indices = new Set<number>();
@@ -424,7 +439,7 @@ export function collectPerforceDepotSpecIndices(tokens: string[]): Set<number> {
 			skipNext = true;
 			continue;
 		}
-		if (inGlobalOptions && PERFORCE_GLOBAL_PATH_OPTIONS.has(token)) {
+		if (inGlobalOptions && PERFORCE_GLOBAL_VALUE_OPTIONS.has(token)) {
 			skipNext = true;
 			continue;
 		}
@@ -439,7 +454,7 @@ export function collectPerforceDepotSpecIndices(tokens: string[]): Set<number> {
 			for (let k = i; k < end; k++) indices.add(k);
 		}
 		if (word.includes("`")) openSubstitution = !openSubstitution;
-		if (!token.startsWith("-")) inGlobalOptions = false;
+		if (inGlobalOptions && !token.startsWith("-")) inGlobalOptions = false;
 	}
 	return indices;
 }

@@ -516,6 +516,9 @@ case_("p4 -x //etc/passwd files", true, "global -x value is a local path");
 case_("p4 -d //etc add passwd", true, "global -d value is a local path");
 case_('p4 edit "//depot/x.c"', false, "quoted depot spec");
 case_("p4 submit -d text", false, "subcommand -d is a description, not a global option");
+case_("p4 -c cl -x //etc/passwd files", true, "global -x value after another global option stays checked");
+case_("p4 -u bob -d //etc add x", true, "global -d value after another global option stays checked");
+case_("p4 -p host:1666 -c cl sync //depot/main/...", false, "depot spec after several global options");
 
 const READ_PASSWD = `require("fs").readFileSync("/etc/passwd")`;
 case_(`node --eval='${READ_PASSWD}'`, true, "node --eval= split program is scanned");
