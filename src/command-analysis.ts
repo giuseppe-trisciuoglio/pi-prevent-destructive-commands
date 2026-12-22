@@ -5,7 +5,7 @@ import { forEachPositionalArg } from "./rules/args";
 import { interpreterLanguage, interpreterProgramInput, simpleProgramLiterals } from "./rules/program-operands";
 import { COMMAND_SEPARATORS } from "./token-segments";
 import { type CheckResult, SAFE } from "./rules/types";
-import { hasShellVariable, hasUncertainOperators, isAttachedValue, isExpandableToken, isGluedToPrevious, tokenize } from "./tokenizer";
+import { hasShellVariable, hasUncertainOperators, isAttachedValue, isExpandableToken, isGluedToPrevious, isShellOperator, tokenize } from "./tokenizer";
 
 export interface CommandToken<T> {
 	token: string;
@@ -35,17 +35,17 @@ export function createCommandTokenCursor<T>(
 			const token = tokens[tokenIndex];
 			if (!token) continue;
 
-			if (token === "(") {
+			if (token === "(" && isShellOperator(tokens, tokenIndex)) {
 				cwdStack.push(currentCwd);
 				startsCommand = true;
 				continue;
 			}
-			if (token === ")") {
+			if (token === ")" && isShellOperator(tokens, tokenIndex)) {
 				currentCwd = cwdStack.pop() ?? cwd;
 				startsCommand = true;
 				continue;
 			}
-			if (SHELL_OPERATORS.has(token)) {
+			if (isShellOperator(tokens, tokenIndex)) {
 				startsCommand = true;
 				continue;
 			}

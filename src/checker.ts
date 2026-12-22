@@ -34,7 +34,6 @@ import {
 	REDIS_CLI_COMMAND,
 	REGISTRY_DESTRUCTIVE_PATHS,
 	SHELL_COMMANDS,
-	SHELL_OPERATORS,
 	SQL_CLIENT_COMMANDS,
 	VCS_DESTRUCTIVE_SUBCOMMANDS,
 	WRAPPER_COMMANDS,
@@ -54,6 +53,7 @@ import { checkVcs } from "./rules/vcs";
 import { isOutsideCwd, resolvePath } from "./rules/path-utils";
 import { checkCrontab, checkPowerCommand, isPowerCommandWord } from "./rules/system";
 import { type CheckResult, SAFE, block } from "./rules/types";
+import { isShellOperator, sliceTokens } from "./tokenizer";
 
 export type { CheckResult };
 
@@ -125,7 +125,7 @@ function hasFindDeleteAction(tokens: string[], from: number): boolean {
 			k = findExecTerminator(tokens, k);
 			continue;
 		}
-		if (SHELL_OPERATORS.has(t) && t !== "(" && t !== ")") return false;
+		if (isShellOperator(tokens, k) && t !== "(" && t !== ")") return false;
 		if (t === "-delete") return true;
 	}
 	return false;
@@ -272,8 +272,14 @@ export function checkTokens(
 			const startPaths: string[] = [];
 			while (j < tokens.length && !tokens[j]!.startsWith("-")) {
 				const startPath = tokens[j]!;
+				if (startPath === "(" && !isShellOperator(tokens, j)) {
+					if (startPaths.length === 0 && forEachCwd((candidate) => isOutsideCwd(".", candidate, boundaryCwd)).dangerous) {
+						return block(`${JSON.stringify("find")} searches outside the working directory — its implicit search root "." is outside it`);
+					}
+					break;
+				}
 				startPaths.push(startPath);
-				if (cwds.includes(null) || SHELL_OPERATORS.has(startPath)) {
+				if (cwds.includes(null) || isShellOperator(tokens, j)) {
 					return block(
 						`cannot verify ${JSON.stringify("find")}'s search root: a preceding "cd" changed the working directory to a location that could not be statically resolved`,
 					);
@@ -293,7 +299,7 @@ export function checkTokens(
 			while (j < tokens.length) {
 				if (FIND_EXEC_FLAGS.has(tokens[j]) && j + 1 < tokens.length) {
 					const end = findExecTerminator(tokens, j);
-					const delegate = tokens.slice(j + 1, end);
+					const delegate = sliceTokens(tokens, j + 1, end);
 					const r = forEachCwd((candidate) => checkTokens(delegate, candidate, depth + 1, false, boundaryCwd, options));
 					if (r.dangerous) return r;
 				}
@@ -306,7 +312,7 @@ export function checkTokens(
 		// arrive via stdin at runtime, invisible to static token analysis.
 		if (DELEGATION_COMMANDS.has(token)) {
 			if (i + 1 < tokens.length) {
-				const delegate = tokens.slice(i + 1);
+				const delegate = sliceTokens(tokens, i + 1);
 				const r = forEachCwd((candidate) => checkTokens(delegate, candidate, depth + 1, true, boundaryCwd, options));
 				if (r.dangerous) return r;
 			}

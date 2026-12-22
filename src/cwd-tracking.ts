@@ -9,9 +9,9 @@
  * ends, the directories it started from become candidates again.
  */
 
-import { SHELL_OPERATORS, WRAPPER_COMMANDS } from "./config";
+import { WRAPPER_COMMANDS } from "./config";
 import { COMMAND_SEPARATORS } from "./token-segments";
-import { joinedWord } from "./tokenizer";
+import { isShellOperator, joinedWord } from "./tokenizer";
 
 export interface CwdState<T> {
 	/** Directories the shell may be in at this point. */
@@ -37,7 +37,7 @@ const REDIRECT_OPERATORS: ReadonlySet<string> = new Set([">", "<", ">>", "<<", "
 /** Whether `tokens[index]` separates commands; the `&` of `2>&1` and `&>` does not. */
 function isControlOperator(tokens: readonly string[], index: number): boolean {
 	const token = tokens[index]!;
-	if (!COMMAND_SEPARATORS.has(token)) return false;
+	if (!COMMAND_SEPARATORS.has(token) || !isShellOperator(tokens, index)) return false;
 	if (token === "&") {
 		if (REDIRECT_OPERATORS.has(tokens[index - 1] ?? "")) return false;
 		if (tokens[index + 1] === ">" || tokens[index + 1] === ">>") return false;
@@ -89,7 +89,7 @@ const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
 export function isCommandPosition(tokens: readonly string[], index: number): boolean {
 	for (let i = index - 1; i >= 0; i--) {
 		const token = tokens[i]!;
-		if (SHELL_OPERATORS.has(token)) return true;
+		if (isShellOperator(tokens, i)) return true;
 		if (COMMAND_PREFIX_WORDS.has(token)) continue;
 		if (ASSIGNMENT.test(token)) {
 			// The value of `VAR='a b'` is a separate token glued to `VAR=`.
@@ -108,7 +108,7 @@ export function isCommandPosition(tokens: readonly string[], index: number): boo
  */
 export function isRunAsCommand(tokens: readonly string[], i: number): boolean {
 	if (isCommandPosition(tokens, i)) return true;
-	for (let k = i - 1; k >= 0 && !SHELL_OPERATORS.has(tokens[k]!); k--) {
+	for (let k = i - 1; k >= 0 && !isShellOperator(tokens, k); k--) {
 		if (WRAPPER_COMMANDS.has(tokens[k]!) && isCommandPosition(tokens, k)) return true;
 	}
 	return false;
@@ -136,7 +136,7 @@ export function parseCdOperands(tokens: readonly string[], index: number): CdOpe
 	let stackEntry = false;
 	while (j < tokens.length) {
 		const arg = tokens[j];
-		if (arg === undefined || SHELL_OPERATORS.has(arg)) break;
+		if (arg === undefined || isShellOperator(tokens, j)) break;
 		const { word, end } = joinedWord(tokens, j);
 		j = end;
 		if (word === "") continue;
@@ -177,9 +177,9 @@ function isFollowedByExit(tokens: readonly string[], end: number): boolean {
 	if (tokens[i] !== "||") return false;
 	if (tokens[i + 1] !== "exit" && tokens[i + 1] !== "return") return false;
 	const after = tokens[i + 2];
-	if (after === undefined || SHELL_OPERATORS.has(after)) return true;
+	if (after === undefined || isShellOperator(tokens, i + 2)) return true;
 	const last = tokens[i + 3];
-	return /^\d+$/.test(after) && (last === undefined || SHELL_OPERATORS.has(last));
+	return /^\d+$/.test(after) && (last === undefined || isShellOperator(tokens, i + 3));
 }
 
 /**
