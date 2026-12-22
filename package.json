@@ -36,7 +36,7 @@
     "node": ">=18.0.0"
   },
   "scripts": {
-    "test": "npm run test:smoke && npm run test:package-contents && npm run test:heredoc && npm run test:migration-guard && npm run test:nx-guard && npm run test:project-config && npm run test:find-start-path && npm run test:git-guards-command && npm run test:read-only-command && npm run test:gh-guard && npm run test:comment-guard && npm run test:workdir-guard && npm run test:workdir-guard-command && npm run test:network-guard && npm run test:network-guard-command && npm run test:mcp-guard-command && npm run test:glob-guard && npm run test:vcs-metadata && npm run test:data-store-guard && npm run test:cloud-guard && npm run test:e2e",
+    "test": "npm run test:smoke && npm run test:package-contents && npm run test:heredoc && npm run test:migration-guard && npm run test:nx-guard && npm run test:project-config && npm run test:find-start-path && npm run test:git-guards-command && npm run test:read-only-command && npm run test:gh-guard && npm run test:comment-guard && npm run test:workdir-guard && npm run test:workdir-guard-command && npm run test:network-guard && npm run test:network-guard-command && npm run test:mcp-guard-command && npm run test:glob-guard && npm run test:for-loop-values && npm run test:vcs-metadata && npm run test:data-store-guard && npm run test:cloud-guard && npm run test:e2e",
     "test:smoke": "npx tsx test/smoke-test.ts",
     "test:package-contents": "npx tsx test/package-contents-test.ts",
     "test:heredoc": "npx tsx test/heredoc-test.ts",
@@ -55,6 +55,7 @@
     "test:network-guard-command": "npx tsx test/network-guard-command-test.ts",
     "test:mcp-guard-command": "npx tsx test/mcp-guard-command-test.ts",
     "test:glob-guard": "npx tsx test/glob-guard-test.ts",
+    "test:for-loop-values": "npx tsx test/for-loop-values-test.ts",
     "test:cloud-guard": "npx tsx test/cloud-guard-test.ts",
     "test:data-store-guard": "npx tsx test/data-store-guard-test.ts",
     "test:vcs-metadata": "npx tsx test/vcs-metadata-test.ts",

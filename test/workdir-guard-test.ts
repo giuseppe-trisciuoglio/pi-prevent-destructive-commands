@@ -1633,7 +1633,7 @@ case_("echo \"a / b\" 2>r.sh", false, "stderr redirected to a file does not carr
 case_("echo \"a / b\"; ls >r.sh", false, "another command's file redirect does not capture prose");
 case_("npm test 2>&1 | tail -5; echo \"a / b\"", false, "an earlier pipeline does not capture later prose");
 case_("echo \"a / b\" && ls | head", false, "a later pipeline does not capture earlier prose");
-case_("for f in a b; do echo \"x / $f\"; done", true, "loop prose with an expansion keeps the present verdict");
+case_("for f in a b; do echo \"x / $f\"; done", false, "loop prose with an expansion is checked once per literal value");
 case_("for f in a b; do echo \"x / y\"; done", false, "loop prose without an expansion is allowed");
 case_("if true; then :; else echo \"a / b\"; fi", false, "echo after else inside an if");
 case_("{ echo \"a / b\"; }", false, "echo after an opening group brace");
