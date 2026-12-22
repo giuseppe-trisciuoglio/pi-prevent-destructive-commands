@@ -1,0 +1,95 @@
+# ADR 0027: Scan interpreter heredoc bodies as program literals
+
+- Status: accepted
+- Date: 2026-12-22
+- Author: Giuseppe Trisciuoglio
+- Issue: [#109](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/109)
+- Related: [ADR 0012](0012-program-and-pattern-operands.md), [ADR 0016](0016-cd-tracking.md), issue #12, issue #61
+
+## Context
+
+A heredoc fed to an interpreter is executed as code, and the heredoc analysis
+handed that body to the shell-token checker. Interpreter syntax was then read
+as shell words: the `/` operator of `Path.cwd() / 'notes.md'` or of a division
+became the root path, and a Python comment containing the word "find" became a
+`find` command. The logs recorded about 68 such false blocks across 25
+sessions, while the equivalent `python3 -c` invocations already passed, because
+inline program text has had a string-literal scan since
+[ADR 0012](0012-program-and-pattern-operands.md).
+
+## Decision
+
+The literal scan is used only for a simple Python or Node program body. In doubt
+the body keeps the shell analysis. Ruby and Perl bodies always keep it: the issue
+reports only Python and Node, and the scan does not know enough of their quoting
+forms.
+
+A body is simple when all of these hold:
+
+- Every executor on the command line is a Python or Node interpreter reading its
+  program from stdin (`python3 -`, `node -`). Without `-`, or with a shell,
+  `ssh`, `eval` or any other executor, the body keeps the shell analysis.
+- With an unquoted delimiter, the body has no `$`, backtick or backslash, which
+  the shell would expand before the interpreter reads it.
+- It has no process-running construct: a word containing `subprocess`, `system`,
+  `popen`, `spawn`, `exec` and its variants, `child_process`, `pty`, `fork`,
+  `eval`.
+- No literal changes directory (`cd`, `pushd`).
+- It has no string made only of slashes (`'/'`), which the scan drops.
+- It has no reference to the home, parent or a system directory: `HOME`,
+  `USERPROFILE`, `OLDPWD`, `homedir`, `.home(`, `expanduser`, `pw_dir`,
+  `.parent`, `pardir`, `dirname(os.getcwd` or `dirname(process.cwd`, `.anchor`,
+  `os.sep`, `getsitepackages`, `getusersitepackages`, `sysconfig`,
+  `sys.prefix`, `sys.base_prefix`.
+- It has no string starting with `/` after a `+`, triple quoted included.
+- It has no option string with an outside path after `=` (`'--out=/etc/x'`).
+- It has no literal holding both a URL and an outside path word.
+- It has no `` $` `` command (`zx`).
+- In Node, it has no `//` or `/*` comment followed by a quote character, and no
+  template literal nested in another one.
+- The literal scan finds no unterminated literal.
+
+The body conditions are textual, so strings and comments count too.
+
+The literal scan can only allow a body. For a simple body the workdir guard
+checks each literal with `checkProgramLiteral`, the scan used for `python -c`
+and `node -e`; when that reports a problem, the verdict is the one of the shell
+analysis, so a body allowed without this change is never blocked. An outside
+path that the shell analysis misses, such as `open(f'/etc/{name}')`, is missed
+here too. The destructive-command checker analyzes nothing for a simple body: a
+string is not read as a command. `os.system("rm -rf /etc")` stays blocked by
+the workdir guard through the shell analysis.
+
+Executor names elsewhere in the command (#114) and paths built at runtime (#105)
+remain out of scope. The home and parent conditions keep the present protection
+until #105 is solved.
+
+## Consequences
+
+Both reproductions of the issue (`Path.cwd() / 'notes.md'` and `# find the
+edge`) are allowed by `checkCommand` and `checkCommandWorkdir`.
+
+The accepted cost: a Ruby or Perl body, and a Python or Node body that matches
+any condition above, keeps the false positives of the shell analysis. `s.split('/')`
+stays blocked, and so does a Node script that calls `re.exec(s)` and divides.
+
+The lists are textual. A process started by a third-party helper with a command
+that matches no condition, or through a name built at runtime, is not
+recognised. A JavaScript regex literal can still hide code from the scan.
+
+Known limits:
+
+- N9: a folder returned by any other function, as in
+  `shutil.rmtree(Path(git_root()) / 'x')` or
+  `Path(os.environ['VIRTUAL_ENV']) / 'x'`, is allowed. A text rule cannot tell
+  it from `Path.cwd() / 'notes.md'`. To be handled with #105.
+- N10: HTML-style comments (`<!--`) in Node can hide code from the scan.
+
+Without `-`, `python3 <<'PY'` stays stricter than `python3 - <<'PY'` for bare
+code words such as `rm /etc/passwd`.
+
+## Verification
+
+`npm run test:heredoc` and `npm run test:workdir-guard` cover the reproductions,
+the outside-path blocks, the fallbacks and the existing `python3 <<'PY'`
+expectation.
