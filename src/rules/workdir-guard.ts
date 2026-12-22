@@ -970,6 +970,187 @@ function hasFunctionDefinition(tokens: readonly string[]): boolean {
 	return false;
 }
 
+function isRedirectTarget(tokens: readonly string[], index: number): boolean {
+	const previous = tokens[index - 1];
+	return previous !== undefined && (WRITE_REDIRECT_OPERATORS.has(previous) || previous === "<" || previous === "<<");
+}
+
+function runsAsLineCommand(tokens: readonly string[], index: number): boolean {
+	return !isRedirectTarget(tokens, index) && isRunAsCommand(tokens, index);
+}
+
+function hasExecutedLineShell(tokens: readonly string[]): boolean {
+	return tokens.some((token, index) => {
+		if (!SHELL_COMMANDS.has(token) && token !== "eval" && token !== "source" && token !== ".") return false;
+		return runsAsLineCommand(tokens, index);
+	});
+}
+
+const ANY_REDIRECT_OPERATORS: ReadonlySet<string> = new Set([">", ">>", "<", "<<", "2>", "2>>"]);
+
+function hasExecRedirect(tokens: readonly string[]): boolean {
+	const hasExec = tokens.some((token, index) => token === "exec" && runsAsLineCommand(tokens, index));
+	return hasExec && tokens.some((token) => ANY_REDIRECT_OPERATORS.has(token));
+}
+
+interface TextConstruct {
+	kind: "paren" | "group" | "loop" | "if";
+	start: number;
+	close: number;
+	loopBody: boolean;
+}
+
+function enclosingTextConstructs(tokens: readonly string[], target: number): TextConstruct[] | null {
+	const open: TextConstruct[] = [];
+	const closed: TextConstruct[] = [];
+	for (let index = 0; index < tokens.length; index++) {
+		const token = tokens[index]!;
+		if (token === "(") {
+			open.push({ kind: "paren", start: index, close: -1, loopBody: false });
+			continue;
+		}
+		if (token === ")") {
+			const construct = open.at(-1);
+			if (construct?.kind !== "paren") return null;
+			open.pop();
+			closed.push({ ...construct, close: index });
+			continue;
+		}
+		if (!isCommandPosition(tokens, index)) continue;
+		if (token === "case" || token === "esac") return null;
+		if (token === "{") {
+			open.push({ kind: "group", start: index, close: -1, loopBody: false });
+			continue;
+		}
+		if (token === "}") {
+			const construct = open.at(-1);
+			if (construct?.kind !== "group") return null;
+			open.pop();
+			closed.push({ ...construct, close: index });
+			continue;
+		}
+		if (token === "if") {
+			open.push({ kind: "if", start: index, close: -1, loopBody: false });
+			continue;
+		}
+		if (token === "then" || token === "elif" || token === "else") {
+			if (open.at(-1)?.kind !== "if") return null;
+			continue;
+		}
+		if (token === "fi") {
+			const construct = open.at(-1);
+			if (construct?.kind !== "if") return null;
+			open.pop();
+			closed.push({ ...construct, close: index });
+			continue;
+		}
+		if (token === "for" || token === "while" || token === "until" || token === "select") {
+			open.push({ kind: "loop", start: index, close: -1, loopBody: false });
+			continue;
+		}
+		if (token === "do") {
+			const construct = open.at(-1);
+			if (construct?.kind !== "loop" || construct.loopBody) return null;
+			construct.loopBody = true;
+			continue;
+		}
+		if (token === "done") {
+			const construct = open.at(-1);
+			if (construct?.kind !== "loop" || !construct.loopBody) return null;
+			open.pop();
+			closed.push({ ...construct, close: index });
+		}
+	}
+	if (open.length > 0) return null;
+	return closed.filter((construct) => construct.start < target && construct.close > target);
+}
+
+interface TextOutputState {
+	captured: boolean;
+	stdoutToStderr: boolean;
+	stderrToFile: boolean;
+}
+
+function consumeOutputRedirect(tokens: readonly string[], index: number, state: TextOutputState): number | null {
+	const token = tokens[index]!;
+	if (token === "&" && (tokens[index + 1] === ">" || tokens[index + 1] === ">>")) {
+		const target = tokens[index + 2];
+		if (target !== "/dev/null") state.captured = true;
+		return index + 3;
+	}
+	if (token !== ">" && token !== ">>" && token !== "2>" && token !== "2>>") return null;
+	const target = tokens[index + 1];
+	if (target === "&") {
+		const descriptor = tokens[index + 2];
+		if (token === ">" || token === ">>") {
+			if (descriptor === "2") state.stdoutToStderr = true;
+			else if (descriptor !== "1") state.captured = true;
+		} else if (descriptor !== "1" && descriptor !== "2") {
+			state.captured = true;
+		}
+		return index + 3;
+	}
+	if (target === undefined || COMMAND_SEPARATORS.has(target)) {
+		state.captured = true;
+		return index + 2;
+	}
+	if (token === ">" || token === ">>") {
+		if (target !== "/dev/null") state.captured = true;
+	} else if (target !== "/dev/null") {
+		state.stderrToFile = true;
+	}
+	return index + 2;
+}
+
+function textCommandOutputEnd(tokens: readonly string[], start: number): number {
+	let end = start;
+	while (end < tokens.length) {
+		const token = tokens[end]!;
+		const redirectAmpersand = token === "&" && (
+			tokens[end + 1] === ">" ||
+			tokens[end + 1] === ">>" ||
+			WRITE_REDIRECT_OPERATORS.has(tokens[end - 1] ?? "")
+		);
+		if (redirectAmpersand) {
+			end++;
+			continue;
+		}
+		if (COMMAND_SEPARATORS.has(token)) break;
+		end++;
+	}
+	return end;
+}
+
+function textOutputIsCaptured(tokens: readonly string[], start: number, target: number): boolean {
+	const constructs = enclosingTextConstructs(tokens, target);
+	if (constructs === null) return true;
+	const state: TextOutputState = { captured: false, stdoutToStderr: false, stderrToFile: false };
+	const end = textCommandOutputEnd(tokens, start);
+	for (let index = start; index < end;) {
+		const next = consumeOutputRedirect(tokens, index, state);
+		index = next ?? index + 1;
+	}
+	if (tokens[end] === "|") state.captured = true;
+	for (const construct of constructs) {
+		let index = construct.close + 1;
+		while (index < tokens.length) {
+			if (tokens[index] === "|") {
+				state.captured = true;
+				break;
+			}
+			const next = consumeOutputRedirect(tokens, index, state);
+			if (next === null) {
+				if (!COMMAND_SEPARATORS.has(tokens[index]!) && tokens[index] !== "}" && tokens[index] !== "fi" && tokens[index] !== "done") {
+					state.captured = true;
+			}
+				break;
+			}
+			index = next;
+		}
+	}
+	return state.captured || (state.stdoutToStderr && state.stderrToFile);
+}
+
 const LONE_SLASH_FORBIDDEN = /[;&|()<>{}\n]/;
 
 function hasLoneSlashStructure(word: string): boolean {
@@ -1023,6 +1204,17 @@ function isTextArgument(tokens: readonly string[], start: number, end: number, i
 	const headWord = tokens[headIndex];
 	if (headWord !== undefined && TEXT_COMMANDS.has(headWord)) return true;
 	return precedingTextOption(tokens, headIndex, end, index);
+}
+
+const TEXT_COMMAND_PREFIXES: ReadonlySet<string> = new Set(["then", "do", "else", "{", "("]);
+
+function isTextCommandArgument(tokens: readonly string[], start: number, end: number, index: number): boolean {
+	if (isTextArgument(tokens, start, end, index)) return true;
+	let headIndex = skipAssignments(tokens, start, end);
+	while (headIndex < end && TEXT_COMMAND_PREFIXES.has(tokens[headIndex]!)) {
+		headIndex = skipAssignments(tokens, headIndex + 1, end);
+	}
+	return headIndex < end && TEXT_COMMANDS.has(tokens[headIndex]!);
 }
 
 function hasLoneSlashBetween(token: string): boolean {
@@ -1441,11 +1633,25 @@ function checkCommandTokens(
 			const executorHere = simpleCommandHasExecutor(tokens, from, to);
 			const lineShell = hasLineShell(tokens);
 			const lineControl = hasLineControlWord(tokens) || hasFunctionDefinition(tokens);
-			const disqualified = hasExpansion || executorHere || lineShell || lineControl || piped || redirectedOut || outputSubs;
-			const textArg = !disqualified && isTextArgument(tokens, from, to, i);
+			const execRedirect = hasExecRedirect(tokens);
+			const disqualified = hasExpansion || executorHere || lineShell || lineControl || piped || redirectedOut || outputSubs || execRedirect;
 			const headWord = simpleCommandWord(tokens, from, to);
 			const headAtStart = headWord !== null && headWord.index === from;
-			const loneSlashText = !disqualified && headAtStart && /\s/.test(word) && hasLoneSlashBetween(word) && !startsWithKnownCommand(word) && !hasLoneSlashStructure(word);
+			let textArg = !disqualified && isTextArgument(tokens, from, to, i);
+			let loneSlashText = !disqualified && headAtStart && /\s/.test(word) && hasLoneSlashBetween(word) && !startsWithKnownCommand(word) && !hasLoneSlashStructure(word);
+			if (!textArg && !loneSlashText) {
+				const relaxedDisqualified = hasExpansion ||
+					executorHere ||
+					hasExecutedLineShell(tokens) ||
+					lineControl ||
+					outputSubs ||
+					execRedirect ||
+					textOutputIsCaptured(tokens, from, i);
+				if (!relaxedDisqualified) {
+					textArg = isTextCommandArgument(tokens, from, to, i);
+					loneSlashText = headAtStart && /\s/.test(word) && hasLoneSlashBetween(word) && !startsWithKnownCommand(word) && !hasLoneSlashStructure(word);
+				}
+			}
 			if (textArg) continue;
 			if (loneSlashText) {
 				const filtered = word.split(/\s+/).filter((part) => part !== "/").join(" ");
