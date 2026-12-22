@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Docker guards now find destructive subcommands after the global options of `docker` and `docker compose` / `docker-compose`, with attached or separate option values. `docker compose down --volumes` and short-option clusters such as `-vt 5` are blocked like `down -v`, while explicit `--volumes=false` and `-v=false`, non-destructive subcommands and words after the real subcommand stay allowed. The checks apply to every Docker destructive rule and stop at the end of each simple command, including in multi-line scripts. See issue #98.
+
 ## [1.8.0] - 2026-12-22
 
 ### Fixed
