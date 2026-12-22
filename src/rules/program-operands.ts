@@ -261,6 +261,10 @@ export function interpreterLanguage(command: string): ProgramLanguage | null {
 	return specFor(command)?.spec.language ?? null;
 }
 
+export function isClassifiedToolCommand(command: string): boolean {
+	return specFor(command) !== null;
+}
+
 function classifyOperands(tokens: readonly string[], index: number, consumeSplitValue: boolean): ProgramOperandClassification | null {
 	const command = tokens[index]!;
 	const patternIndices = new Set<number>();

@@ -1029,6 +1029,45 @@ case_("sudo -u sqlite3 rm -rf /*", true, "P3 command acting outside the workdir"
 case_("mysql -e \"SELECT sys_exec('rm -rf /*')\"", true, "P4 command acting outside the workdir");
 case_("psql -c \"CREATE FUNCTION f() RETURNS void LANGUAGE plpython3u AS 'import os; os.system(''rm -rf /*'')'\"", true, "P4 command acting outside the workdir");
 
+case_("echo \"done / see notes\"", false, "prose operand of echo is data");
+case_("printf \"%s\\n\" \"done / see notes\"", false, "prose operand of printf is data");
+case_("echo \"done / see /etc/hosts\"", false, "prose operand of echo may mention an absolute path");
+case_("FOO=1 echo \"done / x\"", false, "echo after an assignment is still a text command");
+case_("gh pr create --base main --head feature-1 --title T --body \"Closes #9 / see notes\"", false, "gh body is free text");
+case_("gh issue create --title \"a / b\" --body \"c / d\"", false, "gh title and body are free text");
+case_("gh pr create --body=\"Closes #9 / see notes\"", false, "gh attached body is free text");
+case_("gh pr create -b\"Closes #9 / see notes\"", false, "gh short attached body is free text");
+case_("notify-cli send agent-1 \"done / see notes\"", false, "only a lone slash between words is text");
+case_("echo \"done / see /etc/hosts\"; echo done", false, "prose stays allowed beside another echo");
+case_("echo \"done / see /etc/hosts\" && echo done", false, "prose stays allowed in an && chain of text commands");
+case_("x=$(echo \"done / y\")", false, "prose inside a substitution is a text operand");
+case_("echo \"a b\"c/d", false, "a glued word is judged as a whole");
+
+case_("bash -c \"cat /etc/passwd\"", true, "shell string argument is executed");
+case_("ssh host \"cat /etc/passwd\"", true, "remote string argument is executed");
+case_("watch \"cat /etc/passwd\"", true, "watch string argument is executed");
+case_("sudo bash -c \"cat /etc/passwd\"", true, "sudo shell string argument is executed");
+case_("npx concurrently \"cat /etc/passwd\"", true, "package runner string argument is executed");
+case_("unknown-runner \"cat /etc/passwd\"", true, "unknown runner string argument is executed");
+case_("notify-cli send agent-1 \"cat /etc/passwd\"", true, "absolute path in prose to other commands stays blocked");
+case_("notify-cli send agent-1 \"done / see /etc/hosts\"", true, "absolute path after a lone slash stays blocked");
+case_("foo \"ls / x\"", true, "a string starting with a known command is not prose");
+case_("notify-cli send agent-1 \"ls / x\"", true, "a string starting with ls is not prose");
+case_("echo \"cat /etc/passwd\" | bash", true, "piped prose is executed");
+case_("echo \"cat /etc/passwd\" > run.sh && bash run.sh", true, "redirected prose is written to a script");
+case_("echo \"cat /etc/passwd\" > run.sh", true, "redirected prose is not exempt");
+case_("echo \"done / y\" > run.sh", true, "redirected prose is not exempt");
+case_("echo \"x\" > /etc/x", true, "redirect target outside the workdir");
+case_("echo \"$(cat /etc/passwd) / x\"", true, "an expansion disqualifies prose");
+case_("echo \"$(cat file) / x\"", true, "an expansion disqualifies prose even without an outside path");
+case_("echo \"done / y\" | cat", true, "a pipe disqualifies prose");
+case_("echo \"done / see /etc/hosts\" | cat", true, "a pipe disqualifies prose");
+case_("sudo echo \"done / x\"", true, "echo behind a wrapper is not at the start");
+case_("echo \"done / see notes\" && bash run.sh", true, "a shell anywhere on the line disqualifies prose");
+case_("echo \"done / see notes\"; bash run.sh", true, "a shell anywhere on the line disqualifies prose");
+case_("cat \"/etc/my file\"", true, "a path with whitespace stays checked");
+case_("cat \"../../../../my file\"", true, "a parent path with whitespace stays checked");
+
 if (failed > 0) {
 	console.error(`\n${failed} test(s) failed`);
 	process.exit(1);
