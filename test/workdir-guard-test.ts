@@ -637,6 +637,25 @@ case_('psql -c "SELECT 1 /* nested /* inner */ still comment \'/etc/passwd\' */"
 case_('mysql -e "SELECT 1 /* nested /* inner */ \'/etc/passwd\'"', true, "non-nesting MySQL block comment");
 case_('sqlite3 app.db "SELECT 1 /* outer /* inner */ \'/etc/passwd\' */"', true, "non-nesting sqlite3 block comment");
 case_('psql -c "SELECT \'/etc/passwd\'"', true, "absolute path in a SQL string stays blocked");
+case_("sqlite3 app.db \"SELECT 1; -- /*\nSELECT readfile('/etc/passwd'); -- */\"", true, "B1 sqlite3 line comment readfile");
+case_("sqlite3 app.db \"SELECT 1; -- /*\nSELECT writefile('/etc/x','y'); -- */\"", true, "B1 sqlite3 line comment writefile");
+case_("psql -c \"-- /*\nCOPY t FROM '/etc/passwd' -- */\"", true, "B1 psql line comment");
+case_("mysql -e \"# /*\nSELECT 1 INTO OUTFILE '/etc/x' -- */\"", true, "B1 mysql hash comment");
+case_("sqlite3 app.db \".shell rm -rf /* */\"", true, "B2 sqlite3 .shell rm");
+case_("sqlite3 app.db \".system rm -rf /* */\"", true, "B2 sqlite3 .system rm");
+case_("sqlite3 app.db \".shell cat /*/passwd */\"", true, "B2 sqlite3 .shell cat");
+case_("psql -c '\\! rm -rf /* */'", true, "B2 psql shell escape");
+case_("mysql -e \"system rm -rf /* */\"", true, "B2 mysql system");
+case_("sqlite3 app.db \"SELECT 1 AS [/*], readfile('/etc/passwd') /* */\"", true, "B3 sqlite3 bracket identifier");
+case_("psql -c \"SELECT E'\\' /*'; COPY t FROM '/etc/passwd'; SELECT '*/'\"", true, "B3 psql E string");
+case_("mysql -e \"/*M! SELECT 1 INTO OUTFILE '/etc/x' */\"", true, "B4 MariaDB executable comment");
+case_("mysql -e \"/*M!100100 SELECT 1 INTO OUTFILE '/etc/x' */\"", true, "B4 versioned MariaDB executable comment");
+case_("sqlite3 app.db \"SELECT \\$x$, ' \\$x$ /* ', readfile('/etc/passwd') /* */\"", true, "dollar parameter is not a quote in sqlite3");
+case_("psql -c \"SELECT 1 AS é\\$x$, ' \\$x$ /* '; COPY t FROM '/etc/passwd' /* */\"", true, "dollar inside a non-ASCII identifier opens no quote");
+case_("psql -c \"/* c */ SELECT '\"'/etc/passwd'\"'\"", true, "glued SQL word is scanned unchanged");
+case_('psql <<<"/* x */ SELECT 1"', false, "attached here-string block comment is not a glob");
+case_('echo $(psql -c "/* x */ SELECT 1")', false, "SQL block comment in a command substitution is not a glob");
+case_('psql -c "-- note\n/* x */ SELECT 1"', true, "block comment next to a line comment is scanned unchanged");
 
 if (failed > 0) {
 	console.error(`\n${failed} test(s) failed`);

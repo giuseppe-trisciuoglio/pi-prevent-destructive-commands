@@ -16,51 +16,48 @@ the SQL text must stay checked. The destructive-statement classification of
 
 ## Decision
 
-When the workdir guard scans the inline SQL argument of a client listed in
-`SQL_CLIENTS`, it first strips terminated block comments with a new exported
-helper in `src/rules/data-store.ts`, reusing that module's SQL lexing
-(`skipQuoted`, one shared block-comment scanner). The token indices of the inline SQL come
-from the same command-line parser the destructive-statement guard uses
-(`parseSqlInputs`), so every option form (`-c`/`--command`, `-e`/`--execute`,
-sqlite3 positional SQL, `-cmd`, here-strings, clusters and abbreviations)
-behaves identically in both guards.
+The guard does not mirror every SQL dialect. **Block comments are stripped only
+when the inline SQL is unambiguous; otherwise the text is scanned unchanged.**
 
-The stripper only replaces terminated block comments with a space:
+The text is ambiguous, and nothing is stripped, when it contains any of:
 
-- String literals and quoted identifiers are copied verbatim, so a `/*` inside
-  them does not open a comment and cannot hide a path that follows it.
-- Only PostgreSQL block comments nest; MySQL and SQLite comments end at the
-  first closing marker.
-- For MySQL, conditional comments (`/*! … */`, `/*!50000 … */`) are unwrapped
-  instead of stripped, because MySQL executes their content: paths inside them
-  stay visible to the scan.
-- An unterminated `/*` is not stripped: the rest of the text stays visible, so
-  the guard keeps blocking it exactly as before.
-- A `$tag$…$tag$` dollar-quoted body (PostgreSQL) is copied verbatim, so a
-  comment opener inside it does not hide a path after it.
-- Expandable operands (shell substitution inside a double-quoted or unquoted
-  SQL argument) keep the generic analysis; only literal inline SQL is scanned
-  after stripping.
+1. a line comment marker: `--`, or `#` for `mysql`;
+2. a backslash (psql and mysql meta-commands, `E'...'` strings, MySQL escapes);
+3. a `[` for `sqlite3` (bracket-quoted identifiers);
+4. an executable comment: `/*!` (MySQL) or `/*M!` (MariaDB);
+5. a client directive: for `sqlite3`, a line whose first non-blank character is
+   `.`; for `mysql`, the words `system`, `source`, `tee`, `pager`, `edit` or
+   `delimiter`, case-insensitive;
+6. an unterminated comment or quote.
 
-Stripped and unstripped SQL are analysed with the ordinary nested command
-check, so absolute and escaping relative paths keep the same meaning as
-before. The destructive-statement classification is untouched.
+The rules apply to the whole text, including the inside of strings. Otherwise:
+
+- `stripSqlBlockComments` in `src/rules/data-store.ts` replaces each block
+  comment with a space. String literals, quoted identifiers and, for `psql`
+  only, `$tag$` bodies are copied verbatim. Only PostgreSQL comments nest.
+- The inline SQL is found by the parser of the destructive-statement guard
+  (`parseSqlInputs`), so every option form behaves the same in both guards.
+- A SQL argument written as several glued shell words, or containing a shell
+  expansion, keeps the generic analysis. So does text with no block comment.
+
+The destructive-statement classification is untouched.
 
 ## Consequences
 
 - `psql -c "/* x */ SELECT 1"`, `mysql -e "SELECT 1 /* note */"` and
   `sqlite3 app.db "/* c */ SELECT 1"` are allowed by the workdir guard.
-- `psql -c "COPY t FROM '/etc/passwd'"`, `psql -c "/* c */ COPY t TO '/etc/x'"`,
-  `sqlite3 app.db ".read /etc/x.sql"`,
-  `mysql -e "/*! SELECT 1 INTO OUTFILE '/etc/x' */"` and
-  `psql -c "SELECT '/*'; COPY t FROM '/etc/passwd' /* c */"` stay blocked.
+- Paths outside comments stay blocked, e.g.
+  `psql -c "/* c */ COPY t TO '/etc/x'"` and `sqlite3 app.db ".read /etc/x.sql"`.
 - `psql -c "/* x */ DROP TABLE t"` stays blocked by the data-store guard.
 - SQL files and heredocs are unchanged: their content is not path-scanned.
 
+### Accepted cost
+
+SQL that combines a block comment with one of the ambiguous forms stays a false
+positive, e.g. `psql -c "SELECT 1; -- note /* x */"` or a `mysql` query with a
+column named `source`.
+
 ### Known limitations
 
-- Clients reached only through an opaque wrapper that the workdir guard does
-  not descend into (for example `docker exec db psql -c …`) keep the generic
-  analysis, as before.
-- Line comments are not stripped: a path mentioned after `--` or `#` stays
-  blocked, as before.
+Clients reached only through an opaque wrapper that the workdir guard does not
+descend into (for example `docker exec db psql -c …`) keep the generic analysis.

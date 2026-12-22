@@ -687,6 +687,12 @@ const CDPATH_ASSIGNMENT = /^CDPATH\+?=/;
 /** A quoted command string that changes directory: `cd ..`, `x; cd ..`, `then cd ..`. */
 const RUNS_CD = /(?:^|[;&|({]\s*|\b(?:then|do|else|eval|builtin|command)\s+)(?:cd|pushd)(?:\s|$)/;
 
+function isWholeSqlWord(tokens: string[], i: number): boolean {
+	if (isGluedToPrevious(tokens, i + 1)) return false;
+	const previous = tokens[i - 1] ?? "";
+	return !isGluedToPrevious(tokens, i) || previous.startsWith("-") || previous === "<";
+}
+
 function checkCommandTokens(
 	tokens: string[],
 	cwd: string,
@@ -796,13 +802,13 @@ function checkCommandTokens(
 		if (patternIndices.has(i) && !expands) continue;
 
 		const sqlInline = sqlInlineIndices.get(i);
-		if (sqlInline !== undefined && !isExpandableToken(sqlInline.text)) {
-			const text = stripSqlBlockComments(sqlInline.text, sqlInline.client === "mysql", sqlInline.client === "psql");
-			const result = forEachCwd((candidate) =>
-				checkCommandWorkdir(text, candidate, depth + 1),
-			);
-			if (result.dangerous) return result;
-			continue;
+		if (sqlInline !== undefined && !isExpandableToken(sqlInline.text) && isWholeSqlWord(tokens, i)) {
+			const text = stripSqlBlockComments(sqlInline.text, sqlInline.client);
+			if (text !== sqlInline.text) {
+				const result = forEachCwd((candidate) => checkCommandWorkdir(text, candidate, depth + 1));
+				if (result.dangerous) return result;
+				continue;
+			}
 		}
 
 		const language = programIndices.get(i);
