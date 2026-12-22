@@ -2,7 +2,7 @@ import { HEREDOC_EXECUTOR_COMMANDS, SHELL_OPERATORS, SQL_CLIENT_COMMANDS } from 
 import { extractHeredocs } from "./heredoc";
 import { forEachPositionalArg } from "./rules/args";
 import { type CheckResult, SAFE } from "./rules/types";
-import { tokenize } from "./tokenizer";
+import { isAttachedValue, isExpandableToken, tokenize } from "./tokenizer";
 
 export interface CommandToken<T> {
 	token: string;
@@ -157,11 +157,76 @@ export function shellCommandScript(tokens: readonly string[], index: number): st
 export interface SedOperandClassification {
 	nonFileScriptIndices: Set<number>;
 	scriptFilePaths: string[];
+	fileOperands: SedFileOperand[];
 	unsafeInlineScript: boolean;
 }
 
 /** Read-only sed commands that take no argument (no `w`, `r`, `e`, `s`, `y`). */
 const SED_READ_ONLY_COMMANDS = "pPdDnNhHgGxlz=";
+
+export interface SedFileOperand {
+	path: string;
+	access: "write" | "read";
+}
+
+function scanSedRegex(script: string, start: number, delimiter: string): number {
+	let escaped = false;
+	let inBrackets = false;
+	let firstPosition = false;
+	for (let j = start; j < script.length; j++) {
+		const character = script[j]!;
+		if (inBrackets) {
+			if (character === "[" && script.slice(j, j + 2) === "[:") {
+				const classEnd = script.indexOf(":]", j + 2);
+				if (classEnd < 0) return -1;
+				j = classEnd + 1;
+				firstPosition = false;
+				continue;
+			}
+			if (character === "]" && !firstPosition) {
+				inBrackets = false;
+				continue;
+			}
+			if (character === "^" && firstPosition) continue;
+			firstPosition = false;
+			continue;
+		}
+		if (escaped) {
+			escaped = false;
+			continue;
+		}
+		if (character === "\\") {
+			escaped = true;
+			continue;
+		}
+		if (character === "\n") return -1;
+		if (character === "[") {
+			inBrackets = true;
+			firstPosition = true;
+			continue;
+		}
+		if (character === delimiter) return j + 1;
+	}
+	return -1;
+}
+
+function scanSedBody(script: string, start: number, delimiter: string): number {
+	let escaped = false;
+	for (let j = start; j < script.length; j++) {
+		const character = script[j]!;
+		if (escaped) {
+			escaped = false;
+			continue;
+		}
+		if (character === "\\") {
+			escaped = true;
+			continue;
+		}
+		if (character === "\n") return -1;
+		if (character === delimiter) return j + 1;
+	}
+	return -1;
+}
 
 /**
  * Parses one sed address at `script[i]`: a line number, `$`, `first~step`,
@@ -182,35 +247,61 @@ function parseSedAddress(script: string, i: number, second: boolean): number {
 	} else {
 		return -1;
 	}
-	let escaped = false;
-	for (; j < script.length; j++) {
-		const character = script[j]!;
-		if (escaped) {
-			escaped = false;
-			continue;
-		}
-		if (character === "\\") {
-			escaped = true;
-			continue;
-		}
-		if (character === "\n") return -1;
-		if (character === delimiter) {
-			j++;
-			while (j < script.length && (script[j] === "I" || script[j] === "M")) j++;
-			return j;
-		}
-	}
-	return -1;
+	const end = scanSedRegex(script, j, delimiter);
+	if (end < 0) return -1;
+	let k = end;
+	while (k < script.length && (script[k] === "I" || script[k] === "M")) k++;
+	return k;
 }
 
-/**
- * Whether a sed script only selects and prints lines: a sequence (`;` or
- * newline separated) of `[addr[,addr2]][!]cmd` where every command is
- * read-only (`p`, `d`, `n`, `q`, `{`, `}`, bare `b`/`t`, ...). Such a script
- * cannot name a file, so a `/` inside it is a regex delimiter.
- */
-function isNonFileSedScript(script: string): boolean {
-	if (!script.includes("/") && !script.includes("\\")) return false;
+const SED_SUBSTITUTION_FLAGS = "gpIiMm";
+
+function parseSedSubstitution(script: string, start: number): { end: number; writeTarget: string | null } | null {
+	const delimiter = script[start + 1];
+	if (delimiter === undefined || /[\s\\\n;]/.test(delimiter)) return null;
+	const afterRegex = scanSedRegex(script, start + 2, delimiter);
+	if (afterRegex < 0) return null;
+	const afterReplacement = scanSedBody(script, afterRegex, delimiter);
+	if (afterReplacement < 0) return null;
+	let j = afterReplacement;
+	while (j < script.length) {
+		const character = script[j]!;
+		if (character === "w") {
+			const file = parseSedFileName(script, j + 1);
+			if (file === null) return null;
+			return { end: file.end, writeTarget: file.path };
+		}
+		if (SED_SUBSTITUTION_FLAGS.includes(character) || /\d/.test(character)) {
+			j++;
+			continue;
+		}
+		break;
+	}
+	return { end: j, writeTarget: null };
+}
+
+function parseSedTransliterate(script: string, start: number): number | null {
+	const delimiter = script[start + 1];
+	if (delimiter === undefined || /[\s\\\n;]/.test(delimiter)) return null;
+	const afterSource = scanSedBody(script, start + 2, delimiter);
+	if (afterSource < 0) return null;
+	const afterDestination = scanSedBody(script, afterSource, delimiter);
+	if (afterDestination < 0) return null;
+	return afterDestination;
+}
+
+function parseSedFileName(script: string, start: number): { end: number; path: string } | null {
+	let j = start;
+	while (j < script.length && /[ \t]/.test(script[j]!)) j++;
+	let end = j;
+	while (end < script.length && script[end] !== "\n") end++;
+	const path = script.slice(j, end);
+	return path.length === 0 ? null : { end, path };
+}
+
+function parseSedScript(script: string): SedFileOperand[] | null {
+	if (!script.includes("/") && !script.includes("\\")) return null;
+	const files: SedFileOperand[] = [];
 	let i = 0;
 	let sawCommand = false;
 	const skipBlanks = () => {
@@ -231,7 +322,7 @@ function isNonFileSedScript(script: string): boolean {
 				i++;
 				skipBlanks();
 				const second = parseSedAddress(script, i, true);
-				if (second < 0) return false;
+				if (second < 0) return null;
 				i = second;
 			}
 		}
@@ -241,11 +332,12 @@ function isNonFileSedScript(script: string): boolean {
 			skipBlanks();
 		}
 		const command = script[i];
-		if (command === undefined) return false;
+		if (command === undefined) return null;
 		if (command === "{") {
 			i++;
 			continue;
 		}
+		if (command === "e" || command === "E") return null;
 		if (SED_READ_ONLY_COMMANDS.includes(command)) {
 			i++;
 		} else if (command === "q" || command === "Q") {
@@ -254,15 +346,44 @@ function isNonFileSedScript(script: string): boolean {
 		} else if (command === "b" || command === "t" || command === "T") {
 			i++;
 			skipBlanks();
-			if (i < script.length && !/[;\n}]/.test(script[i]!)) return false;
+			if (i < script.length && !/[;\n}]/.test(script[i]!)) return null;
+		} else if (command === "s") {
+			const substitution = parseSedSubstitution(script, i);
+			if (substitution === null) return null;
+			if (substitution.writeTarget !== null) {
+				files.push({ path: substitution.writeTarget, access: "write" });
+			}
+			i = substitution.end;
+		} else if (command === "y") {
+			const end = parseSedTransliterate(script, i);
+			if (end === null) return null;
+			i = end;
+		} else if (command === "w" || command === "W") {
+			const file = parseSedFileName(script, i + 1);
+			if (file === null) return null;
+			files.push({ path: file.path, access: "write" });
+			i = file.end;
+		} else if (command === "r" || command === "R") {
+			const file = parseSedFileName(script, i + 1);
+			if (file === null) return null;
+			files.push({ path: file.path, access: "read" });
+			i = file.end;
 		} else {
-			return false;
+			return null;
 		}
 		sawCommand = true;
 		skipBlanks();
-		if (i < script.length && !/[;\n}]/.test(script[i]!)) return false;
+		if (i < script.length && !/[;\n}]/.test(script[i]!)) return null;
 	}
-	return sawCommand;
+	return sawCommand ? files : null;
+}
+
+function classifySedScript(script: string): { nonFile: boolean; files: SedFileOperand[]; unsafe: boolean } {
+	const files = parseSedScript(script);
+	if (files !== null && !isExpandableToken(script)) {
+		return { nonFile: true, files, unsafe: false };
+	}
+	return { nonFile: false, files: [], unsafe: script.startsWith("/") };
 }
 
 export function classifySedOperands(
@@ -271,6 +392,7 @@ export function classifySedOperands(
 ): SedOperandClassification {
 	const nonFileScriptIndices = new Set<number>();
 	const scriptFilePaths: string[] = [];
+	const fileOperands: SedFileOperand[] = [];
 	let unsafeInlineScript = false;
 	let cursor = sedIndex + 1;
 	let optionsEnded = false;
@@ -282,11 +404,21 @@ export function classifySedOperands(
 
 	while (cursor < tokens.length) {
 		const token = tokens[cursor];
-		if (!token || SHELL_OPERATORS.has(token)) break;
+		if (token === undefined || SHELL_OPERATORS.has(token)) break;
+
+		if (token === "") {
+			cursor++;
+			continue;
+		}
 
 		if (expectsExpression) {
-			if (isNonFileSedScript(token)) nonFileScriptIndices.add(cursor);
-			else if (token.startsWith("/")) unsafeInlineScript = true;
+			const script = classifySedScript(token);
+			if (script.nonFile) {
+				nonFileScriptIndices.add(cursor);
+				fileOperands.push(...script.files);
+			} else if (script.unsafe) {
+				unsafeInlineScript = true;
+			}
 			expressionProvided = true;
 			expectsExpression = false;
 			cursor++;
@@ -306,16 +438,33 @@ export function classifySedOperands(
 			continue;
 		}
 		if (!optionsEnded && token.startsWith("-") && token !== "-") {
-			if (token === "-e" || token === "--expression") {
+			if (!optionsEnded && (token === "--expression=" || token === "--file=") && isAttachedValue(tokens, cursor + 1)) {
+			const value = tokens[cursor + 1]!;
+			if (token === "--expression=") {
+				const script = classifySedScript(value);
+				if (script.nonFile) {
+					nonFileScriptIndices.add(cursor + 1);
+					fileOperands.push(...script.files);
+				} else if (script.unsafe) {
+					unsafeInlineScript = true;
+				}
+				expressionProvided = true;
+			} else {
+				scriptFilePaths.push(value);
+				scriptFileProvided = true;
+			}
+			cursor += 2;
+			continue;
+		}
+		if (token === "-e" || token === "--expression") {
 				expectsExpression = true;
 				cursor++;
 				continue;
 			}
 			if (token.startsWith("--expression=")) {
-				const script = token.slice("--expression=".length);
-				if (script.startsWith("/") && !isNonFileSedScript(script)) {
-					unsafeInlineScript = true;
-				}
+				const script = classifySedScript(token.slice("--expression=".length));
+				if (script.nonFile) fileOperands.push(...script.files);
+				else if (script.unsafe) unsafeInlineScript = true;
 				expressionProvided = true;
 				cursor++;
 				continue;
@@ -332,10 +481,9 @@ export function classifySedOperands(
 				continue;
 			}
 			if (token.startsWith("-e") && token.length > 2) {
-				const script = token.slice(2);
-				if (script.startsWith("/") && !isNonFileSedScript(script)) {
-					unsafeInlineScript = true;
-				}
+				const script = classifySedScript(token.slice(2));
+				if (script.nonFile) fileOperands.push(...script.files);
+				else if (script.unsafe) unsafeInlineScript = true;
 				expressionProvided = true;
 				cursor++;
 				continue;
@@ -358,11 +506,17 @@ export function classifySedOperands(
 		}
 
 		if (!expressionProvided && !scriptFileProvided && positionalCount === 0) {
-			if (isNonFileSedScript(token)) nonFileScriptIndices.add(cursor);
+			const script = classifySedScript(token);
+			if (script.nonFile) {
+				nonFileScriptIndices.add(cursor);
+				fileOperands.push(...script.files);
+			} else if (script.unsafe) {
+				unsafeInlineScript = true;
+			}
 		}
 		positionalCount++;
 		cursor++;
 	}
 
-	return { nonFileScriptIndices, scriptFilePaths, unsafeInlineScript };
+	return { nonFileScriptIndices, scriptFilePaths, fileOperands, unsafeInlineScript };
 }

@@ -811,6 +811,10 @@ function checkCommandTokens(
 				const result = checkPath(path, "read");
 				if (result.dangerous) return result;
 			}
+			for (const file of operands.fileOperands) {
+				const result = checkPath(file.path, file.access);
+				if (result.dangerous) return result;
+			}
 		}
 
 		if (CDPATH_ASSIGNMENT.test(token) || (token === "CDPATH" && tokens[i - 1] !== "unset")) {

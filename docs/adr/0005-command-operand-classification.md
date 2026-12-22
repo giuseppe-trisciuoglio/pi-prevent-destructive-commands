@@ -4,7 +4,7 @@
 - Date: 2026-10-27
 - Author: Giuseppe Trisciuoglio
 - Issue: [#33](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/33)
-- Related: [#34](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/34)
+- Related: [#34](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/34), [#113](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/113)
 - Amends: [ADR 0002](0002-workdir-guard.md)
 
 ## Context
@@ -32,20 +32,41 @@ their command-specific decisions in their own modules.
 
 For `sed`, operands are classified before the generic path check:
 
-- an inline, read-only slash-delimited address is a script and is not treated
-  as a filesystem path;
+- an inline, fully parsed script is a script and is not treated as a
+  filesystem path; it covers the read-only slash-delimited addresses and,
+  since [#113](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/113),
+  substitutions (`s`) and transliterations (`y`) with any delimiter,
+  including escaped delimiters and bracket expressions;
+- file names written inside a fully parsed script are checked against the
+  workdir boundary: the `w` flag of `s` and the `w`/`W` commands as write
+  targets, the `r`/`R` commands as reads;
 - an inline expression supplied with `-e` or `--expression` is handled the
-  same way when it has the supported read-only form;
+  same way when it has the supported form, including the attached value
+  written as `--expression='…'`;
 - an input file remains a path and is checked against the workdir boundary;
 - a script file supplied with `-f` or `--file` remains a path and is checked
   against the workdir boundary;
-- an inline script that writes files or executes commands remains blocked
-  because its effects cannot be verified against the workdir boundary.
+- an inline script that uses the `e` command or the `e` flag, that does not
+  parse completely, or that contains a shell expansion (`$NAME`, `${…}`,
+  `$(…)`, backticks in unquoted or double-quoted form; a `$` used as an
+  address or regex anchor is not one) keeps the conservative analysis, so a
+  `/`-leading script of that kind is blocked because its effects cannot be
+  verified against the workdir boundary.
 
-The recognition is deliberately conservative. It covers slash-delimited
-address scripts whose commands only print, select, or otherwise operate on the
-current pattern space. A more complex or unfamiliar script remains subject to
-the existing conservative path decision.
+The recognition is deliberately conservative. It covers scripts whose
+commands only select and print, substitute or transliterate with a delimited
+body, or name a file whose path can be checked. A more complex or unfamiliar
+script remains subject to the existing conservative path decision.
+
+## Amendment: substitutions with other delimiters (2026-12)
+
+A substitution such as `sed 's|../../../../x|y|g' file.txt` was not
+recognized: its text, starting with `s` followed by the delimiter, went
+through the generic path check and was reported as an outside path. The
+parser now accepts `s` and `y` with any valid delimiter and returns the file
+names the script uses, which the workdir guard checks with write or read
+access. A script using `e`, failing to parse, or holding a shell expansion is
+not exempt and keeps the analysis above. See issue #113.
 
 ## Consequences
 

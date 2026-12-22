@@ -101,7 +101,7 @@ export function tokenize(input: string): string[] {
 
 	function flush(): boolean {
 		if (current.length > 0) {
-			if (/`|\$[({]/.test(current)) expandableTokens.add(current);
+			if (/`|\$[({]|\$[A-Za-z_]/.test(current)) expandableTokens.add(current);
 			if (currentGlued) glued.add(tokens.length);
 			tokens.push(current);
 			current = "";
@@ -155,7 +155,7 @@ export function tokenize(input: string): string[] {
 				i += 2;
 				continue;
 			}
-			if (quote === '"' && (input[i] === "`" || (input[i] === "$" && (input[i + 1] === "(" || input[i + 1] === "{")))) expands = true;
+			if (quote === '"' && (input[i] === "`" || (input[i] === "$" && /[({]|^[A-Za-z_]/.test(input[i + 1] ?? "")))) expands = true;
 			text += input[i];
 			i++;
 		}
@@ -194,7 +194,7 @@ export function tokenize(input: string): string[] {
 						value += input[i + 1];
 						i += 2;
 					} else {
-						if (input[i] === "`" || (input[i] === "$" && (input[i + 1] === "(" || input[i + 1] === "{"))) expands = true;
+						if (input[i] === "`" || (input[i] === "$" && /[({]|^[A-Za-z_]/.test(input[i + 1] ?? ""))) expands = true;
 						value += input[i];
 						i++;
 					}
