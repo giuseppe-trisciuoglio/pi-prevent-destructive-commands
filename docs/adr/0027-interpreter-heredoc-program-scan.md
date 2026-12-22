@@ -41,9 +41,17 @@ A body is simple when all of these hold:
   previous verdict.
 - Another executor on the line disables the scan only when it can receive the
   body: it is in the same pipeline, it is the receiver of the heredoc, or the
-  output of the interpreter goes to a file, a substitution or a pipe. An
-  unrelated executor (`python3 - <<EOF && sed -n 1p a.txt`) does not disable
-  it.
+  output of the interpreter goes to a file, a substitution or a pipe, also a
+  pipe or file redirect after a subshell (`(cd sub && node <<EOF ...) | bash`).
+  `2>&1` and `>&2` are descriptor duplications, not captured output, so
+  `python3 <<EOF 2>&1 | tail -5` is allowed; other descriptors count as
+  captured. An unrelated executor (`python3 - <<EOF && sed -n 1p a.txt`) does
+  not disable it.
+- No later shell, interpreter or path command names a file that the program
+  text mentions (`bash r.sh`, `./r.sh`, `source r.sh`, `bash < r.sh`), and no
+  later shell runs a variable or glob path.
+- Captured output is not followed by a command run by its path.
+- The command line has no `exec` command and no quoted or escaped operator.
 - With an unquoted delimiter, the body has no `$`, backtick or backslash, which
   the shell would expand before the interpreter reads it.
 - It has no process-running construct: a word containing `subprocess`, `system`,
@@ -68,7 +76,9 @@ The body conditions are textual, so strings and comments count too. Inside a
 program string literal, a lone `/` between two words is text when the literal
 does not start with a known command (reusing the rule of
 [ADR 0028](0028-quoted-prose-workdir-guard.md)), so `'%d / %m'` and
-`'rows / cols'` are allowed while `'ls / x'` stays blocked.
+`'rows / cols'` are allowed while `'ls / x'` stays blocked. A literal starting
+with `mv`, `cp`, `ln`, `dd`, `tee`, `truncate`, `scp`, `umount`, `mkfs`, `srm`
+or `trash` keeps the shell analysis.
 
 The literal scan can only allow a body. For a simple body the workdir guard
 checks each literal with `checkProgramLiteral`, the scan used for `python -c`
@@ -133,6 +143,14 @@ Known limits:
   `Path(os.environ['VIRTUAL_ENV']) / 'x'`, is allowed. A text rule cannot tell
   it from `Path.cwd() / 'notes.md'`. To be handled with #105.
 - N10: HTML-style comments (`<!--`) in Node can hide code from the scan.
+- A literal starting with another command missing from the known list (`fd`,
+  `rclone`, ...) and holding a lone `/` is read as text.
+- A script name built at runtime (`'r' + '.sh'`) is not matched with the
+  command that runs it.
+- A written file run indirectly (`Makefile`, `package.json`) is not recognised.
+- `env '-Sbash -s' python3 <<EOF`, `alias python3=bash` and
+  `x=$(node <<EOF ...); $x` run the body or its output unnoticed. Main already
+  allows all three with `-`.
 
 - A glob can copy the data into an executed file (`cat *.md > r.sh; bash r.sh`).
 - Script text can source the written file, and `trap` or `make -f` can read it
@@ -151,7 +169,9 @@ nothing; the literal scan only allows it.
 
 `npm run test:heredoc` and `npm run test:workdir-guard` cover the reproductions,
 the outside-path blocks, the fallbacks and the existing `python3 <<'PY'`
-expectation. They cover every interpreter heredoc form with options and
+expectation. They cover captured subshell output, written scripts run later,
+descriptor duplication, `exec`, quoted operators and literals starting with a
+file command. They cover every interpreter heredoc form with options and
 wrappers, blocked literal bodies, unrelated and receiving executors, multiple
 heredocs with another receiver, output written to a file or through a pipe and
 run by a shell, two matching interpreter heredocs, lone slash text inside program literals,

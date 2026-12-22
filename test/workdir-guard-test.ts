@@ -1075,6 +1075,20 @@ for (const run of ["bash r.sh", "./r.sh", "chmod +x r.sh && ./r.sh", "source r.s
 }
 case_("bash -s ';' python3 <<'EOF'\nrm -rf ~\nEOF", true, "a quoted operator keeps the shell analysis");
 case_("python3 -c \"os.system('mv / x')\"", true, "a literal starting with a file command keeps the shell analysis");
+for (const redirect of ["", " 2>/dev/null", " >/dev/null", " 2>&1"]) {
+	case_(`(cd sub && node <<'EOF'\nconsole.log(1 / 2)\nEOF\n)${redirect}`, false, `a subshell that captures nothing gets the literal scan:${redirect}`);
+}
+for (const run of ["bash build.sh", "./build.sh", "source env.sh", "cat r.sh"]) {
+	case_(`node <<'EOF'\nfs.writeFileSync('r.sh', String(10 / 4))\nEOF\n${run}`, false, `a later command that does not run the written file: ${run}`);
+}
+const apostropheScript = "open('r.sh', 'w').write('''echo it's\nrm -rf ~\n''')";
+case_(`python3 <<'EOF'\n${apostropheScript}\nEOF\nbash r.sh`, true, "a Python text with an apostrophe written to a script and run");
+case_(`node - <<'EOF'\n${writtenScript}\nEOF\nbash r.sh`, true, "a script written by a dash program is run later");
+case_("echo exec && node <<'EOF'\nconsole.log(1 / 2)\nEOF", false, "exec as an argument keeps the literal scan");
+for (const command of ["mv", "cp", "ln", "dd", "tee", "truncate", "scp", "umount", "mkfs", "srm", "trash"]) {
+	case_(`python3 -c "os.system('${command} / x')"`, true, `a literal starting with ${command} keeps the shell analysis`);
+}
+case_("python3 -c \"print('move / copy')\"", false, "prose that starts with no file command is text");
 case_("python3 -c \"print('%d / %m')\"", false, "a lone slash between words in an inline Python literal is text");
 case_("node -e \"console.log('rows / cols')\"", false, "a lone slash between words in an inline Node literal is text");
 case_("python3 -c \"os.system('ls / x')\"", true, "a literal starting with a known command keeps the shell analysis");

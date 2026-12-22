@@ -322,6 +322,41 @@ EOF`,
 		expectBlocked: true,
 		note: "tee receiving a heredoc piped to an interpreter keeps the shell verdict",
 	},
+	...["| bash", "> r.sh; bash r.sh"].map((rest) => ({
+		command: `(node <<'EOF'\nconsole.log(\`\ngit reset --hard\n\`)\nEOF\n) ${rest}`,
+		expectBlocked: true,
+		note: `subshell output is captured: ${rest}`,
+	})),
+	...["bash r.sh", "./r.sh", "chmod +x r.sh && ./r.sh"].map((run) => ({
+		command: `node <<'EOF'\nfs.writeFileSync('r.sh', \`\nrm -rf dist\ngit clean -fdx\n\`);\nEOF\n${run}`,
+		expectBlocked: true,
+		note: `a script written by the program and then run: ${run}`,
+	})),
+	{
+		command: `(cd sub && node <<'EOF'
+console.log(\`
+git reset --hard
+\`)
+EOF
+)`,
+		expectBlocked: false,
+		note: "subshell output that is not captured is only printed",
+	},
+	{
+		command: `node <<'EOF'
+fs.writeFileSync('notes.md', \`
+git clean -fdx
+\`);
+EOF
+bash build.sh`,
+		expectBlocked: false,
+		note: "a later script that the program does not name",
+	},
+	...["2>&1 | tail -5", ">&2"].map((rest) => ({
+		command: `python3 <<'EOF' ${rest}\nprint(1 / 2)\nEOF`,
+		expectBlocked: false,
+		note: `descriptor duplication keeps the literal scan: ${rest}`,
+	})),
 	{
 		command: `bash -c 'bash <<EOF
 rm -rf ~
