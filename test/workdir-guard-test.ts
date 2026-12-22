@@ -951,10 +951,36 @@ case_(`cat > f.mjs <<'EOF'
 fs.rmSync('/etc/x')
 EOF
 node ./f.mjs`, true, "written and executed paths are compared after normalization");
+for (const [writtenFile, executor] of [
+	["f.mjs", `node ${CWD}/f.mjs`],
+	[`${CWD}/f.mjs`, "node f.mjs"],
+	["t/f.mjs", "pushd t; node f.mjs"],
+	["f.js", "node f"],
+	["src/index.js", "node src"],
+	["util.mjs", "node main.mjs"],
+] as const) {
+	case_(`cat > ${writtenFile} <<'EOF'
+import fs from 'fs';
+fs.rmSync('/etc/x')
+EOF
+${executor}`, true, `the written Node program is recognised through another path form: ${executor}`);
+}
+case_(`cat > util.mjs <<'EOF'
+export const a = 7 / 2;
+EOF
+node main.mjs`, false, "a written module imported by another Node script receives the literal scan");
+case_(`cat > n.md <<'EOF'
+rm -rf /etc
+EOF
+bash ${CWD}/n.md`, true, "an absolute shell script path matches the written file by base name");
 case_(`cat > f.py <<'EOF'
 open('/etc/passwd')
 EOF
 python3 f.py`, true, "the matching Python program scan finds an outside path literal");
+case_(`cat > pkg/__main__.py <<'EOF'
+open('/etc/passwd')
+EOF
+python3 pkg`, true, "a Python package directory execution scans the written package entry point");
 case_(`cat > f.mjs <<'EOF'
 cat /etc/passwd
 EOF

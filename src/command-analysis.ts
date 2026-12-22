@@ -1,4 +1,4 @@
-import { extname, normalize } from "node:path";
+import { basename, extname, normalize } from "node:path";
 import { HEREDOC_EXECUTOR_COMMANDS, SHELL_COMMANDS, SHELL_OPERATORS, SQL_CLIENT_COMMANDS } from "./config";
 import { extractHeredocs } from "./heredoc";
 import { forEachPositionalArg } from "./rules/args";
@@ -163,6 +163,8 @@ function plainDataHeredoc(tokens: readonly string[], body: string, expands: bool
 	const writtenFile = dataReceiverFile(commands[receiverIndex]!);
 	if (writtenFile === null) return null;
 
+	const extension = extname(writtenFile);
+	const matchingKind = extension === ".py" ? "python" : NODE_EXTENSIONS.has(extension) ? "node" : null;
 	const executorKinds: string[] = [];
 	let language: "js" | "python" | null = null;
 	for (let index = 0; index < commands.length; index++) {
@@ -187,7 +189,7 @@ function plainDataHeredoc(tokens: readonly string[], body: string, expands: bool
 				} else {
 					const kind = name === "node" ? "node" : "python";
 					executorKinds.push(kind);
-					if (samePath(script.path, writtenFile)) language = kind === "node" ? "js" : "python";
+					if (kind === matchingKind || samePath(script.path, writtenFile)) language = kind === "node" ? "js" : "python";
 				}
 			} else {
 				return null;
@@ -198,9 +200,7 @@ function plainDataHeredoc(tokens: readonly string[], body: string, expands: bool
 		}
 	}
 
-	const extension = extname(writtenFile);
 	if (!DATA_EXTENSIONS.has(extension)) {
-		const matchingKind = extension === ".py" ? "python" : NODE_EXTENSIONS.has(extension) ? "node" : null;
 		if (matchingKind === null || executorKinds.some((kind) => kind !== "echo" && kind !== matchingKind)) return null;
 	}
 	return { language };
@@ -227,7 +227,7 @@ function staticPath(token: string | undefined): string | null {
 }
 
 function samePath(left: string | null, right: string): boolean {
-	return left?.toLowerCase() === right.toLowerCase();
+	return left !== null && basename(left).toLowerCase() === basename(right).toLowerCase();
 }
 
 function mentionsPath(token: string, writtenFile: string): boolean {

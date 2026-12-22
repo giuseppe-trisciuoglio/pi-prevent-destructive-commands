@@ -279,6 +279,14 @@ ${executor}`,
 		note: `written and executed paths compare case-insensitively: ${executor}`,
 	})),
 	{
+		command: `cat > n.md <<'EOF'
+rm -rf /etc
+EOF
+bash ${CWD}/n.md`,
+		expectBlocked: true,
+		note: "an absolute shell script path matches the written file by base name",
+	},
+	{
 		command: `cat > config.sh <<'EOF'
 rm -rf /etc
 EOF

@@ -74,8 +74,11 @@ The written file must have a data extension (`.md`, `.txt`, `.json`, `.yml`,
 the only executors are echo-like arguments or the matching interpreter. If that
 interpreter runs the file just written, the body receives the literal scan and
 shell fallback described above. A shell may run only a different static script.
-Written and executed paths are normalised and compared case-insensitively. Another mention
-of the written file, `cd`, `mv`, `cp`, `ln`, `chmod`, a pipe, grouping, control
+Written and executed paths are compared by base name, ignoring case, so an
+absolute path, `pushd` or `..` cannot hide the written file. A written Node or
+Python file receives the program scan whenever its matching interpreter runs
+on the line, whatever script is named; this also covers a module imported by
+another script. Another mention of the written file, `cd`, `mv`, `cp`, `ln`, `chmod`, a pipe, grouping, control
 flow, a function, substitution, backtick, `eval`, `source`, `.`, `exec`, alias,
 background execution, a dynamic or quote-glued path, or multiple heredocs keeps
 the previous verdict. SQL analysis is unchanged.
@@ -107,6 +110,14 @@ Known limits:
   `Path(os.environ['VIRTUAL_ENV']) / 'x'`, is allowed. A text rule cannot tell
   it from `Path.cwd() / 'notes.md'`. To be handled with #105.
 - N10: HTML-style comments (`<!--`) in Node can hide code from the scan.
+
+- A glob can copy the data into an executed file (`cat *.md > r.sh; bash r.sh`).
+- Script text can source the written file, and `trap` or `make -f` can read it
+  as code without a recognised interpreter operand.
+- A comment can hide the heredoc from the static analysis.
+- A `package.json` script run by npm can execute the written file indirectly.
+- Another shell script can read the data file as code. Main already allows an
+  equivalent form for every limit in this list.
 
 Without `-`, `python3 <<'PY'` stays stricter than `python3 - <<'PY'` for bare
 code words such as `rm /etc/passwd`.
