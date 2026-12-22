@@ -1,0 +1,100 @@
+# ADR 0030: A path attached to a short option
+
+- Status: accepted
+- Date: 2026-12-22
+- Author: Giuseppe Trisciuoglio
+- Issue: [#125](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/125)
+- Related: [ADR 0005](0005-command-operand-classification.md), [ADR 0028](0028-quoted-prose-workdir-guard.md)
+
+## Context
+
+A file name can be written attached to a short option (`curl -o/etc/x`) or as a
+separate word (`curl -o /etc/x`). Only the separate form was checked: the
+attached form starts with `-`, so it was never read as a path. On 1.7.0 the
+commands `curl -o/etc/x URL`, `sort -o/etc/x a`, `p4 -x/etc/passwd files`,
+`cp -t/etc a`, `mv -t/etc a`, `tar -cf/etc/x.tar a`, `curl -T/etc/passwd URL`,
+`wget -O/etc/x URL`, `unzip -d/etc a.zip`, `patch -d/etc`, `grep -f/etc/x a`
+and `make -f/etc/x` were allowed, while the same commands with a space after
+the option were blocked.
+
+Checking every attached value is not possible statically: for many commands an
+attached value is not a path (`gcc -I/usr/include`, `awk -F/`,
+`grep -e/api/`, `sed -es/a/b/`, `cut -d/`, `docker run -v/etc:/x`,
+`ssh -i/x`). Deciding per command which short options take a file or directory
+keeps those forms allowed.
+
+## Decision
+
+The workdir guard keeps a per-command table of short options whose attached
+value is a file or directory, with the access kind of each option:
+
+- write access (`redirect`, so `/dev/null` stays a discard sink): `-o` of
+  `curl`, `sort`, `patch`, `gcc`, `cc`, `clang`, `g++`, `ld` and `go build`;
+  `-O` and `-P` of `wget`; `-t` of `cp`, `mv`, `install` and `ln`; `-d` of
+  `unzip` and `patch`; `-f` of `tar` when the command creates or updates an
+  archive; `-T` of `sort`;
+- read access: `-T` of `curl`; `-f` of `tar` otherwise; `-f` of `grep`, `awk`
+  and `make`; `-a` of `xargs`; `-x` and `-d` of `p4` in global position (before
+  the subcommand).
+
+An attached value is checked only when the option is in the table of the
+command being run. Every other attached option keeps its present verdict, so
+the forms listed in the context stay allowed.
+
+A cluster is read letter by letter. Each command has a list of the letters that
+take no value: the reading skips them and stops at the first other letter. When
+that letter is a table option, the rest of the token is its value
+(`tar -czf/etc/x.tgz`, `curl -sSo/etc/x`, `curl -4o/etc/x`,
+`xargs -0a/etc/x`); otherwise the token keeps its present verdict, so
+`gcc -Idemo/include` is not cut in the middle. Compilers, `go build` and `awk`
+have no such list, so their option must be the first letter.
+
+A value is checked when it starts with `/`, `~` or `..`, contains a `..`
+segment, or holds a shell variable or substitution together with a `/`, or
+starts with `$HOME`. `curl -o$DIR/x` is blocked, while `make -f$MK` and
+`gcc -c $f.c -o$f.o` stay allowed, as with a space. `$TMPDIR/x` follows the
+TMPDIR rule, and a variable assigned a literal path in an initial standalone
+assignment (`D=out; curl -o$D/x`) is expanded before the check. A value may
+contain `=`, and `go build -o=/etc/x` is read as Go reads it.
+
+The value is checked with the same rules as a path written as a separate word.
+`/dev/null` stays allowed for the output options, compilers and `tar` included.
+A target directory (`-t` of `cp`, `mv`, `install` and `ln`, `-d` of `unzip` and
+`patch`, `-P` of `wget`, `-T` of `sort`) may be the temp root itself, because
+files are created inside it.
+
+The command is recognised through the wrappers the guard already follows
+(`sudo`, `env`, `timeout`, `nice`, `ionice`, `time`, ...), each with its own
+list of options that take a value, including durations with a unit, through
+`xargs` and inside a `find -exec` body. The global options of `p4` that take a
+value are skipped together with it.
+
+`tar -C/etc` and `make -C..` keep their dedicated check, which runs first and
+covers the `-C` value whatever follows it.
+
+## Consequences
+
+- The commands listed in the context are blocked. Attached values of options
+  outside the table keep their verdict (`gcc -I/usr/include`, `awk -F/`,
+  `cut -d/`, `grep -e/api/`, `grep -o/x/`, `docker run -v/etc:/x`, `ssh -i/x`).
+- `cc -o/tmp/a a.c`, `curl -o/dev/null URL`, `tar -czfout.tgz src`,
+  `cp -tsrc a`, `cp -t/tmp a`, `curl -osrc/../x URL`, `make -fMakefile.dev`
+  and `sort -t/etc a` stay allowed.
+- The lists of valueless letters and of wrapper options must be kept up to
+  date: a missing letter leaves the attached value unchecked.
+- `cp -t$HOME a` is blocked, although `cp -t $HOME a` is allowed.
+- `mv -t/tmp a` is allowed, as on 1.7.0, although the form with a space is
+  blocked.
+
+Known limits:
+
+- brace lists (`-o{a,/etc/x}`) and `` -o`pwd`/x ``;
+- relative VCS metadata as a value (`mv -t.git x`, `curl -o.git/x`);
+- `grep -- -f/etc/x a` stays allowed, as `-f` is not an option there;
+- a redirection before the option (`2>/dev/null curl -o/etc/x`,
+  `curl URL 2>&1 -o/etc/x`);
+- `go -C dir build -o=...` and `go test -o=...` are outside the table.
+
+Follow-up work, not covered here: wrappers the guard does not list (`setsid`,
+`stdbuf`, `doas`, `watch`, `flock`, `caffeinate`, `command -p`), and the block
+of `curl -so /dev/null URL`, already present on 1.7.0.
