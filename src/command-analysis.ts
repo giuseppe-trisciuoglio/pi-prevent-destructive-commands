@@ -790,12 +790,13 @@ function parseSedFileName(script: string, start: number): { end: number; path: s
 	return path.length === 0 ? null : { end, path };
 }
 
-function parseSedLabel(script: string, start: number): number | null {
+function parseSedLabel(script: string, start: number, terminators: string): number | null {
 	let end = start;
-	while (end < script.length && script[end] !== ";" && script[end] !== "\n") {
-		if (/[ \t]/.test(script[end]!)) return null;
+	while (end < script.length && !terminators.includes(script[end]!)) {
+		if (/[ \t/]/.test(script[end]!)) return null;
 		end++;
 	}
+	if (end > start && script[end] !== "\n" && script.includes("\\\n", end)) return null;
 	return end;
 }
 
@@ -848,7 +849,7 @@ function parseSedScript(script: string, readOnly = false): SedFileOperand[] | nu
 			if (hasAddress) return null;
 			i++;
 			skipBlanks();
-			const labelEnd = parseSedLabel(script, i);
+			const labelEnd = parseSedLabel(script, i, ";\n");
 			if (labelEnd === null) return null;
 			i = labelEnd;
 		} else if (SED_READ_ONLY_COMMANDS.includes(command)) {
@@ -859,7 +860,7 @@ function parseSedScript(script: string, readOnly = false): SedFileOperand[] | nu
 		} else if (command === "b" || command === "t" || command === "T") {
 			i++;
 			skipBlanks();
-			const labelEnd = parseSedLabel(script, i);
+			const labelEnd = parseSedLabel(script, i, ";\n}");
 			if (labelEnd === null) return null;
 			i = labelEnd;
 		} else if (command === "s") {

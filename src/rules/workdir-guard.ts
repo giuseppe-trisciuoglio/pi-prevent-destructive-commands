@@ -1009,7 +1009,7 @@ const SUDO_LONG_VALUE_OPTIONS: ReadonlySet<string> = new Set([
 
 const WRAPPER_ARGUMENT_SPECS: ReadonlyMap<string, WrapperArgumentSpec> = new Map([
 	["sudo", { shortValueLetters: "augChDpRrtTU", longValueOptions: SUDO_LONG_VALUE_OPTIONS, durationBeforeCommand: false }],
-	["env", { shortValueLetters: "uCSP", longValueOptions: new Set(["--unset", "--chdir", "--split-string"]), durationBeforeCommand: false }],
+	["env", { shortValueLetters: "uCP", longValueOptions: new Set(["--unset", "--chdir"]), durationBeforeCommand: false }],
 	["timeout", { shortValueLetters: "sk", longValueOptions: new Set(["--signal", "--kill-after"]), durationBeforeCommand: true }],
 	["nice", { shortValueLetters: "n", longValueOptions: new Set(["--adjustment"]), durationBeforeCommand: false }],
 	["nohup", { shortValueLetters: "", longValueOptions: new Set<string>(), durationBeforeCommand: false }],
@@ -1027,7 +1027,7 @@ function shortOptionConsumesNext(token: string, valueLetters: string): boolean {
 
 const XARGS_COMMAND_VALUE_OPTIONS: ReadonlySet<string> = new Set([
 	...XARGS_VALUE_OPTIONS,
-	"-I", "--replace", "-L", "--max-lines", "-l",
+	"-I", "-L",
 ]);
 const XARGS_COMMAND_VALUE_LONG: ReadonlySet<string> = new Set(
 	[...XARGS_COMMAND_VALUE_OPTIONS].filter((option) => option.startsWith("--")),
@@ -1073,8 +1073,11 @@ interface CommandHead {
 	implicitFiles: boolean;
 }
 
-function commandHeadAt(tokens: readonly string[], target: number, xargsDelegate = false): CommandHead | null {
+function commandHeadAt(tokens: readonly string[], target: number, xargsDelegate = false, acrossFindTerminators = false): CommandHead | null {
 	let position = simpleCommandStart(tokens, target);
+	while (acrossFindTerminators && position > 1 && tokens[position - 1] === ";" && tokens[position]!.startsWith("-")) {
+		position = simpleCommandStart(tokens, position - 2);
+	}
 	let implicitFiles = xargsDelegate;
 	let findEnd: number | null = null;
 	if (xargsDelegate) {
@@ -1114,7 +1117,7 @@ function commandHeadAt(tokens: readonly string[], target: number, xargsDelegate 
 					cursor += !option.includes("=") && spec.longValueOptions.has(option) ? 2 : 1;
 					continue;
 				}
-				if (!optionsEnded && option.startsWith("-") && option !== "-") {
+				if (!optionsEnded && option.startsWith("-")) {
 					cursor += shortOptionConsumesNext(option, spec.shortValueLetters) ? 2 : 1;
 					continue;
 				}
@@ -1635,7 +1638,7 @@ function checkCommandTokens(
 		}
 
 		const commandHead = SED_COMMAND_NAMES.has(token) && !isRedirectTarget(tokens, i)
-			? commandHeadAt(tokens, i, xargsDelegate)
+			? commandHeadAt(tokens, i, xargsDelegate, true)
 			: null;
 		if (commandHead !== null && commandHead.index === i) {
 			const operands = classifySedOperands(tokens, i, commandHead.end, commandHead.implicitFiles);

@@ -127,15 +127,32 @@ recognised after an empty suffix when a script and a file follow, allowing
 `sed -i '' '/^import/d' f` while keeping `sed -i '' /etc/p` blocked.
 
 The script parser now accepts labels (`:a`, ended by `;` or a newline as GNU
-sed does, and containing no blank), the branch commands `b`, `t` and `T` with
-a label, and a comment (`#` at the start of a command, to the end of the
-line). BSD sed reads a label up to the newline, so sed versions disagree on
-where a label ends when text follows it after a blank; such a script does not
-parse and keeps its previous verdict, so `sed ':a w /etc/x' f` stays blocked,
-as do the same forms with `b`, `t` and `T`. A semicolon still separates the
-command: `sed ':a;w /etc/x' f` remains blocked because GNU sed reads the `w`
-command, while `sed ':a;s|../../../../x|y|;ta' f` is allowed. In doubt the
-present verdict stays.
+sed does, and containing no blank or slash), the branch commands `b`, `t` and
+`T` with a label (ended by `;`, a newline or `}`, so `b}` ends a label), and a
+comment (`#` at the start of a command, to the end of the line). BSD sed reads
+a label up to the newline, so sed versions disagree on where a label ends
+when text follows it after a blank; such a script does not parse and keeps its
+previous verdict, so `sed ':a w /etc/x' f` stays blocked, as do the same forms
+with `b`, `t` and `T`. A semicolon still separates the command:
+`sed ':a;w /etc/x' f` remains blocked because GNU sed reads the `w` command,
+while `sed ':a;s|../../../../x|y|;ta' f` is allowed. In doubt the present
+verdict stays.
+
+Known limits L1 to L5 and changed verdicts M3:
+
+- L1: a label followed by a backslash-newline is read differently by BSD sed;
+  the parser rejects it and keeps the previous verdict.
+- L2: a path that also reads as a script after `-i ''` (for example
+  `sed -i '' /home/bob/x f`) is checked as a path, not exempted as a script.
+- L3: a file named `sed` used as an argument of `sudo -e` can be read as the
+  command word.
+- L4: a command substitution in a sed comment is not covered by the comment
+  parsing and remains conservatively analyzed.
+- L5: a `w`/`r` path without a blank in a script that does not parse is left
+  to the previous generic analysis.
+- M3: attached options behind `xargs -L 1`, `xargs -I %` and `sudo --user`
+  are now checked; their verdicts can change from allowed on 1.7.0 to blocked
+  when the attached value names an outside path.
 
 ## Consequences
 

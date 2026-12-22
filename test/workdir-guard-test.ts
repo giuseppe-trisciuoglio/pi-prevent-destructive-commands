@@ -516,6 +516,18 @@ case_("grep -rl x src | xargs sed -i '' 's#../../../../lib#@/lib#g' /etc/passwd"
 case_("grep -rl x src | xargs sed -i .bak 's#../../../../lib#@/lib#g' /etc/passwd", true, "xargs dot suffix with an explicit outside input file stays blocked");
 case_("find src -name '*.ts' -exec sed -i '' 's#../../../../lib#@/lib#g' {} +", false, "find -exec placeholder supplies the input file for an empty backup suffix");
 case_("find src -name '*.ts' -exec sed -i .bak 's#../../../../lib#@/lib#g' {} +", false, "find -exec placeholder supplies the input file for a dot backup suffix");
+case_("ls | xargs -l cp -t/etc", true, "xargs -l does not hide the attached option of the delegate");
+case_("ls | xargs -l tar -xf../../../../x.tgz", true, "xargs -l does not hide the attached tar option");
+case_("ls | xargs --replace curl -o/etc/x", true, "xargs --replace does not hide the attached option");
+case_("ls | xargs --max-lines curl -o/etc/x", true, "xargs --max-lines does not hide the attached option");
+case_("env - curl -o/etc/x u", true, "env - does not hide the attached option");
+case_("env -S curl -o/etc/x u", true, "env -S does not hide the attached option");
+case_("ls | xargs -l cp sed /etc/p", true, "xargs -l does not hide a sed path argument");
+case_("find src -exec grep -q x {} \\; -exec sed -i 'w /etc/x' {} +", true, "sed in a later find -exec writing outside stays blocked");
+case_("sed -i '' /home/bob/x f", true, "a path that also reads as a script after an empty suffix stays blocked");
+case_("ls | xargs -l sed -i 's|../../../../x|y|'", false, "sed behind xargs -l is classified");
+case_("find src -exec grep -q x {} \\; -exec sed -i 's|../../../../x|y|' {} +", false, "sed in a later find -exec is classified");
+case_("sed '/x/{s|../../../../x|y|;b} ; s|c|d|' f", false, "a branch label ends at a closing brace");
 case_("find src -name '*.ts' -exec sed -i 's|../../../../x|y|w /etc/x' {} +", true, "find -exec sed script writing outside stays blocked");
 case_("find src -name '*.ts' -exec sed 'r /etc/passwd' {} +", true, "find -exec sed script reading outside stays blocked");
 case_("find src -name '*.ts' -exec sed -i 's|../../../../x|y|e' {} +", true, "find -exec sed script with the e flag stays blocked");
