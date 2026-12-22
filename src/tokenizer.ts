@@ -49,6 +49,12 @@ export function isAttachedValue(tokens: readonly string[], index: number): boole
 /** Per token array: indices of tokens written right after the previous one, with no whitespace or operator between (`.'.'`). */
 const gluedTokens = new WeakMap<readonly string[], Set<number>>();
 
+const uncertainOperators = new WeakSet<readonly string[]>();
+
+export function hasUncertainOperators(tokens: readonly string[]): boolean {
+	return uncertainOperators.has(tokens);
+}
+
 /** Whether `tokens[index]` continues the shell word of `tokens[index - 1]`. */
 export function isGluedToPrevious(tokens: readonly string[], index: number): boolean {
 	return gluedTokens.get(tokens)?.has(index) ?? false;
@@ -113,6 +119,7 @@ export function tokenize(input: string): string[] {
 			if (/`|\$[({]/.test(current)) expandableTokens.add(current);
 			if (SHELL_VARIABLE.test(current)) variableTokens.add(current);
 			if (currentGlued) glued.add(tokens.length);
+			if (SHELL_OPERATORS.has(current)) uncertainOperators.add(tokens);
 			tokens.push(current);
 			current = "";
 			return true;
@@ -129,6 +136,7 @@ export function tokenize(input: string): string[] {
 		// Try multi-char operators first (order matters: && before &, || before |)
 		const twoChar = input.slice(i, i + 2);
 		if (SHELL_OPERATORS.has(twoChar)) {
+			if (twoChar === "2>" && (current !== "" || adjacent || input[i - 1] === ")")) uncertainOperators.add(tokens);
 			flush();
 			tokens.push(twoChar);
 			i += 2;
@@ -231,6 +239,7 @@ export function tokenize(input: string): string[] {
 			if (expands) expandableTokens.add(value);
 			if (variable) variableTokens.add(value);
 			if (adjacent) glued.add(tokens.length);
+			if (SHELL_OPERATORS.has(value)) uncertainOperators.add(tokens);
 			tokens.push(value);
 			adjacent = true;
 			continue;
