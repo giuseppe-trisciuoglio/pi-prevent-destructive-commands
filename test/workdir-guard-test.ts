@@ -232,6 +232,11 @@ case_("curl -sSLo /dev/null -w '%{http_code}' http://localhost/a", false, "clust
 case_("sudo curl -so /dev/null http://localhost/a", false, "cluster output option after sudo");
 case_("timeout 5 curl -so /dev/null http://localhost/a", false, "cluster output option after timeout with a duration");
 case_("sort -uo /dev/null a", false, "cluster output option of sort with a separate null device");
+case_("echo http://localhost/a | xargs -n1 curl -so /dev/null", false, "cluster output option behind xargs with an option");
+case_("echo http://localhost/a | xargs -P 4 -n 1 curl -so /dev/null", false, "cluster output option behind xargs options with values");
+case_("ls | xargs -n1 echo; curl -so /dev/null http://localhost/a", false, "cluster output option in the command after xargs");
+case_("echo http://localhost/a | xargs -n1 curl -so /etc/x", true, "cluster output option behind xargs with a path outside");
+case_("ls | xargs -n1 grep x; rm -f /tmp", true, "command after xargs keeps its verdict");
 case_("curl -so /etc/x http://localhost/a", true, "cluster output option with a separate path outside");
 case_("curl -so ../../../x http://localhost/a", true, "cluster output option with a separate traversal value");
 case_("tar -cf /etc/x.tar src", true, "cluster -f of a creating tar with a separate path outside");

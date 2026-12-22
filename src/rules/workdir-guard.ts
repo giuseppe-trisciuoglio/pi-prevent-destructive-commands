@@ -767,7 +767,7 @@ function tarCreatesArchive(tokens: readonly string[], head: number): boolean {
 	return false;
 }
 
-function clusterPathOption(tokens: readonly string[], index: number): {
+function clusterPathOption(tokens: readonly string[], index: number, xargsDelegate = false): {
 	position: number;
 	goOption: boolean;
 	access: WorkdirAccess;
@@ -776,7 +776,7 @@ function clusterPathOption(tokens: readonly string[], index: number): {
 	if (isGluedToPrevious(tokens, index)) return null;
 	const token = tokens[index]!;
 	if (!token.startsWith("-") || token.startsWith("--")) return null;
-	const head = commandHeadAt(tokens, index);
+	const head = commandHeadAt(tokens, index, xargsDelegate && simpleCommandStart(tokens, index) === 0);
 	if (head === null) return null;
 	const spec = ATTACHED_PATH_OPTIONS.get(head.word);
 	if (spec === undefined) return null;
@@ -810,8 +810,8 @@ function attachedPathOptionVerdict(tokens: readonly string[], index: number): { 
 	return { value, access: cluster.access, directory: cluster.directory };
 }
 
-function separateWordPathOption(tokens: readonly string[], index: number): { access: WorkdirAccess; directory: boolean } | null {
-	const cluster = clusterPathOption(tokens, index);
+function separateWordPathOption(tokens: readonly string[], index: number, xargsDelegate: boolean): { access: WorkdirAccess; directory: boolean } | null {
+	const cluster = clusterPathOption(tokens, index, xargsDelegate);
 	if (cluster === null) return null;
 	if (tokens[index]!.slice(cluster.position + 1) !== "") return null;
 	const next = tokens[index + 1];
@@ -836,7 +836,7 @@ function addPositionals(
 	if (mode === "last" && last >= 0) indices.add(last);
 }
 
-function collectWriteTargetIndices(tokens: string[]): {
+function collectWriteTargetIndices(tokens: string[], xargsDelegate: boolean): {
 	writeTargets: Set<number>;
 	redirectTargets: Set<number>;
 	outputOptionTargets: Set<number>;
@@ -865,7 +865,7 @@ function collectWriteTargetIndices(tokens: string[]): {
 			continue;
 		}
 
-		const separate = separateWordPathOption(tokens, i);
+		const separate = separateWordPathOption(tokens, i, xargsDelegate);
 		if (separate !== null && !clusterOptionTargets.has(i + 1)) clusterOptionTargets.set(i + 1, separate);
 
 		if (PATH_SENSITIVE_COMMANDS.has(token)) {
@@ -1560,7 +1560,7 @@ function checkCommandTokens(
 		);
 	}
 
-	const { writeTargets, redirectTargets, outputOptionTargets, clusterOptionTargets } = collectWriteTargetIndices(tokens);
+	const { writeTargets, redirectTargets, outputOptionTargets, clusterOptionTargets } = collectWriteTargetIndices(tokens, xargsDelegate);
 	const gitMessageIndices = collectGitMessageIndices(tokens);
 	const { endpointIndices, atFilePaths } = collectApiEndpointIndices(tokens);
 	const depotSpecIndices = collectPerforceDepotSpecIndices(tokens);

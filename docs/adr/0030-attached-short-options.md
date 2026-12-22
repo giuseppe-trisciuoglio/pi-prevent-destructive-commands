@@ -92,14 +92,17 @@ covers the `-C` value whatever follows it.
 - The lists of valueless letters and of wrapper options must be kept up to
   date: a missing letter leaves the attached value unchecked.
 - `cp -t$HOME a` is blocked, although `cp -t $HOME a` is allowed.
-- `mv -t/tmp a` is allowed, as on 1.7.0, although the form with a space is
-  blocked.
+- `mv -t/tmp a`, `mv -t /tmp a` and `mv -ft /tmp a` are allowed: the temp root
+  is inside the allowed area both for the attached value and for a separate
+  target directory of `mv`.
 
 Known limits:
 
 - brace lists (`-o{a,/etc/x}`) and `` -o`pwd`/x ``;
 - relative VCS metadata as a value (`mv -t.git x`, `curl -o.git/x`);
 - `grep -- -f/etc/x a` stays allowed, as `-f` is not an option there;
+- `mv -- -ft /tmp a` (a file named `-ft`) and `mv -S -t /tmp a` are read as a
+  target directory of `mv`;
 - a redirection before the option (`2>/dev/null curl -o/etc/x`,
   `curl URL 2>&1 -o/etc/x`);
 - `go -C dir build -o=...` and `go test -o=...` are outside the table.
