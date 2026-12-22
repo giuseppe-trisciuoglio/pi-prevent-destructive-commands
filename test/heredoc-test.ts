@@ -232,9 +232,131 @@ EOF`,
 		command: `python3 <<'PY'
 rm /etc/passwd
 PY`,
-		expectBlocked: true,
-		note: "interpreter reading from stdin: body analyzed at token level",
+		expectBlocked: false,
+		note: "interpreter reading from stdin without the dash flag gets the literal scan",
 	},
+	{
+		command: `python3 <<'EOF' | bash
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "a shell in the same pipeline receives the body",
+	},
+	{
+		command: `python3 <<'EOF' > r.sh; bash r.sh
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "interpreter output written to a file and run by another executor",
+	},
+	{
+		command: `python3 - <<'EOF' > r.sh; bash r.sh
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "interpreter output written to a file and run by another executor with the dash flag",
+	},
+	{
+		command: `python3 - <<'EOF' && sed -n 1p a.txt
+print(10 / 4)
+EOF`,
+		expectBlocked: false,
+		note: "an executor in another pipeline cannot receive the body",
+	},
+	...["python3", "python3 -"].flatMap((interpreter) => [
+		{
+			command: `cat > r.sh <<'A'; ${interpreter} <<'B'; bash r.sh
+rm -rf /etc
+A
+print(1)
+B`,
+			expectBlocked: true,
+			note: `another heredoc receiver keeps the shell verdict on the same line: ${interpreter}`,
+		},
+		{
+			command: `cat > r.sh <<'A'
+rm -rf /etc
+A
+${interpreter} <<'B'
+print(1)
+B
+bash r.sh`,
+			expectBlocked: true,
+			note: `another heredoc receiver keeps the shell verdict on separate lines: ${interpreter}`,
+		},
+		{
+			command: `${interpreter} <<'A'; ${interpreter} <<'B'
+print(1 / 2)
+A
+print(1 / 2)
+B`,
+			expectBlocked: false,
+			note: `two matching interpreter heredocs get the literal scan: ${interpreter}`,
+		},
+	]),
+	{
+		command: `tee r.sh <<'EOF' | python3; bash r.sh
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "tee receiving a heredoc next to an interpreter keeps the shell verdict",
+	},
+	{
+		command: `cat <<'EOF' | tee r.sh | python3 -; bash r.sh
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "cat receiving a heredoc through tee to an interpreter keeps the shell verdict",
+	},
+	{
+		command: `python3 <<'EOF' | tee r.sh; bash r.sh
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "interpreter output through a pipe counts as captured for a later executor",
+	},
+	{
+		command: `tee r.sh <<'EOF' | python3
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "tee receiving a heredoc piped to an interpreter keeps the shell verdict",
+	},
+	...["| bash", "> r.sh; bash r.sh"].map((rest) => ({
+		command: `(node <<'EOF'\nconsole.log(\`\ngit reset --hard\n\`)\nEOF\n) ${rest}`,
+		expectBlocked: true,
+		note: `subshell output is captured: ${rest}`,
+	})),
+	...["bash r.sh", "./r.sh", "chmod +x r.sh && ./r.sh"].map((run) => ({
+		command: `node <<'EOF'\nfs.writeFileSync('r.sh', \`\nrm -rf dist\ngit clean -fdx\n\`);\nEOF\n${run}`,
+		expectBlocked: true,
+		note: `a script written by the program and then run: ${run}`,
+	})),
+	{
+		command: `(cd sub && node <<'EOF'
+console.log(\`
+git reset --hard
+\`)
+EOF
+)`,
+		expectBlocked: false,
+		note: "subshell output that is not captured is only printed",
+	},
+	{
+		command: `node <<'EOF'
+fs.writeFileSync('notes.md', \`
+git clean -fdx
+\`);
+EOF
+bash build.sh`,
+		expectBlocked: false,
+		note: "a later script that the program does not name",
+	},
+	...["2>&1 | tail -5", ">&2"].map((rest) => ({
+		command: `python3 <<'EOF' ${rest}\nprint(1 / 2)\nEOF`,
+		expectBlocked: false,
+		note: `descriptor duplication keeps the literal scan: ${rest}`,
+	})),
 	{
 		command: `bash -c 'bash <<EOF
 rm -rf ~
