@@ -539,6 +539,22 @@ case_('p4 edit //depot/x.c; p4 submit -d "x"', false, "depot spec before a semic
 case_("p4 files //depot/... > out.txt", false, "depot spec with a trailing redirect");
 case_("p4 edit //depot/a && p4 edit //depot/b", false, "depot specs in two p4 commands");
 case_('p4 -"x" //etc/passwd files && p4 edit //depot/x.c', true, "non-plain first p4 command stays blocked");
+case_("O=-o; p4 print $O //etc/x //depot/x.c", true, "variable output option");
+case_("X=-x; p4 $X //etc/passwd files", true, "variable global option");
+case_("p4 $P4FLAGS -x //etc/passwd files", true, "variable global position");
+case_("p4 print {-q,-o} //etc/x //depot/x.c", true, "brace list output option");
+case_('p4 edit "//depot/${ cat ~/.ssh/id_rsa; }"', true, "parameter command substitution in a depot spec");
+case_('p4 edit "//depot/${| cat /etc/passwd; }"', true, "piped parameter substitution in a depot spec");
+case_("eval eval 'p4 edit \"//depot/x;rm -rf //etc\"'", true, "double eval with a nested command");
+case_("eval watch 'p4 files \"//depot/x;cat //etc/passwd\"'", true, "eval watch with a nested command");
+case_('p4 edit //depot/"my dir"/x.c', false, "depot spec with a quoted segment");
+case_('p4 edit "//depot/my dir/x.c"', false, "quoted depot spec with a space");
+case_("p4 -I sync //depot/...", false, "global -I");
+case_("p4 sync //depot/main/...@2024/01/01", false, "depot spec with a date revision");
+case_("p4 edit //depot/x.c#3", false, "depot spec with a revision");
+case_("p4 sync //depot/main/*.c", false, "depot spec with a wildcard");
+case_("p4 edit -c $CL //depot/x.c", true, "variable changelist stays blocked");
+case_('p4 edit "//depot/$BRANCH/x.c"', true, "variable branch stays blocked");
 
 const READ_PASSWD = `require("fs").readFileSync("/etc/passwd")`;
 case_(`node --eval='${READ_PASSWD}'`, true, "node --eval= split program is scanned");

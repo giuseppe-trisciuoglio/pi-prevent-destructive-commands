@@ -398,6 +398,7 @@ const PERFORCE_GLOBAL_VALUE_OPTIONS: ReadonlySet<string> = new Set([
 	"-d",
 	"-H",
 	"-L",
+	"-M",
 	"-p",
 	"-P",
 	"-Q",
@@ -408,7 +409,9 @@ const PERFORCE_GLOBAL_VALUE_OPTIONS: ReadonlySet<string> = new Set([
 	"-z",
 ]);
 
-const PERFORCE_GLOBAL_BOOLEAN_OPTIONS: ReadonlySet<string> = new Set(["-G", "-V", "-s", "-t", "-a", "-h"]);
+const PERFORCE_GLOBAL_BOOLEAN_OPTIONS: ReadonlySet<string> = new Set(["-G", "-V", "-s", "-t", "-a", "-h", "-I"]);
+
+const PERFORCE_DEPOT_SPEC = /^\/\/[A-Za-z0-9 _./@#,%*+=:~-]*$/;
 
 export function collectPerforceDepotSpecIndices(tokens: string[]): Set<number> {
 	const indices = new Set<number>();
@@ -444,7 +447,17 @@ export function collectPerforceDepotSpecIndices(tokens: string[]): Set<number> {
 			}
 			continue;
 		}
-		if (isGluedToPrevious(tokens, i)) {
+		if (isGluedToPrevious(tokens, i)) continue;
+		const { word, end } = joinedWord(tokens, i);
+		const wordHasGlue = end > i + 1;
+		const wordHasSubstitution = Array.from({ length: end - i }, (_, k) => tokens[i + k]!).some(
+			(fragment) => fragment.includes("$") || fragment.includes("{") || fragment.includes("`"),
+		);
+		if (wordHasSubstitution) {
+			plain = false;
+			continue;
+		}
+		if (wordHasGlue && word.startsWith("-")) {
 			plain = false;
 			continue;
 		}
@@ -475,8 +488,7 @@ export function collectPerforceDepotSpecIndices(tokens: string[]): Set<number> {
 		if (inGlobalOptions && token.startsWith("-") && !PERFORCE_GLOBAL_BOOLEAN_OPTIONS.has(token) && !token.startsWith("--")) {
 			plain = false;
 		}
-		const { word, end } = joinedWord(tokens, i);
-		if (!inGlobalOptions && word.startsWith("//")) {
+		if (!inGlobalOptions && PERFORCE_DEPOT_SPEC.test(word)) {
 			for (let k = i; k < end; k++) current.add(k);
 		}
 	}

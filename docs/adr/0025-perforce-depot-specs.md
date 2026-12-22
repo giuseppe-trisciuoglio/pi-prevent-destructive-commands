@@ -19,11 +19,17 @@ have their own guard.
 ## Decision
 
 `collectPerforceDepotSpecIndices` in `src/rules/workdir-guard.ts` marks the
-operands of `p4` that start with `//` as non-file operands, with the same
-mechanism as the endpoint operands of API clients. `p4` counts only in
-command position (behind wrappers such as `sudo`/`env`, after shell
-operators, or inside `bash -c`), and the exemption lasts until the next shell
-operator.
+operands of `p4` whose whole shell word matches a depot-spec allowlist as
+non-file operands, with the same mechanism as the endpoint operands of API
+clients. `p4` counts only in command position (behind wrappers such as
+`sudo`/`env`, after shell operators, or inside `bash -c`), and the exemption
+lasts until the next shell operator.
+
+The allowlist is `//` followed by letters, digits, spaces and
+`_ . - / @ # , % * + = : ~`. Any other character (`$`, backtick, `{`, `(`,
+`;`, `&`, `|`, `<`, `>`, quotes, backslash, newline) keeps the analysis of
+`main`. A depot spec written with quoted segments is judged on the joined
+word (`//depot/"my dir"/x.c` is allowed).
 
 The decision is taken on the whole shell word, so a glued fragment that
 starts with `//` does not exempt a word that begins differently
@@ -42,11 +48,15 @@ options are concerned:
 - no option word of the `p4` command is written with glued quoted segments
   (`-"x"`);
 - every global option before the subcommand is a known one (value options
-  `-b -c -C -d -H -L -p -P -Q -r -u -v -x -z`, or the boolean `-G -V -s -t -a -h`);
+  `-b -c -C -d -H -L -M -p -P -Q -r -u -v -x -z`, or the boolean `-G -V -s -t -a -h -I`);
   an unknown one (`-F`, `-Gx`) makes that command's specs non-exempt.
+- no word of the `p4` command contains `$`, `{` or a backtick, so a variable
+  or brace expansion cannot hide an option (`p4 print $O ...`,
+  `p4 print {-q,-o} ...` stay blocked).
 
 Accepted cost: a depot spec next to a harmless substitution stays blocked,
-as on `main`.
+as on `main`. Likewise `p4 edit -c $CL //depot/x.c` and
+`p4 edit "//depot/$BRANCH/x.c"` stay blocked.
 
 Local path operands of `p4` are still checked: `p4 add /etc/x` and
 `p4 edit ../x.c` stay blocked. A `//...` operand of any other command is
