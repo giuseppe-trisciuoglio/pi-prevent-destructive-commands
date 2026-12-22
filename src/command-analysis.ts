@@ -329,6 +329,14 @@ export function extractCommandSubstitutions(source: string, heredocBodiesRemoved
 	return substitutions;
 }
 
+export function scriptWordReadings(tokens: readonly string[], index: number): string[] {
+	const token = tokens[index];
+	if (token === undefined) return [];
+	if (isGluedToPrevious(tokens, index)) return [token];
+	const { word, end } = joinedWord(tokens, index);
+	return end > index + 1 && word !== token ? [token, word] : [token];
+}
+
 export function stringExecutorScripts(tokens: readonly string[], index: number): string[] {
 	if (!isRunAsCommand(tokens, index)) return [];
 	const token = tokens[index]!;
@@ -387,11 +395,10 @@ export function stringExecutorScripts(tokens: readonly string[], index: number):
 		for (let j = index + 1; j < tokens.length && !SHELL_OPERATORS.has(tokens[j]!); j++) {
 			const argument = tokens[j]!;
 			if (argument === ":::") break;
-			if (/\s/.test(argument)) {
-				scripts.push(argument);
-				break;
+			for (const script of scriptWordReadings(tokens, j)) {
+				if (/\s/.test(script) || script.includes("\\")) scripts.push(script);
 			}
-			if (argument.includes("\\")) scripts.push(argument);
+			if (/\s/.test(argument)) break;
 		}
 	}
 	return scripts;
@@ -1272,23 +1279,24 @@ export function checkQuotedCommandWrapper(
 	analyze: (command: string, cwd: string, depth: number) => CheckResult,
 ): CheckResult {
 	let dangerous: CheckResult | undefined;
-	forEachPositionalArg(tokens, index, (argument) => {
-		const result = analyze(argument, currentCwd, depth + 1);
-		if (result.dangerous) {
-			dangerous = result;
-			return false;
+	forEachPositionalArg(tokens, index, (_argument, j) => {
+		for (const script of scriptWordReadings(tokens, j)) {
+			const result = analyze(script, currentCwd, depth + 1);
+			if (result.dangerous) {
+				dangerous = result;
+				return false;
+			}
 		}
 	});
 	return dangerous ?? SAFE;
 }
 
-export function shellCommandScript(tokens: readonly string[], index: number): string | undefined {
+function shellCommandScriptIndex(tokens: readonly string[], index: number): number | undefined {
 	let cursor = index + 1;
 	while (cursor < tokens.length) {
 		const token = tokens[cursor]!;
 		if (/^-[A-Za-z]*c[A-Za-z]*$/.test(token) && cursor + 1 < tokens.length) {
-			const script = tokens[cursor + 1] === "--" ? cursor + 2 : cursor + 1;
-			return tokens[script];
+			return tokens[cursor + 1] === "--" ? cursor + 2 : cursor + 1;
 		}
 		if (/^-[A-Za-z]*[oO]$/.test(token)) {
 			cursor += 2;
@@ -1301,6 +1309,16 @@ export function shellCommandScript(tokens: readonly string[], index: number): st
 		break;
 	}
 	return undefined;
+}
+
+export function shellCommandScript(tokens: readonly string[], index: number): string | undefined {
+	const script = shellCommandScriptIndex(tokens, index);
+	return script === undefined ? undefined : tokens[script];
+}
+
+export function shellCommandScripts(tokens: readonly string[], index: number): string[] {
+	const script = shellCommandScriptIndex(tokens, index);
+	return script === undefined ? [] : scriptWordReadings(tokens, script);
 }
 
 export interface SedOperandClassification {

@@ -112,6 +112,8 @@ const apostropheForms: ((destructive: string, separator: string) => string)[] = 
 	(d, s) => `msg="$(printf "it's %s" 5)"${s}${d}`,
 	(d, s) => `gh pr comment 5 --body $'It doesn\\'t work'${s}${d}`,
 	(d, s) => `echo "$(echo "$(echo "it's")")"${s}${d}`,
+	(d, s) => `x="\${y:-"it's"}"${s}${d}`,
+	(d, s) => `echo "\`echo "it's"\`"${s}${d}`,
 ];
 
 const apostropheCases: CheckCase[] = apostropheForms.flatMap((form) =>
@@ -129,9 +131,57 @@ const apostropheAllowed: CheckCase[] = [
 	{ command: '"$(echo rm)" -rf x', expectBlocked: false },
 	{ command: 'echo "$(echo "it\'s")"\necho done', expectBlocked: false },
 	{ command: 'cd "$(git rev-parse --show-toplevel)"', expectBlocked: true },
+	{ command: 'echo "${y:-"it\'s"}"', expectBlocked: false },
 ];
 
 runCheckCases([...apostropheCases, ...apostropheAllowed], either);
+
+const joinedWordCases: CheckCase[] = [
+	{ command: "bash -c 'echo '\\''a'\\''; git reset --hard'", expectBlocked: true },
+	{ command: `bash -c 'echo '"'"'a'"'"'; git reset --hard'`, expectBlocked: true },
+	{ command: "bash -c '# don'\\''t\ngit reset --hard'", expectBlocked: true, note: "a split script with a comment and a newline" },
+	{ command: "sh -c 'echo '\\''a'\\''; docker compose down -v'", expectBlocked: true },
+	{ command: "eval 'echo '\\''a'\\''; git reset --hard'", expectBlocked: true },
+	{ command: "su -c 'echo '\\''a'\\''; git reset --hard'", expectBlocked: true },
+	{ command: "npx -c 'echo '\\''a'\\''; git reset --hard'", expectBlocked: true },
+	{ command: "trap 'echo '\\''a'\\''; git reset --hard' EXIT", expectBlocked: true },
+	{ command: "parallel 'echo '\\''a'\\''; git reset --hard'", expectBlocked: true },
+	{ command: "watch 'echo '\\''a'\\''; git reset --hard'", expectBlocked: true },
+	{ command: "strace 'echo '\\''a'\\''; git reset --hard'", expectBlocked: true },
+	{ command: "ltrace 'echo '\\''a'\\''; git reset --hard'", expectBlocked: true },
+	{ command: "bash <<< 'echo '\\''a'\\''; git reset --hard'", expectBlocked: true },
+	{ command: "bash -c 'echo '\\''a'\\''; rm -rf /etc'", expectBlocked: true },
+	{ command: "bash -c \"bash -c 'echo '\\''a'\\''; git reset --hard'\"", expectBlocked: true, note: "nested bash -c" },
+	{ command: "bash -c 'echo '\\''a'\\''\ngit reset --hard'", expectBlocked: true, note: "multi-line script" },
+	{ command: "bash -c 'echo '\\''a'\\''; ls'", expectBlocked: false },
+	{ command: "bash -c 'echo it'\\''s'", expectBlocked: false },
+	{ command: "bash -c 'grep '\\''git reset --hard'\\'' notes.md'", expectBlocked: false },
+	{ command: "bash -c 'echo it'\\''s; git reset --hard'", expectBlocked: false, note: "a bash syntax error runs nothing, so it keeps the verdict of main" },
+	{ command: "watch 'ls'", expectBlocked: false },
+	{ command: "watch 'find dist '\\''('\\'' -name '\\''*.js'\\'' -o -name '\\''*.css'\\'' '\\'')'\\'' -exec du -h {} +", expectBlocked: false },
+	{ command: "strace -f 'rsync -av -e '\\''ssh -p 22'\\'' src/ dst/'", expectBlocked: false },
+	{ command: "parallel 'FOO='\\''a b'\\'' npm test | grep '\\''git reset --hard'\\'' notes.md'", expectBlocked: false },
+];
+
+runCheckCases(joinedWordCases, either);
+
+for (const destructive of DESTRUCTIVE) {
+	for (const form of [
+		(command: string) => `bash -c 'echo '\''a'\''; ${command}`,
+		(command: string) => `bash -c 'echo '"'"'a'"'"'; ${command}`,
+		(command: string) => `bash -c '# don'\''t\n${command}`,
+		(command: string) => `sh -c 'echo '\''a'\''; ${command}`,
+		(command: string) => `eval 'echo '\''a'\''; ${command}`,
+		(command: string) => `su -c 'echo '\''a'\''; ${command}`,
+		(command: string) => `npx -c 'echo '\''a'\''; ${command}`,
+		(command: string) => `trap 'echo '\''a'\''; ${command}' EXIT`,
+		(command: string) => `parallel 'echo '\''a'\''; ${command}`,
+		(command: string) => `watch 'echo '\''a'\''; ${command}`,
+		(command: string) => `bash <<< 'echo '\''a'\''; ${command}`,
+	]) {
+		check(`joined word blocks ${destructive}`, either(form(destructive)).dangerous, true);
+	}
+}
 
 const tableAndLoopCases: CheckCase[] = [
 	{ command: "# don't do this\ngit reset --hard", expectBlocked: true },
@@ -227,7 +277,10 @@ const neutral: [string, string, string | null][] = [
 	["plain quotes are kept", 'echo "it\'s"', null],
 	["an unterminated substitution is skipped", 'echo "$(echo "it\'s"; ls', null],
 	["an unterminated ansi quote is skipped", "echo $'it\\'s; ls", null],
-	["no dollar", "echo it's", null],
+	["a parameter with a double quote inside", 'x="${y:-"it\'s"}"; ls', "x=x; ls"],
+	["backticks with a double quote inside", 'echo "`echo "it\'s"`"; ls', "echo x; ls"],
+	["a parameter without a double quote is kept", 'echo "port ${p}"', null],
+	["no dollar or backtick", "echo it's", null],
 ];
 
 for (const [name, input, expected] of neutral) {

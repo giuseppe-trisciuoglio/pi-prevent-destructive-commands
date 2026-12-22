@@ -234,21 +234,21 @@ class CommentScanner {
 
 	private doubleQuoted(start: number, limit: number): number {
 		let index = start;
-		let substitution = false;
+		let replaceable = false;
 		while (index < limit) {
 			if (this.steps-- <= 0) return FAILED;
 			const character = this.source[index]!;
 			if (character === '"') {
-				if (substitution && this.collectNeutral) this.neutral.push({ start: start - 1, end: index + 1 });
+				if (replaceable && this.collectNeutral) this.neutral.push({ start: start - 1, end: index + 1 });
 				return index + 1;
 			}
 			if (character === "\\") {
 				index += 2;
 				continue;
 			}
-			if (this.source.startsWith("$(", index)) substitution = true;
 			const nested = this.nested(index, limit, true);
 			if (nested === FAILED) return FAILED;
+			if (this.source.startsWith("$(", index) || (nested !== null && this.source.slice(index, nested).includes('"'))) replaceable = true;
 			index = nested ?? index + 1;
 		}
 		return FAILED;
@@ -319,7 +319,7 @@ export function removeComments(command: string): string {
 }
 
 export function neutralizeQuotedTexts(command: string): string | null {
-	if (!command.includes("$")) return null;
+	if (!/[$`]/.test(command)) return null;
 	const scanner = new CommentScanner(command, true);
 	if (scanner.command(0, command.length, false) === FAILED || scanner.neutral.length === 0) return null;
 	let output = "";

@@ -5,7 +5,8 @@ import {
 	classifySedOperands,
 	createCommandTokenCursor,
 	hereStringScript,
-	shellCommandScript,
+	scriptWordReadings,
+	shellCommandScripts,
 	stringExecutorScripts,
 } from "../command-analysis";
 import {
@@ -1843,8 +1844,7 @@ function checkCommandTokens(
 		}
 
 		if (SHELL_COMMANDS.has(token)) {
-			const script = shellCommandScript(tokens, i);
-			if (script !== undefined) {
+			for (const script of shellCommandScripts(tokens, i)) {
 				const result = checkNested(script);
 				if (result.dangerous) return result;
 			}
@@ -1921,8 +1921,10 @@ function checkCommandTokens(
 			for (let j = i + 1; j < tokens.length && !SHELL_OPERATORS.has(tokens[j]!); j++) {
 				const argument = tokens[j]!;
 				if (/\s/.test(argument) || !argument.includes("\\")) continue;
-				const result = checkNested(argument);
-				if (result.dangerous) return result;
+				for (const script of scriptWordReadings(tokens, j)) {
+					const result = checkNested(script);
+					if (result.dangerous) return result;
+				}
 			}
 		}
 

@@ -4,7 +4,7 @@
 - Date: 2026-12-22
 - Author: Giuseppe Trisciuoglio
 - Issue: [#160](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/160)
-- Related: [ADR 0031](0031-analysis-failure-blocks.md), [ADR 0032](0032-command-substitutions.md), [ADR 0034](0034-nested-quote-readings.md)
+- Related: [ADR 0031](0031-analysis-failure-blocks.md), [ADR 0032](0032-command-substitutions.md), [ADR 0034](0034-nested-quote-readings.md), issue [#164](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/164)
 
 ## Context
 
@@ -67,6 +67,17 @@ be wrong without hiding anything, because its reading only adds blocks.
 - A verdict that came from the words of a certain comment is gone:
   `ls # see /etc/hosts` and `# use git reset --hard to undo` are allowed.
 - The second reading can block a command that was allowed before.
+- A script given to a shell `-c` option is the whole word, with its adjacent
+  quoted and escaped pieces joined as the shell joins them; the same joined
+  reading is used for `eval`, `trap`, `su -c`/`npx -c`, `parallel`,
+  `watch`/`strace`/`ltrace` and here-strings. So
+  `bash -c 'echo '\''a'\''; git reset --hard'`,
+  `bash -c 'echo '"'"'a'"'"'; git reset --hard'` and
+  `bash -c '# don'\''t` followed by a newline and `git reset --hard` are
+  blocked, while `bash -c 'grep '\''git reset --hard'\'' notes.md'` stays
+  allowed. A form that bash itself rejects as a syntax error runs nothing and
+  keeps the verdict of main: `bash -c 'echo it'\''s; git reset --hard'` is
+  still allowed.
 
 ## Known limits
 
@@ -79,12 +90,12 @@ be wrong without hiding anything, because its reading only adds blocks.
 - Where the reading without comments gives up, a later comment can still hide
   commands: `let x=1<<2`, newline, `# don't`, newline, `git reset --hard` is
   allowed.
+- A watch, strace or ltrace script whose first piece is empty
+  (`watch ''"git reset --hard"`) is still allowed, as in 1.9.0.
 - A block that came only from the words of a certain comment no longer covers an
   unrelated misreading after it: `# see /etc/hosts`, newline, `echo $'it\'s'`,
   newline, `git reset --hard` was allowed, as it always was without the comment.
   ADR 0034 blocks it.
-- An apostrophe written as `'\''` inside `bash -c '...'` splits the script, with
-  or without a comment: `bash -c 'echo it'\''s; git reset --hard'` is allowed.
 - Interactive zsh, where `#` is not a comment by default, is out of scope.
 
 ## Verification

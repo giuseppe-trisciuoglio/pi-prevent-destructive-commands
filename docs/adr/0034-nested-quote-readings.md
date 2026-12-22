@@ -33,8 +33,9 @@ commands of a real script. The tokenizer, `src/heredoc.ts` and
 `checkReadings` in `src/comments.ts` gains a third reading, after the present
 reading and the reading without comments, and blocks when it blocks. In this
 reading a complete `$'...'` and a complete double-quoted text that contains
-`$(...)` are each replaced by the neutral word `x`. Only the outermost text is
-replaced, so a nested quoted text never splits the span of the enclosing one.
+`$(...)`, or a `${...}` or a backtick with a double quote inside, are each
+replaced by the neutral word `x`. Only the outermost text is replaced, so a
+nested quoted text never splits the span of the enclosing one.
 
 The spans come from the same scanner that removes comments
 (`CommentScanner`), which follows shell syntax: quotes, substitutions,
@@ -56,8 +57,11 @@ reading.
   down -v` and `git push --force`, separated by `;`, `&&` or a newline, and
   with several levels of nesting (`echo "$(echo "$(echo "it's")")"; git reset
   --hard`).
-- `source "$(dirname "$0")/x.sh"`, `echo "$(echo "it's")"`, `printf
-  $'it\'s\n'` and `"$(echo rm)" -rf x` stay allowed.
+- The same holds when the inner double quote sits in a `${...}` or in
+  backticks: `x="${y:-"it's"}"; git reset --hard` and
+  ``echo "`echo "it's"`"; git reset --hard`` are blocked.
+- `source "$(dirname "$0")/x.sh"`, `echo "$(echo "it's")"`, `echo
+  "${y:-"it's"}"`, `printf $'it\'s\n'` and `"$(echo rm)" -rf x` stay allowed.
 - `cd "$(git rev-parse --show-toplevel)"` stays blocked by the workdir guard,
   which cannot resolve that directory statically.
 - No command that was blocked becomes allowed: the third reading is consulted
@@ -65,12 +69,15 @@ reading.
 
 ## Known limits
 
-- A double-quoted text without `$(...)` keeps its misreading: a backtick or a
-  `${...}` alone inside it does not trigger the reading.
+- A double-quoted text whose `${...}` or backticks hold no double quote does
+  not trigger the reading, and neither does an escaped `\"` alone:
+  `curl "http://localhost:${p}/health"` keeps the verdict of the present
+  reading.
 - Where the scanner cannot decide, the hole remains, as for the reading
   without comments.
-- An apostrophe written as `'\''` inside `bash -c '...'` still splits the
-  script and has its own issue.
+- An apostrophe written as `'\''` inside `bash -c '...'` split the script until
+  issue #164: a string executor now analyses the whole joined word, so that
+  form is no longer a limit (see ADR 0033).
 
 ## Verification
 
