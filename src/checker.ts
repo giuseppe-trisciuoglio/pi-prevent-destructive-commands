@@ -22,6 +22,7 @@ import {
 	isCommandPosition,
 	parseCdOperands,
 } from "./cwd-tracking";
+import { resolveLoopValues } from "./for-loops";
 import {
 	DELEGATION_COMMANDS,
 	FILE_READING_COMMANDS,
@@ -84,6 +85,18 @@ export function checkCommand(
 	depth = 0,
 	boundaryCwd: string = cwd,
 	options: CheckerOptions = DEFAULT_CHECKER_OPTIONS,
+): CheckResult {
+	const present = analyzeCommand(command, cwd, depth, boundaryCwd, options);
+	if (!present.dangerous) return present;
+	return resolveLoopValues(command, present, (candidate) => analyzeCommand(candidate, cwd, depth, boundaryCwd, options));
+}
+
+function analyzeCommand(
+	command: string,
+	cwd: string,
+	depth: number,
+	boundaryCwd: string,
+	options: CheckerOptions,
 ): CheckResult {
 	if (depth > MAX_NESTING_DEPTH) {
 		return block(

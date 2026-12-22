@@ -4,7 +4,7 @@
 - Date: 2026-12-22
 - Author: Giuseppe Trisciuoglio
 - Issue: [#106](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/106)
-- Related: [ADR 0002](0002-workdir-guard.md), [ADR 0014](0014-tmpdir-variable-resolution.md)
+- Related: [ADR 0002](0002-workdir-guard.md), [ADR 0014](0014-tmpdir-variable-resolution.md), [Issue #148](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/148)
 
 ## Context
 
@@ -36,10 +36,41 @@ Expansion is local to the current token analysis. It does not cross nested
 shells or infer values from the process environment, except for the separate
 `TMPDIR` mechanism.
 
+The same resolver also covers `for NAME in WORDS; do BODY; done` loops whose
+word list holds only literal words (no `$`, backtick, glob, brace list, tilde
+or quoted blanks). Each loop binds `NAME` to its list of values, valid only
+inside its own body. Both guards analyse the command once per combination of
+loop values, with `$NAME` and `${NAME}` (unquoted or double-quoted, also
+inside a longer word) replaced inside the body of the loop that binds the
+name. Nested literal loops multiply; above 200 combinations the previous
+verdict stays. The command is allowed only when every analysis allows it: the
+resolver can only turn a blocked verdict into an allowed one, and when an
+analysis per value reports a problem the command stays blocked with that
+reason and the value is named.
+
+The binding is refused, and the previous verdict kept, when the body or any
+text run from it may change the loop variable or the directory: an assignment
+to the loop variable, `read`, `eval`, `unset`, `export`, `local`, `declare`,
+`printf -v`, `mapfile`, `source`, `.`, an arithmetic command, a function
+definition, another loop with the same name, `cd`, `pushd` or `popd`. It is
+also refused for a word list that is not literal, a body reference the
+resolver does not handle (`${NAME%.*}` and other expansions with modifiers),
+a loop header inside quotes or comments, command substitution, backticks,
+heredocs, `case`/`select` in the region, and unbalanced quoting. After
+`done`, `NAME` is unknown again and the previous verdict stays. Loops are
+recognised wherever they appear in command position: inside `if`, groups,
+subshells, after other commands, and across several lines; a loop inside a
+single-quoted `bash -c '...'` script is resolved by the nested analysis of
+that script, where the quotes are already gone.
+
 ## Consequences
 
 - Literal same-command paths with suffixes work for reads, writes and `cd`
   tracking, and the expanded value receives the normal boundary validation.
+- `for` loops over literal word lists run once per value: paths written with
+  the loop variable are validated for every value, and a value that leaves
+  the working directory, touches VCS metadata or trips any other rule blocks
+  with the value named.
 - Dynamic values, parameter expansion with defaults, conditional assignments
   and uncertain reassignments continue to fail closed.
 - Some shell constructs that could be proven safe with full control-flow and

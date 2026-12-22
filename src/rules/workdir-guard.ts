@@ -31,6 +31,7 @@ import {
 	isRunAsCommand,
 	parseCdOperands,
 } from "../cwd-tracking";
+import { resolveLoopValues } from "../for-loops";
 import { hasBraceList, hasGlobMagic, hasShellVariable } from "./glob";
 import { hasUncertainOperators, isExpandableToken, isGluedToPrevious, joinedWord, resetExpandableTokens, sliceTokens } from "../tokenizer";
 import { classifyProgramOperands, extractProgramLiterals, isClassifiedToolCommand, interpreterLanguage, RUNS_CD, type ProgramLanguage } from "./program-operands";
@@ -1996,6 +1997,12 @@ function checkCommandTokens(
 }
 
 export function checkCommandWorkdir(command: string, cwd: string, depth = 0): CheckResult {
+	const present = analyzeCommandWorkdir(command, cwd, depth);
+	if (!present.dangerous) return present;
+	return resolveLoopValues(command, present, (candidate) => analyzeCommandWorkdir(candidate, cwd, depth));
+}
+
+function analyzeCommandWorkdir(command: string, cwd: string, depth: number): CheckResult {
 	if (depth === 0) {
 		resetExpandableTokens();
 		tmpdirMayChange = TMPDIR_MENTION.test(command);
