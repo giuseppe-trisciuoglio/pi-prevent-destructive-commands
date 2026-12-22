@@ -3,7 +3,7 @@
 - Status: accepted
 - Date: 2026-12-22
 - Author: Giuseppe Trisciuoglio
-- Issues: [#109](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/109), [#114](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/114)
+- Issues: [#109](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/109), [#114](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/114), [#132](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/132)
 - Related: [ADR 0012](0012-program-and-pattern-operands.md), [ADR 0016](0016-cd-tracking.md), issue #12, issue #61
 
 ## Context
@@ -26,9 +26,32 @@ forms.
 
 A body is simple when all of these hold:
 
-- Every executor on the command line is a Python or Node interpreter reading its
-  program from stdin (`python3 -`, `node -`). Without `-`, or with a shell,
-  `ssh`, `eval` or any other executor, the body keeps the shell analysis.
+- The heredoc is the program of a Python or Node interpreter with no script
+  operand: `python3 <<EOF`, `python3 -u <<EOF`, `python3 - <<EOF`,
+  `python3 -u - arg <<EOF`, `node <<EOF` and
+  `node --input-type=module <<EOF`, also behind wrappers (`sudo`, `env X=1`,
+  `timeout 5`, `uv run`, `poetry run`). Options are read with the tables of
+  `src/rules/program-operands.ts`; an unknown option that could take a value
+  keeps the present verdict. With `-c`, `-e`, `-m` or a script file
+  (`python3 a.py <<EOF`), the body is data for the program and keeps the
+  present verdict.
+- Every heredoc on the command line is received directly by such an interpreter
+  of the same language. When any other command receives a heredoc
+  (`cat > r.sh <<A`, `tee r.sh <<EOF | python3`), the whole line keeps the
+  previous verdict.
+- Another executor on the line disables the scan only when it can receive the
+  body: it is in the same pipeline, it is the receiver of the heredoc, or the
+  output of the interpreter goes to a file, a substitution or a pipe, also a
+  pipe or file redirect after a subshell (`(cd sub && node <<EOF ...) | bash`).
+  `2>&1` and `>&2` are descriptor duplications, not captured output, so
+  `python3 <<EOF 2>&1 | tail -5` is allowed; other descriptors count as
+  captured. An unrelated executor (`python3 - <<EOF && sed -n 1p a.txt`) does
+  not disable it.
+- No later shell, interpreter or path command names a file that the program
+  text mentions (`bash r.sh`, `./r.sh`, `source r.sh`, `bash < r.sh`), and no
+  later shell runs a variable or glob path.
+- Captured output is not followed by a command run by its path.
+- The command line has no `exec` command and no quoted or escaped operator.
 - With an unquoted delimiter, the body has no `$`, backtick or backslash, which
   the shell would expand before the interpreter reads it.
 - It has no process-running construct: a word containing `subprocess`, `system`,
@@ -49,7 +72,13 @@ A body is simple when all of these hold:
   template literal nested in another one.
 - The literal scan finds no unterminated literal.
 
-The body conditions are textual, so strings and comments count too.
+The body conditions are textual, so strings and comments count too. Inside a
+program string literal, a lone `/` between two words is text when the literal
+does not start with a known command (reusing the rule of
+[ADR 0028](0028-quoted-prose-workdir-guard.md)), so `'%d / %m'` and
+`'rows / cols'` are allowed while `'ls / x'` stays blocked. A literal starting
+with `mv`, `cp`, `ln`, `dd`, `tee`, `truncate`, `scp`, `umount`, `mkfs`, `srm`
+or `trash` keeps the shell analysis.
 
 The literal scan can only allow a body. For a simple body the workdir guard
 checks each literal with `checkProgramLiteral`, the scan used for `python -c`
@@ -94,6 +123,10 @@ edge`) are allowed by `checkCommand` and `checkCommandWorkdir`.
 The accepted cost: a Ruby or Perl body, and a Python or Node body that matches
 any condition above, keeps the false positives of the shell analysis. `s.split('/')`
 stays blocked, and so does a Node script that calls `re.exec(s)` and divides.
+When another command receives a heredoc, the whole line keeps the previous
+verdict: `cat > r.sh <<A; python3 <<B; bash r.sh` and
+`python3 <<EOF | tee r.sh; bash r.sh` stay blocked, because the shell script
+body written next to a Python program would not be scanned.
 Data-file commands outside the allowlist also keep those false positives; for
 example, interpreter options and quote-glued static-looking paths are not
 accepted. The exception can only allow a command: every fallback uses the same
@@ -110,6 +143,14 @@ Known limits:
   `Path(os.environ['VIRTUAL_ENV']) / 'x'`, is allowed. A text rule cannot tell
   it from `Path.cwd() / 'notes.md'`. To be handled with #105.
 - N10: HTML-style comments (`<!--`) in Node can hide code from the scan.
+- A literal starting with another command missing from the known list (`fd`,
+  `rclone`, ...) and holding a lone `/` is read as text.
+- A script name built at runtime (`'r' + '.sh'`) is not matched with the
+  command that runs it.
+- A written file run indirectly (`Makefile`, `package.json`) is not recognised.
+- `env '-Sbash -s' python3 <<EOF`, `alias python3=bash` and
+  `x=$(node <<EOF ...); $x` run the body or its output unnoticed. Main already
+  allows all three with `-`.
 
 - A glob can copy the data into an executed file (`cat *.md > r.sh; bash r.sh`).
 - Script text can source the written file, and `trap` or `make -f` can read it
@@ -119,15 +160,24 @@ Known limits:
 - Another shell script can read the data file as code. Main already allows an
   equivalent form for every limit in this list.
 
-Without `-`, `python3 <<'PY'` stays stricter than `python3 - <<'PY'` for bare
-code words such as `rm /etc/passwd`.
+A Python or Node body with `-c`, `-e`, `-m` or a script operand keeps the shell
+analysis for its stdin data. The existing `python3 <<'PY'` body
+`rm /etc/passwd` is now allowed because it is not valid Python and runs
+nothing; the literal scan only allows it.
 
 ## Verification
 
 `npm run test:heredoc` and `npm run test:workdir-guard` cover the reproductions,
 the outside-path blocks, the fallbacks and the existing `python3 <<'PY'`
-expectation. They also cover data files followed by Node on a newline, `&&` or
-`;`, harmless executor arguments, unrelated shell scripts, matching interpreter
-literal scans, normalised and input-redirect script paths, repeated file
-mentions, control flow, grouping and pipelines. The full `npm test` and
-`npm run typecheck` verify that existing allowed commands retain their verdict.
+expectation. They cover captured subshell output, written scripts run later,
+descriptor duplication, `exec`, quoted operators and literals starting with a
+file command. They cover every interpreter heredoc form with options and
+wrappers, blocked literal bodies, unrelated and receiving executors, multiple
+heredocs with another receiver, output written to a file or through a pipe and
+run by a shell, two matching interpreter heredocs, lone slash text inside program literals,
+`-c`, `-e`, `-m`, script-file and unknown-option data bodies, and data files
+followed by Node on a newline, `&&` or `;`, harmless executor arguments,
+unrelated shell scripts, matching interpreter literal scans, normalised and
+input-redirect script paths, repeated file mentions, control flow, grouping and
+pipelines. The full `npm test` and `npm run typecheck` verify that existing
+allowed commands retain their verdict.

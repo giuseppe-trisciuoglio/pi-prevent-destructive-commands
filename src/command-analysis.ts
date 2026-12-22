@@ -1,10 +1,11 @@
 import { basename, extname, normalize } from "node:path";
-import { HEREDOC_EXECUTOR_COMMANDS, SHELL_COMMANDS, SHELL_OPERATORS, SQL_CLIENT_COMMANDS } from "./config";
+import { HEREDOC_EXECUTOR_COMMANDS, SHELL_COMMANDS, SHELL_OPERATORS, SQL_CLIENT_COMMANDS, WRAPPER_COMMANDS } from "./config";
 import { extractHeredocs } from "./heredoc";
 import { forEachPositionalArg } from "./rules/args";
-import { interpreterLanguage, simpleProgramLiterals } from "./rules/program-operands";
+import { interpreterLanguage, interpreterProgramInput, simpleProgramLiterals } from "./rules/program-operands";
+import { COMMAND_SEPARATORS } from "./token-segments";
 import { type CheckResult, SAFE } from "./rules/types";
-import { hasShellVariable, isAttachedValue, isExpandableToken, isGluedToPrevious, tokenize } from "./tokenizer";
+import { hasShellVariable, hasUncertainOperators, isAttachedValue, isExpandableToken, isGluedToPrevious, tokenize } from "./tokenizer";
 
 export interface CommandToken<T> {
 	token: string;
@@ -120,7 +121,7 @@ export function analyzeHeredocCommand(
 		const bodyResult = passesLiteralScan ? SAFE : analyzeBody(body);
 		if (bodyResult.dangerous) return bodyResult;
 	} else if (extraction.bodies.length > 0 && lineTokens.some((token) => HEREDOC_EXECUTOR_COMMANDS.has(token))) {
-		const programLanguage = stdinProgramLanguage(lineTokens);
+		const programLanguage = stdinProgramLanguage(lineTokens, extraction.bodies);
 		for (let index = 0; index < extraction.bodies.length; index++) {
 			const body = extraction.bodies[index]!;
 			const expanded = extraction.expands[index]! && /[$`\\]/.test(body);
@@ -585,7 +586,383 @@ function staticScriptFile(command: readonly string[]): { path: string; index: nu
 	return script;
 }
 
-function stdinProgramLanguage(tokens: readonly string[]): "js" | "python" | null {
+interface CommandEntry {
+	token: string;
+	index: number;
+}
+
+interface ParsedSimpleCommand {
+	entries: CommandEntry[];
+	argv: CommandEntry[];
+	word: string | null;
+	args: string[];
+	argEntries: CommandEntry[];
+	hasHeredoc: boolean;
+	writesOutput: boolean;
+	inSubstitution: boolean;
+	outputPiped: boolean;
+	pipelineId: number;
+}
+
+const ASSIGNMENT_TOKEN = /^[A-Za-z_][A-Za-z0-9_]*[+]?=/;
+const SUDO_SHORT_VALUE = "ughpCDRTUrt";
+const SUDO_LONG_VALUE: ReadonlySet<string> = new Set([
+	"--user", "--group", "--host", "--prompt", "--close-from", "--chdir", "--chroot",
+	"--command-timeout", "--other-user", "--role", "--type",
+]);
+const ENV_LONG_VALUE: ReadonlySet<string> = new Set(["--unset", "--chdir"]);
+const TIMEOUT_LONG_VALUE: ReadonlySet<string> = new Set(["--kill-after", "--signal"]);
+const NICE_LONG_VALUE: ReadonlySet<string> = new Set(["--adjustment"]);
+const IONICE_LONG_VALUE: ReadonlySet<string> = new Set(["--class", "--classdata"]);
+const EMPTY_LONG_VALUE: ReadonlySet<string> = new Set();
+const HARMLESS_ARGUMENT_COMMANDS: ReadonlySet<string> = new Set(["echo", "printf", "grep", "egrep", "fgrep", "rg", "ag"]);
+
+function isSimpleCommandSeparator(tokens: readonly string[], index: number): boolean {
+	const token = tokens[index]!;
+	if (!COMMAND_SEPARATORS.has(token)) return false;
+	if (token === "&") {
+		const previous = tokens[index - 1] ?? "";
+		if (previous === ">" || previous === ">>" || previous === "2>" || previous === "2>>" || previous === "<" || previous === "|") return false;
+		if (tokens[index + 1] === ">" || tokens[index + 1] === ">>") return false;
+	}
+	return true;
+}
+
+function substitutionTokenIndices(tokens: readonly string[]): Set<number> {
+	const indices = new Set<number>();
+	const stack: boolean[] = [];
+	for (let i = 0; i < tokens.length; i++) {
+		const token = tokens[i]!;
+		if (token === ")") {
+			stack.pop();
+			if (stack.includes(true)) indices.add(i);
+			continue;
+		}
+		if (stack.includes(true)) indices.add(i);
+		if (token === "(") {
+			const previous = tokens[i - 1] ?? "";
+			stack.push(previous.endsWith("$") || previous === "<" || previous === ">");
+		}
+	}
+	return indices;
+}
+
+function skipWrapperOptions(
+	entries: readonly CommandEntry[],
+	start: number,
+	shortValueLetters: string,
+	longValueOptions: ReadonlySet<string>,
+): number | null {
+	let i = start;
+	while (i < entries.length) {
+		const token = entries[i]!.token;
+		if (token === "--") return i + 1;
+		if (!token.startsWith("-") || token === "-") return i;
+		if (token.startsWith("--")) {
+			const eq = token.indexOf("=");
+			const option = eq > 0 ? token.slice(0, eq) : token;
+			if (eq < 0 && longValueOptions.has(option)) {
+				if (i + 1 >= entries.length) return null;
+				i += 2;
+				continue;
+			}
+			i++;
+			continue;
+		}
+		const letters = token.slice(1);
+		let consumesNext = false;
+		for (let k = 0; k < letters.length; k++) {
+			const letter = letters[k]!;
+			if (shortValueLetters.includes(letter)) {
+				consumesNext = letters.slice(k + 1) === "";
+				break;
+			}
+		}
+		if (consumesNext && i + 1 >= entries.length) return null;
+		i += consumesNext ? 2 : 1;
+	}
+	return i;
+}
+
+function skipEnvPrefix(entries: readonly CommandEntry[], tokens: readonly string[], start: number): number | null {
+	let i = start;
+	while (i < entries.length) {
+		const token = entries[i]!.token;
+		if (token.startsWith("-") && token !== "-") {
+			const next = skipWrapperOptions(entries, i, "uC", ENV_LONG_VALUE);
+			if (next === null) return null;
+			i = next;
+			continue;
+		}
+		if (ASSIGNMENT_TOKEN.test(token)) {
+			i++;
+			while (i < entries.length && isGluedToPrevious(tokens, entries[i]!.index)) i++;
+			continue;
+		}
+		break;
+	}
+	return i;
+}
+
+function skipTimeoutPrefix(entries: readonly CommandEntry[], start: number): number | null {
+	const afterOptions = skipWrapperOptions(entries, start, "ks", TIMEOUT_LONG_VALUE);
+	if (afterOptions === null || afterOptions >= entries.length) return null;
+	return afterOptions + 1;
+}
+
+function skipNicePrefix(entries: readonly CommandEntry[], start: number): number | null {
+	let i = skipWrapperOptions(entries, start, "n", NICE_LONG_VALUE);
+	if (i === null) return null;
+	if (i < entries.length && /^[-+]?[0-9]+$/.test(entries[i]!.token)) i++;
+	return i;
+}
+
+function resolveCommandWord(
+	argv: readonly CommandEntry[],
+	tokens: readonly string[],
+): { word: string; args: string[]; argEntries: CommandEntry[] } | null {
+	let i = 0;
+	while (i < argv.length) {
+		const token = argv[i]!.token;
+		if (ASSIGNMENT_TOKEN.test(token)) {
+			i++;
+			while (i < argv.length && isGluedToPrevious(tokens, argv[i]!.index)) i++;
+			continue;
+		}
+		if (token === "sudo") {
+			const next = skipWrapperOptions(argv, i + 1, SUDO_SHORT_VALUE, SUDO_LONG_VALUE);
+			if (next === null) return null;
+			i = next;
+			continue;
+		}
+		if (token === "env") {
+			const next = skipEnvPrefix(argv, tokens, i + 1);
+			if (next === null) return null;
+			i = next;
+			continue;
+		}
+		if (token === "timeout") {
+			const next = skipTimeoutPrefix(argv, i + 1);
+			if (next === null) return null;
+			i = next;
+			continue;
+		}
+		if (token === "nice") {
+			const next = skipNicePrefix(argv, i + 1);
+			if (next === null) return null;
+			i = next;
+			continue;
+		}
+		if (token === "ionice") {
+			const next = skipWrapperOptions(argv, i + 1, "cn", IONICE_LONG_VALUE);
+			if (next === null) return null;
+			i = next;
+			continue;
+		}
+		if (token === "nohup") {
+			i++;
+			continue;
+		}
+		if (token === "time") {
+			const next = skipWrapperOptions(argv, i + 1, "", EMPTY_LONG_VALUE);
+			if (next === null) return null;
+			i = next;
+			continue;
+		}
+		if (token === "stdbuf") {
+			const next = skipWrapperOptions(argv, i + 1, "ioe", EMPTY_LONG_VALUE);
+			if (next === null) return null;
+			i = next;
+			continue;
+		}
+		if (token === "command" || token === "builtin") {
+			i++;
+			if (argv[i]?.token === "--" || argv[i]?.token === "-p") i++;
+			continue;
+		}
+		if ((token === "uv" || token === "poetry") && argv[i + 1]?.token === "run") {
+			i += 2;
+			continue;
+		}
+		if (WRAPPER_COMMANDS.has(token)) {
+			i++;
+			continue;
+		}
+		break;
+	}
+	if (i >= argv.length) return null;
+	const word = argv[i]!.token;
+	const argEntries = argv.slice(i + 1);
+	return { word, args: argEntries.map((entry) => entry.token), argEntries };
+}
+
+function parseSimpleCommands(tokens: readonly string[]): ParsedSimpleCommand[] {
+	const inside = substitutionTokenIndices(tokens);
+	const commands: ParsedSimpleCommand[] = [];
+	let entries: CommandEntry[] = [];
+	let pipelineId = 0;
+	const flush = () => {
+		if (entries.length === 0) return;
+		let hasHeredoc = false;
+		let writesOutput = false;
+		const argv: CommandEntry[] = [];
+		for (let i = 0; i < entries.length; i++) {
+			const entry = entries[i]!;
+			const token = entry.token;
+			if (token === "<<") {
+				hasHeredoc = true;
+				i++;
+				continue;
+			}
+			if (token === "<") {
+				i++;
+				continue;
+			}
+			if (token === ">" || token === ">>" || token === "2>" || token === "2>>") {
+				const target = entries[i + 1]?.token;
+				const descriptor = entries[i + 2]?.token ?? "";
+				if (target === "&" && /^[0-9]$/.test(descriptor)) {
+					if (descriptor !== "1" && descriptor !== "2") writesOutput = true;
+					i += 2;
+					continue;
+				}
+				if (target !== undefined && target !== "/dev/null") writesOutput = true;
+				i++;
+				continue;
+			}
+			argv.push(entry);
+		}
+		const resolved = resolveCommandWord(argv, tokens);
+		commands.push({
+			entries,
+			argv,
+			word: resolved?.word ?? null,
+			args: resolved?.args ?? [],
+			argEntries: resolved?.argEntries ?? [],
+			hasHeredoc,
+			writesOutput,
+			inSubstitution: entries.some((entry) => inside.has(entry.index)),
+			outputPiped: false,
+			pipelineId,
+		});
+		entries = [];
+	};
+	for (let i = 0; i < tokens.length; i++) {
+		const token = tokens[i]!;
+		if (isSimpleCommandSeparator(tokens, i)) {
+			const previousCount = commands.length;
+			flush();
+			if (token === "|") {
+				if (commands.length > previousCount) commands[commands.length - 1]!.outputPiped = true;
+			} else {
+				pipelineId++;
+			}
+			continue;
+		}
+		entries.push({ token, index: i });
+	}
+	flush();
+	return commands;
+}
+
+function jsOrPythonProgram(command: ParsedSimpleCommand): { language: "js" | "python"; input: "stdin" | "other" | "unknown" } | null {
+	if (command.word === null) return null;
+	const language = interpreterLanguage(command.word);
+	if (language !== "js" && language !== "python") return null;
+	const input = interpreterProgramInput(command.word, command.args) ?? "unknown";
+	return { language, input };
+}
+
+function hasExecutorArgument(command: ParsedSimpleCommand): boolean {
+	return command.argEntries.some((entry) => HEREDOC_EXECUTOR_COMMANDS.has(entry.token));
+}
+
+function capturesGroupOutput(tokens: readonly string[]): boolean {
+	return tokens.some((token, start) => {
+		if (token !== ")") return false;
+		for (let i = start + 1; i < tokens.length; i++) {
+			if (tokens[i] === ">" || tokens[i] === ">>" || tokens[i] === "2>" || tokens[i] === "2>>") {
+				if (tokens[i + 1] === "/dev/null" || (tokens[i] === "2>" && tokens[i + 1] === "&")) continue;
+				return true;
+			}
+			if (tokens[i] === "|") return true;
+			if (tokens[i] !== ")" && isSimpleCommandSeparator(tokens, i)) return false;
+		}
+		return false;
+	});
+}
+
+function runsMentionedFile(command: ParsedSimpleCommand, bodies: readonly string[]): boolean {
+	const word = command.word ?? "";
+	const isShell = SHELL_COMMANDS.has(basename(word)) || word === "source" || word === ".";
+	const isPath = word.includes("/");
+	if (!isShell && !isPath && interpreterLanguage(word) === null) return false;
+	const operands = command.entries.map((entry) => entry.token);
+	const firstOperand = command.args.find((arg) => !arg.startsWith("-"));
+	const names = operands
+		.filter((operand) => operand === firstOperand || /[./]/.test(operand))
+		.flatMap((operand) => operand.split(/[\s;&|<>()'"`=]+/))
+		.map((name) => basename(name))
+		.filter((name) => name !== "" && name !== "." && !name.startsWith("-") && !HEREDOC_EXECUTOR_COMMANDS.has(name));
+	if (isShell && names.some((name) => /[$*?]/.test(name))) return true;
+	return names.some((name) => bodies.some((body) => body.toLowerCase().includes(name.toLowerCase())));
+}
+
+function scanStdinProgram(tokens: readonly string[], bodies: readonly string[]): "js" | "python" | null {
+	if (hasUncertainOperators(tokens)) return null;
+	const commands = parseSimpleCommands(tokens);
+	const receivers = commands.filter((command) => command.hasHeredoc);
+	if (receivers.length === 0) return null;
+	const languages = new Set<"js" | "python">();
+	for (const receiver of receivers) {
+		const program = jsOrPythonProgram(receiver);
+		if (program === null || program.input !== "stdin") return null;
+		languages.add(program.language);
+	}
+	if (languages.size !== 1) return null;
+	const targetLanguage = [...languages][0]!;
+	const receiverPipelines = new Set(receivers.map((receiver) => receiver.pipelineId));
+	const captured = receivers.some((receiver) => receiver.writesOutput || receiver.inSubstitution || receiver.outputPiped)
+		|| capturesGroupOutput(tokens);
+	const firstReceiver = commands.indexOf(receivers[0]!);
+	if (commands.some((command, index) => index > firstReceiver && !command.hasHeredoc && runsMentionedFile(command, bodies))) return null;
+	if (commands.some((command) => command.word === "exec")) return null;
+	for (const command of commands) {
+		if (!receiverPipelines.has(command.pipelineId)) continue;
+		if (command.hasHeredoc) continue;
+		if (command.word === null) {
+			if (command.argv.some((entry) => HEREDOC_EXECUTOR_COMMANDS.has(entry.token))) return null;
+			continue;
+		}
+		if (jsOrPythonProgram(command) !== null) return null;
+		if (HEREDOC_EXECUTOR_COMMANDS.has(command.word)) return null;
+		if (!HARMLESS_ARGUMENT_COMMANDS.has(command.word) && hasExecutorArgument(command)) return null;
+	}
+	if (captured && commands.some((command) => !command.hasHeredoc && command.word?.includes("/"))) return null;
+	for (const command of commands) {
+		if (receiverPipelines.has(command.pipelineId)) continue;
+		if (command.word === null) {
+			if (command.argv.some((entry) => HEREDOC_EXECUTOR_COMMANDS.has(entry.token))) return null;
+			continue;
+		}
+		const program = jsOrPythonProgram(command);
+		if (program !== null) {
+			if (program.input === "stdin") {
+				if (program.language !== targetLanguage || captured) return null;
+				continue;
+			}
+			if (captured) return null;
+			continue;
+		}
+		const isExecutor = HEREDOC_EXECUTOR_COMMANDS.has(command.word);
+		const potentialExecutor = !HARMLESS_ARGUMENT_COMMANDS.has(command.word) && hasExecutorArgument(command);
+		if (potentialExecutor && !isExecutor) return null;
+		if ((isExecutor || potentialExecutor) && captured) return null;
+	}
+	return targetLanguage;
+}
+
+function legacyStdinProgramLanguage(tokens: readonly string[]): "js" | "python" | null {
 	let language: "js" | "python" | null = null;
 	for (let i = 0; i < tokens.length; i++) {
 		if (!HEREDOC_EXECUTOR_COMMANDS.has(tokens[i]!)) continue;
@@ -595,6 +972,10 @@ function stdinProgramLanguage(tokens: readonly string[]): "js" | "python" | null
 		language = found;
 	}
 	return language;
+}
+
+function stdinProgramLanguage(tokens: readonly string[], bodies: readonly string[]): "js" | "python" | null {
+	return scanStdinProgram(tokens, bodies) ?? legacyStdinProgramLanguage(tokens);
 }
 
 export function checkQuotedCommandWrapper(
