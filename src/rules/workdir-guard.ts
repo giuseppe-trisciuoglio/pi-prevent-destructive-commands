@@ -1221,6 +1221,8 @@ const DD_READ_DEVICES: ReadonlySet<string> = new Set([
 	"/dev/stdin",
 ]);
 
+const COMMAND_SUBSTITUTION_START = /\$\(|`|[<>]\(/;
+
 function collectDdInputTargets(tokens: readonly string[], xargsDelegate: boolean): Map<number, { value: string; end: number }> {
 	const targets = new Map<number, { value: string; end: number }>();
 	for (let i = 0; i < tokens.length; i++) {
@@ -1746,12 +1748,18 @@ function checkCommandTokens(
 		const ddInput = ddInputTargets.get(i);
 		if (ddInput !== undefined) {
 			const value = expandLiteralAssignments(ddInput.value, literalAssignments);
-			if (!DD_READ_DEVICES.has(value) && attachedValueNeedsCheck(value)) {
+			const substitution = value.search(COMMAND_SUBSTITUTION_START);
+			const needsCheck = substitution < 0
+				? attachedValueNeedsCheck(value)
+				: attachedValueIsPathLike(value.slice(0, substitution));
+			if (!DD_READ_DEVICES.has(value) && needsCheck) {
 				const r = checkPath(value, "read");
 				if (r.dangerous) return r;
 			}
-			cursor.skipTo(ddInput.end);
-			continue;
+			if (substitution < 0) {
+				cursor.skipTo(ddInput.end);
+				continue;
+			}
 		}
 
 		// `.'.'` is the single shell word `..`: check a word written as adjacent segments as a whole.

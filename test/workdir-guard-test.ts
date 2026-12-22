@@ -200,6 +200,12 @@ case_("dd if=/dev/zero of=/dev/zero", true, "input device allowance does not app
 case_("D=/etc\ntimeout 5 dd of=out if=\"$D/passwd\"", true, "multi-line dd input through an assignment and wrapper");
 case_("D=src\ndd if=\"$D/a\" of=out", false, "multi-line dd input through an inside assignment");
 
+case_("dd if=\"$(cd .. && ls *.img | head -1)\" of=out", true, "dd input substitution leaving the workdir");
+case_("dd if=\"`ls -t ~/Downloads/*.iso | head -1`\" of=out", true, "dd input backticks reading outside");
+case_("dd if=\"`rm -rf /etc`\" of=out", true, "dd input backticks deleting outside");
+case_("dd if=\"$(ls -t build/*.img | head -1)\" of=out", false, "dd input substitution inside the workdir");
+case_("dd if=\"/etc/$(ls)\" of=out", true, "dd outside prefix before a substitution");
+
 case_("curl -o/etc/x http://localhost/a", true, "attached -o of curl");
 case_("sort -o/etc/x a", true, "attached -o of sort");
 case_("p4 -x/etc/passwd files", true, "attached global -x of p4");
