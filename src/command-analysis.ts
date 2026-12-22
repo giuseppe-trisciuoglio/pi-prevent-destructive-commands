@@ -790,9 +790,12 @@ function parseSedFileName(script: string, start: number): { end: number; path: s
 	return path.length === 0 ? null : { end, path };
 }
 
-function parseSedLabel(script: string, start: number): number {
+function parseSedLabel(script: string, start: number): number | null {
 	let end = start;
-	while (end < script.length && script[end] !== ";" && script[end] !== "\n") end++;
+	while (end < script.length && script[end] !== ";" && script[end] !== "\n") {
+		if (/[ \t]/.test(script[end]!)) return null;
+		end++;
+	}
 	return end;
 }
 
@@ -845,7 +848,9 @@ function parseSedScript(script: string, readOnly = false): SedFileOperand[] | nu
 			if (hasAddress) return null;
 			i++;
 			skipBlanks();
-			i = parseSedLabel(script, i);
+			const labelEnd = parseSedLabel(script, i);
+			if (labelEnd === null) return null;
+			i = labelEnd;
 		} else if (SED_READ_ONLY_COMMANDS.includes(command)) {
 			i++;
 		} else if (command === "q" || command === "Q") {
@@ -854,7 +859,9 @@ function parseSedScript(script: string, readOnly = false): SedFileOperand[] | nu
 		} else if (command === "b" || command === "t" || command === "T") {
 			i++;
 			skipBlanks();
-			i = parseSedLabel(script, i);
+			const labelEnd = parseSedLabel(script, i);
+			if (labelEnd === null) return null;
+			i = labelEnd;
 		} else if (command === "s") {
 			const substitution = parseSedSubstitution(script, i);
 			if (substitution === null) return null;
@@ -902,7 +909,7 @@ function isReadOnlyAddressScript(script: string): boolean {
 	return /[/\\]/.test(script) && script !== "" && parseSedScript(script, true) !== null;
 }
 
-function sedScriptAndFileFollow(tokens: readonly string[], start: number, endIndex: number): boolean {
+function sedScriptAndFileFollow(tokens: readonly string[], start: number, endIndex: number, implicitInputFiles = false): boolean {
 	let cursor = start;
 	let optionsEnded = false;
 	let expectsExpression = false;
@@ -989,13 +996,14 @@ function sedScriptAndFileFollow(tokens: readonly string[], start: number, endInd
 		else fileCount++;
 		cursor++;
 	}
-	return (expressionProvided || scriptFileProvided || scriptPositional) && fileCount > 0;
+	return (expressionProvided || scriptFileProvided || scriptPositional) && (fileCount > 0 || implicitInputFiles);
 }
 
 export function classifySedOperands(
 	tokens: readonly string[],
 	sedIndex: number,
 	endIndex = tokens.length,
+	implicitInputFiles = false,
 ): SedOperandClassification {
 	const nonFileScriptIndices = new Set<number>();
 	const scriptFilePaths: string[] = [];
@@ -1059,7 +1067,7 @@ export function classifySedOperands(
 			cursor++;
 			continue;
 		}
-		if (previousIsInPlace && /^\.[^/]*$/.test(token) && sedScriptAndFileFollow(tokens, cursor + 1, endIndex)) {
+		if (previousIsInPlace && /^\.[^/]*$/.test(token) && sedScriptAndFileFollow(tokens, cursor + 1, endIndex, implicitInputFiles)) {
 			cursor++;
 			continue;
 		}
@@ -1141,7 +1149,7 @@ export function classifySedOperands(
 		}
 
 		if (!expressionProvided && !scriptFileProvided && positionalCount === 0) {
-			const allowSlashScript = !emptyBackupSuffix || !token.startsWith("/") || sedScriptAndFileFollow(tokens, cursor, endIndex);
+			const allowSlashScript = !emptyBackupSuffix || !token.startsWith("/") || sedScriptAndFileFollow(tokens, cursor, endIndex, implicitInputFiles);
 			if (allowSlashScript) addScript(cursor, token, "positional");
 		}
 		afterEmptyToken ||= token === "";
@@ -1149,7 +1157,7 @@ export function classifySedOperands(
 		cursor++;
 	}
 
-	const onlyOperandMayBeFile = emptyBackupSuffix && !expressionProvided && positionalCount === 1;
+	const onlyOperandMayBeFile = emptyBackupSuffix && !expressionProvided && positionalCount === 1 && !implicitInputFiles;
 	const allParsed =
 		!scriptFileProvided && !onlyOperandMayBeFile && chunks.every((chunk) => chunk.files !== null);
 	let unsafeInlineScript = false;

@@ -110,24 +110,32 @@ with its options, and between `-exec`, `-execdir`, `-ok` or `-okdir` and its
 terminator (`;`, `\;` or `+`). `gsed` is an alias of `sed`. In a `find -exec`
 delegate, `{}` is a file operand already checked by the find rules; with
 `xargs`, the input files come from standard input and their handling is
-unchanged.
+unchanged. The command position after wrappers, `xargs` and `find -exec` is
+resolved by the same table and function used for attached short options (see
+[ADR 0030](0030-attached-short-options.md)).
 
 The BSD and GNU readings of `-i SUFFIX` differ: BSD sed takes the next word as
 the backup suffix, GNU sed does not. `-i ''` and `-i .bak` (a word starting
 with a dot and containing no slash) are accepted only when a script and at
-least one file follow, so a single operand such as `sed -i .bak /etc/passwd`
-stays blocked. Every remaining operand that is not the script is checked as a
-file. A script starting with `/` is recognised after an empty suffix when a
-script and a file follow, allowing `sed -i '' '/^import/d' f` while keeping
-`sed -i '' /etc/p` blocked.
+least one file follow, with `xargs` (files from standard input) and `{}` in
+`find -exec` (files from the search) supplying that file even when it is not
+in the argument list. Every remaining operand that is not the script is
+checked as a file, so a single operand such as `sed -i .bak /etc/passwd` stays
+blocked while `grep -rl x src | xargs sed -i '' 's#../../../../lib#@/lib#g'`
+and the same with `-i .bak` are allowed. A script starting with `/` is
+recognised after an empty suffix when a script and a file follow, allowing
+`sed -i '' '/^import/d' f` while keeping `sed -i '' /etc/p` blocked.
 
 The script parser now accepts labels (`:a`, ended by `;` or a newline as GNU
-sed does), the branch commands `b`, `t` and `T` with a label, and a comment
-(`#` at the start of a command, to the end of the line). BSD sed reads a label
-up to the newline, so when text follows a label on the same line both readings
-must name no file: `sed ':a;w /etc/x' f` remains blocked because GNU sed reads
-the `w` command, while text that is part of the label in both readings names
-no file. In doubt the present verdict stays.
+sed does, and containing no blank), the branch commands `b`, `t` and `T` with
+a label, and a comment (`#` at the start of a command, to the end of the
+line). BSD sed reads a label up to the newline, so sed versions disagree on
+where a label ends when text follows it after a blank; such a script does not
+parse and keeps its previous verdict, so `sed ':a w /etc/x' f` stays blocked,
+as do the same forms with `b`, `t` and `T`. A semicolon still separates the
+command: `sed ':a;w /etc/x' f` remains blocked because GNU sed reads the `w`
+command, while `sed ':a;s|../../../../x|y|;ta' f` is allowed. In doubt the
+present verdict stays.
 
 ## Consequences
 

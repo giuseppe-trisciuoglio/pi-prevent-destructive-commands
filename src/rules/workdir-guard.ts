@@ -746,17 +746,6 @@ const TAR_ARCHIVE_LONG_OPTIONS: ReadonlySet<string> = new Set([
 	"--create", "--append", "--update", "--concatenate", "--catenate",
 ]);
 
-const WRAPPER_VALUE_OPTIONS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
-	["sudo", new Set(["-u", "-g", "-p", "-C", "-R", "-D", "-t", "-r", "-T", "-U", "-h"])],
-	["env", new Set(["-u", "-C", "-P"])],
-	["nice", new Set(["-n"])],
-	["timeout", new Set(["-k", "-s", "--signal", "--kill-after"])],
-	["ionice", new Set(["-c", "-n"])],
-	["time", new Set(["-f", "-o"])],
-]);
-
-const WRAPPER_DURATION = /^[0-9]*\.?[0-9]+[smhd]?$/;
-
 const HOME_REFERENCE = /^\$(?:HOME\b|\{HOME\})/;
 
 function attachedValueNeedsCheck(value: string): boolean {
@@ -778,70 +767,11 @@ function tarCreatesArchive(tokens: readonly string[], head: number): boolean {
 	return false;
 }
 
-function attachedOptionCommandHead(tokens: readonly string[], index: number): { word: string; index: number } | null {
-	const start = simpleCommandStart(tokens, index);
-	let j = start;
-	while (j < index) {
-		const token = tokens[j]!;
-		if (ASSIGNMENT_PREFIX.test(token)) {
-			j = joinedWord(tokens, j).end;
-			continue;
-		}
-		if (COMMAND_WORD_PREFIXES.has(token)) {
-			j++;
-			continue;
-		}
-		if (WRAPPER_COMMANDS.has(token)) {
-			j++;
-			while (j < index) {
-				const option = tokens[j]!;
-				if (ASSIGNMENT_PREFIX.test(option)) {
-					j = joinedWord(tokens, j).end;
-					continue;
-				}
-				if (option.startsWith("-")) {
-					j++;
-					if (WRAPPER_VALUE_OPTIONS.get(token)?.has(option) && j < index && !tokens[j]!.startsWith("-")) j++;
-					continue;
-				}
-				if (WRAPPER_DURATION.test(option)) {
-					j++;
-					continue;
-				}
-				break;
-			}
-			continue;
-		}
-		if (DELEGATION_COMMANDS.has(token)) {
-			let k = j + 1;
-			while (k < index && tokens[k]!.startsWith("-")) {
-				if (XARGS_VALUE_OPTIONS.has(tokens[k]!) && k + 1 < index && !tokens[k + 1]!.startsWith("-")) k++;
-				k++;
-			}
-			if (k >= index) return { word: token, index: j };
-			j = k;
-			continue;
-		}
-		if (token === "find") {
-			let exec = -1;
-			for (let k = start; k < index; k++) {
-				if (FIND_EXEC_FLAGS.has(tokens[k]!)) exec = k;
-			}
-			if (exec < 0) return { word: "find", index: j };
-			j = exec + 1;
-			continue;
-		}
-		if (token === "go" && tokens[j + 1] === "build") return { word: "go", index: j };
-		return { word: token, index: j };
-	}
-	return null;
-}
-
 function attachedPathOptionVerdict(tokens: readonly string[], index: number): { value: string; access: WorkdirAccess; directory: boolean } | null {
 	if (isGluedToPrevious(tokens, index)) return null;
 	const token = tokens[index]!;
 	if (!token.startsWith("-") || token.startsWith("--")) return null;
-	const head = attachedOptionCommandHead(tokens, index);
+	const head = commandHeadAt(tokens, index);
 	if (head === null) return null;
 	const spec = ATTACHED_PATH_OPTIONS.get(head.word);
 	if (spec === undefined) return null;
@@ -1067,9 +997,10 @@ function commandWordOf(tokens: readonly string[], start: number, end: number): n
 interface WrapperArgumentSpec {
 	shortValueLetters: string;
 	longValueOptions: ReadonlySet<string>;
-	positionalsBeforeCommand: number;
-	skipAssignments: boolean;
+	durationBeforeCommand: boolean;
 }
+
+const WRAPPER_DURATION = /^[0-9]*\.?[0-9]+[smhd]?$/;
 
 const SUDO_LONG_VALUE_OPTIONS: ReadonlySet<string> = new Set([
 	"--user", "--group", "--host", "--prompt", "--close-from", "--role", "--type",
@@ -1077,13 +1008,13 @@ const SUDO_LONG_VALUE_OPTIONS: ReadonlySet<string> = new Set([
 ]);
 
 const WRAPPER_ARGUMENT_SPECS: ReadonlyMap<string, WrapperArgumentSpec> = new Map([
-	["sudo", { shortValueLetters: "augChDpRrtTU", longValueOptions: SUDO_LONG_VALUE_OPTIONS, positionalsBeforeCommand: 0, skipAssignments: false }],
-	["env", { shortValueLetters: "uCS", longValueOptions: new Set(["--unset", "--chdir", "--split-string"]), positionalsBeforeCommand: 0, skipAssignments: true }],
-	["timeout", { shortValueLetters: "sk", longValueOptions: new Set(["--signal", "--kill-after"]), positionalsBeforeCommand: 1, skipAssignments: false }],
-	["nice", { shortValueLetters: "n", longValueOptions: new Set(["--adjustment"]), positionalsBeforeCommand: 0, skipAssignments: false }],
-	["nohup", { shortValueLetters: "", longValueOptions: new Set<string>(), positionalsBeforeCommand: 0, skipAssignments: false }],
-	["ionice", { shortValueLetters: "cnpPu", longValueOptions: new Set(["--class", "--classdata", "--pid", "--pgid", "--uid"]), positionalsBeforeCommand: 0, skipAssignments: false }],
-	["time", { shortValueLetters: "fo", longValueOptions: new Set(["--format", "--output"]), positionalsBeforeCommand: 0, skipAssignments: false }],
+	["sudo", { shortValueLetters: "augChDpRrtTU", longValueOptions: SUDO_LONG_VALUE_OPTIONS, durationBeforeCommand: false }],
+	["env", { shortValueLetters: "uCSP", longValueOptions: new Set(["--unset", "--chdir", "--split-string"]), durationBeforeCommand: false }],
+	["timeout", { shortValueLetters: "sk", longValueOptions: new Set(["--signal", "--kill-after"]), durationBeforeCommand: true }],
+	["nice", { shortValueLetters: "n", longValueOptions: new Set(["--adjustment"]), durationBeforeCommand: false }],
+	["nohup", { shortValueLetters: "", longValueOptions: new Set<string>(), durationBeforeCommand: false }],
+	["ionice", { shortValueLetters: "cnpPu", longValueOptions: new Set(["--class", "--classdata", "--pid", "--pgid", "--uid"]), durationBeforeCommand: false }],
+	["time", { shortValueLetters: "fo", longValueOptions: new Set(["--format", "--output"]), durationBeforeCommand: false }],
 ]);
 
 function shortOptionConsumesNext(token: string, valueLetters: string): boolean {
@@ -1092,41 +1023,6 @@ function shortOptionConsumesNext(token: string, valueLetters: string): boolean {
 		if (valueLetters.includes(characters[index]!)) return index === characters.length - 1;
 	}
 	return false;
-}
-
-function commandAfterWrapper(tokens: readonly string[], wrapperIndex: number, end: number): number {
-	const spec = WRAPPER_ARGUMENT_SPECS.get(tokens[wrapperIndex]!);
-	if (spec === undefined) return -1;
-	let cursor = wrapperIndex + 1;
-	let optionsEnded = false;
-	let positionals = spec.positionalsBeforeCommand;
-	while (cursor < end) {
-		const token = tokens[cursor]!;
-		if (!optionsEnded && token === "--") {
-			optionsEnded = true;
-			cursor++;
-			continue;
-		}
-		if (!optionsEnded && token.startsWith("--")) {
-			cursor += !token.includes("=") && spec.longValueOptions.has(token) ? 2 : 1;
-			continue;
-		}
-		if (!optionsEnded && token.startsWith("-") && token !== "-") {
-			cursor += shortOptionConsumesNext(token, spec.shortValueLetters) ? 2 : 1;
-			continue;
-		}
-		if (spec.skipAssignments && ASSIGNMENT_PREFIX.test(token)) {
-			cursor = joinedWord(tokens, cursor).end;
-			continue;
-		}
-		if (positionals > 0) {
-			positionals--;
-			cursor++;
-			continue;
-		}
-		return cursor;
-	}
-	return -1;
 }
 
 const XARGS_COMMAND_VALUE_OPTIONS: ReadonlySet<string> = new Set([
@@ -1164,74 +1060,105 @@ function xargsCommandIndex(tokens: readonly string[], start: number, end: number
 	return -1;
 }
 
-function commandWordIndex(tokens: readonly string[], start: number, end: number): number {
-	let cursor = start;
-	while (cursor < end) {
-		const token = tokens[cursor]!;
-		if (ASSIGNMENT_PREFIX.test(token)) {
-			cursor = joinedWord(tokens, cursor).end;
-			continue;
-		}
-		if (WRAPPER_ARGUMENT_SPECS.has(token)) {
-			const next = commandAfterWrapper(tokens, cursor, end);
-			if (next < 0) return -1;
-			cursor = next;
-			continue;
-		}
-		if (COMMAND_WORD_PREFIXES.has(token)) {
-			cursor++;
-			continue;
-		}
-		if (token === "xargs") {
-			const next = xargsCommandIndex(tokens, cursor + 1, end);
-			if (next < 0) return -1;
-			cursor = next;
-			continue;
-		}
-		return cursor;
-	}
-	return -1;
-}
-
 const SED_COMMAND_NAMES: ReadonlySet<string> = new Set(["sed", "gsed"]);
 
 function isFindExecTerminator(token: string): boolean {
 	return token === ";" || token === "\\;" || token === "+";
 }
 
-function findExecRegion(
-	tokens: readonly string[],
-	index: number,
-	segmentEnd: number,
-): { start: number; end: number } | null {
-	const segmentStart = simpleCommandStart(tokens, index);
-	const head = commandWordIndex(tokens, segmentStart, segmentEnd);
-	if (head < 0 || tokens[head] !== "find") return null;
-	let activeStart = -1;
-	for (let k = head + 1; k < index; k++) {
-		const token = tokens[k]!;
-		if (FIND_EXEC_FLAGS.has(token)) activeStart = k + 1;
-		else if (isFindExecTerminator(token)) activeStart = -1;
-	}
-	if (activeStart < 0) return null;
-	let end = index + 1;
-	while (end < tokens.length && !isFindExecTerminator(tokens[end]!)) end++;
-	return { start: activeStart, end };
+interface CommandHead {
+	word: string;
+	index: number;
+	end: number;
+	implicitFiles: boolean;
 }
 
-function sedCommandEnd(tokens: readonly string[], index: number, xargsDelegate: boolean): number | null {
-	if (!SED_COMMAND_NAMES.has(tokens[index] ?? "") || isRedirectTarget(tokens, index)) return null;
-	const segmentEnd = simpleCommandEnd(tokens, index);
-	const findRegion = findExecRegion(tokens, index, segmentEnd);
-	if (findRegion !== null) {
-		return commandWordIndex(tokens, findRegion.start, findRegion.end) === index ? findRegion.end : null;
-	}
+function commandHeadAt(tokens: readonly string[], target: number, xargsDelegate = false): CommandHead | null {
+	let position = simpleCommandStart(tokens, target);
+	let implicitFiles = xargsDelegate;
+	let findEnd: number | null = null;
 	if (xargsDelegate) {
-		const optionsEnd = xargsCommandIndex(tokens, 0, segmentEnd);
-		if (optionsEnd >= 0 && commandWordIndex(tokens, optionsEnd, segmentEnd) === index) return segmentEnd;
+		const optionsEnd = xargsCommandIndex(tokens, 0, target + 1);
+		if (optionsEnd < 0 || optionsEnd >= target + 1) return null;
+		position = optionsEnd;
 	}
-	const segmentStart = simpleCommandStart(tokens, index);
-	return commandWordIndex(tokens, segmentStart, segmentEnd) === index ? segmentEnd : null;
+	const head = (word: string, index: number): CommandHead => ({
+		word,
+		index,
+		end: findEnd ?? simpleCommandEnd(tokens, target),
+		implicitFiles,
+	});
+	while (position <= target) {
+		const token = tokens[position];
+		if (token === undefined) return null;
+		if (ASSIGNMENT_PREFIX.test(token)) {
+			position = joinedWord(tokens, position).end;
+			continue;
+		}
+		if (WRAPPER_ARGUMENT_SPECS.has(token)) {
+			const spec = WRAPPER_ARGUMENT_SPECS.get(token)!;
+			let cursor = position + 1;
+			let optionsEnded = false;
+			while (cursor <= target) {
+				const option = tokens[cursor]!;
+				if (ASSIGNMENT_PREFIX.test(option)) {
+					cursor = joinedWord(tokens, cursor).end;
+					continue;
+				}
+				if (!optionsEnded && option === "--") {
+					optionsEnded = true;
+					cursor++;
+					continue;
+				}
+				if (!optionsEnded && option.startsWith("--")) {
+					cursor += !option.includes("=") && spec.longValueOptions.has(option) ? 2 : 1;
+					continue;
+				}
+				if (!optionsEnded && option.startsWith("-") && option !== "-") {
+					cursor += shortOptionConsumesNext(option, spec.shortValueLetters) ? 2 : 1;
+					continue;
+				}
+				if (spec.durationBeforeCommand && WRAPPER_DURATION.test(option)) {
+					cursor++;
+					continue;
+				}
+				break;
+			}
+			if (cursor > target) return head(token, position);
+			position = cursor;
+			continue;
+		}
+		if (COMMAND_WORD_PREFIXES.has(token)) {
+			position++;
+			continue;
+		}
+		if (DELEGATION_COMMANDS.has(token)) {
+			const cursor = xargsCommandIndex(tokens, position + 1, target + 1);
+			if (token === "xargs") implicitFiles = true;
+			if (cursor < 0 || cursor >= target + 1) return head(token, position);
+			position = cursor;
+			continue;
+		}
+		if (token === "find") {
+			let activeStart = -1;
+			for (let k = position + 1; k < target; k++) {
+				const findToken = tokens[k]!;
+				if (FIND_EXEC_FLAGS.has(findToken)) activeStart = k + 1;
+				else if (isFindExecTerminator(findToken)) activeStart = -1;
+			}
+			if (activeStart < 0 || activeStart > target) return head("find", position);
+			let end = activeStart;
+			while (end < tokens.length && !isFindExecTerminator(tokens[end]!)) end++;
+			findEnd = end;
+			for (let k = activeStart; k < end; k++) {
+				if (tokens[k] === "{}") implicitFiles = true;
+			}
+			position = activeStart;
+			continue;
+		}
+		return head(token, position);
+	}
+	return null;
 }
 
 const SHELL_BUILTIN_COMMANDS: ReadonlySet<string> = new Set([
@@ -1707,9 +1634,11 @@ function checkCommandTokens(
 			// Unparseable program: fall through to the generic token analysis.
 		}
 
-		const classifiedSedEnd = sedCommandEnd(tokens, i, xargsDelegate);
-		if (classifiedSedEnd !== null) {
-			const operands = classifySedOperands(tokens, i, classifiedSedEnd);
+		const commandHead = SED_COMMAND_NAMES.has(token) && !isRedirectTarget(tokens, i)
+			? commandHeadAt(tokens, i, xargsDelegate)
+			: null;
+		if (commandHead !== null && commandHead.index === i) {
+			const operands = classifySedOperands(tokens, i, commandHead.end, commandHead.implicitFiles);
 			if (operands.unsafeInlineScript) {
 				return block(
 					"sed script contains operations that cannot be verified against the working directory",
