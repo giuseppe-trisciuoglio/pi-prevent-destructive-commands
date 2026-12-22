@@ -252,6 +252,29 @@ const API_CLIENTS: ReadonlyMap<string, ApiClientSpec> = new Map([
 
 const ASSIGNMENT_PREFIX = /^([A-Za-z_][A-Za-z0-9_]*)=/;
 const VARIABLE_REFERENCE = /\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/g;
+const STANDALONE_ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s;
+const EXPANDABLE_ASSIGNMENT_REFERENCE = /\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))/g;
+const ASSIGNMENT_MUTATING_COMMANDS: ReadonlySet<string> = new Set([
+	".", "source", "eval", "unset", "read", "declare", "typeset", "local", "export",
+	"for", "select", "getopts", "let", "printf",
+]);
+
+function standaloneAssignment(tokens: string[], index: number): { name: string; value: string } | null {
+	const next = tokens[index + 1];
+	if (next !== undefined && !SHELL_OPERATORS.has(next)) return null;
+	const match = STANDALONE_ASSIGNMENT.exec(tokens[index]!);
+	return match === null ? null : { name: match[1]!, value: match[2]! };
+}
+
+function isLiteralAssignmentValue(value: string): boolean {
+	return !/\s/.test(value) && !/[$`*?[\n]/.test(value) && !hasBraceList(value);
+}
+
+function expandLiteralAssignments(p: string, assignments: ReadonlyMap<string, string>): string {
+	return p.replace(EXPANDABLE_ASSIGNMENT_REFERENCE, (reference, braced: string | undefined, bare: string | undefined) =>
+		assignments.get(braced ?? bare!) ?? reference,
+	);
+}
 
 /** Returns the file path embedded in a `key=@file` / `key@file` item, if any. */
 function atFilePath(item: string): string | null {
@@ -686,9 +709,29 @@ function checkCommandTokens(
 	const checkedAsWord = new Set<number>();
 	const findPlaceholderIndices = new Set<number>();
 	const xargsPlaceholderIndices = new Set<number>();
+	const literalAssignments = new Map<string, string>();
+	let acceptsInitialAssignments = true;
 
 	for (const entry of cursor) {
 		const { token, index: i, startsCommand } = entry;
+		const assignment = standaloneAssignment(tokens, i);
+		if (assignment !== null) {
+			if (acceptsInitialAssignments && isLiteralAssignmentValue(assignment.value)) {
+				literalAssignments.set(assignment.name, assignment.value);
+			} else {
+				literalAssignments.delete(assignment.name);
+			}
+		} else if (SHELL_OPERATORS.has(token)) {
+			if (token !== "&&" && token !== ";") {
+				acceptsInitialAssignments = false;
+				literalAssignments.clear();
+			}
+		} else {
+			const assignedName = ASSIGNMENT_PREFIX.exec(token)?.[1];
+			if (assignedName !== undefined && !acceptsInitialAssignments) literalAssignments.delete(assignedName);
+			acceptsInitialAssignments = false;
+		}
+		if (ASSIGNMENT_MUTATING_COMMANDS.has(token) || token.includes("$((")) literalAssignments.clear();
 		let state = entry.currentCwd;
 		if (startsCommand) {
 			state = atCommandStart(tokens, i, state);
@@ -708,7 +751,9 @@ function checkCommandTokens(
 			return passes > 0 ? block(`${failure.reason}${UNCERTAIN_CD_HINT}`) : failure;
 		};
 		const checkPath = (p: string, access: WorkdirAccess): CheckResult =>
-			forEachCwd((candidate) => checkCommandPath(p, candidate, boundaryCwd, access));
+			forEachCwd((candidate) =>
+				checkCommandPath(expandLiteralAssignments(p, literalAssignments), candidate, boundaryCwd, access),
+			);
 		const checkNested = (command: string): CheckResult =>
 			forEachCwd((candidate) => checkCommandWorkdir(command, candidate, depth + 1));
 
@@ -831,7 +876,7 @@ function checkCommandTokens(
 			if (inside.dangerous) {
 				return block(`"${token}" leaves the working directory — ${inside.reason}`);
 			}
-			const expandedTarget = expandTmpdir(target);
+			const expandedTarget = expandTmpdir(expandLiteralAssignments(target, literalAssignments));
 			const literalTarget = typeof expandedTarget === "string" ? expandedTarget : target;
 			const next = applyCd(tokens, i, cd.end, state, (candidate) => resolvePath(literalTarget, candidate) ?? candidate);
 			visited = [...new Set([...visited, ...next.chain])];
@@ -949,14 +994,15 @@ function checkCommandTokens(
 
 		// A write target is a path even when it has no `/` (`mv .git x`, `dd of=.git/index`): the
 		// VCS metadata protection must see it. `of=` is dd's operand prefix, not part of the path.
-		const writeOperand = writeTargets.has(i) && !hasShellVariable(token);
-		const pathToken = writeOperand && token.startsWith("of=") ? token.slice("of=".length) : token;
-		if ((looksLikePath(token) || writeOperand) && !checkedAsWord.has(i)) {
+		const expandedToken = expandLiteralAssignments(token, literalAssignments);
+		const writeOperand = writeTargets.has(i) && (!hasShellVariable(token) || expandedToken !== token);
+		const pathToken = writeOperand && expandedToken.startsWith("of=") ? expandedToken.slice("of=".length) : expandedToken;
+		if ((looksLikePath(expandedToken) || writeOperand) && !checkedAsWord.has(i)) {
 			// `dd of=/dev/null` is a discard sink like `> /dev/null`.
 			const isDiscardSink =
 				redirectTargets.has(i) ||
 				(outputOptionTargets.has(i) && !writeTargets.has(i)) ||
-				(writeOperand && token.startsWith("of="));
+				(writeOperand && expandedToken.startsWith("of="));
 			const access: WorkdirAccess = isDiscardSink
 				? "redirect"
 				: writeTargets.has(i)
