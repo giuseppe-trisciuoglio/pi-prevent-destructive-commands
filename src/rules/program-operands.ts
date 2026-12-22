@@ -521,3 +521,30 @@ export function extractProgramLiterals(program: string, language: ProgramLanguag
 	}
 	return literals;
 }
+
+const PROCESS_CONSTRUCT =
+	/(?<![a-z0-9])(?:system|popen[2-4]?|readpipe|subprocess|spawn[a-z]*|exec(?:sync|file|filesync|l|le|lp|lpe|v|ve|vp|vpe)?|child_process|open3|pty|fork(?:pty)?|eval)(?![a-z0-9_])/i;
+
+const HASH_COMMENT_QUOTE = /#.*['"`]/;
+
+const COMMENT_QUOTE: Partial<Record<ProgramLanguage, RegExp>> = {
+	js: /\/\/.*['"`]|\/\*(?:(?!\*\/)[\s\S])*?['"`]/,
+	ruby: HASH_COMMENT_QUOTE,
+	perl: HASH_COMMENT_QUOTE,
+};
+
+const SHELL_COMMAND_SYNTAX = /`|%x(?![a-z0-9_])|\bqx\b/i;
+
+const PIPE_OPEN_LITERAL = /^\s*\||\|\s*$/;
+
+export function runsProcesses(program: string, language: ProgramLanguage): boolean {
+	if (PROCESS_CONSTRUCT.test(program)) return true;
+	if (language !== "ruby" && language !== "perl") return false;
+	if (SHELL_COMMAND_SYNTAX.test(program)) return true;
+	return extractProgramLiterals(program, language)?.some((literal) => PIPE_OPEN_LITERAL.test(literal)) ?? false;
+}
+
+export function simpleProgramLiterals(program: string, language: ProgramLanguage): string[] | null {
+	if (runsProcesses(program, language) || COMMENT_QUOTE[language]?.test(program)) return null;
+	return extractProgramLiterals(program, language);
+}

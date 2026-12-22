@@ -182,6 +182,22 @@ PY`,
 		note: "an unquoted delimiter without expansions still gets the literal scan",
 	},
 
+	...[
+		["ruby", "%x(git reset --hard)"],
+		["ruby", "%x(docker system prune -af)"],
+		["perl", "system qw(git reset --hard);"],
+		["ruby", "system(<<~X)\n  rm -rf /etc\nX"],
+	].map(([interpreter, body]) => ({
+		command: `${interpreter} - <<'EOF'\n${body}\nEOF`,
+		expectBlocked: true,
+		note: `${interpreter} body that runs processes keeps the shell analysis: ${body}`,
+	})),
+	...['s = "git push --force origin feature/x"', 's = "curl https://api.example.com/v1/users"'].map((body) => ({
+		command: `python3 - <<'PY'\n${body}\nPY`,
+		expectBlocked: false,
+		note: `a string that only holds text is not a command: ${body}`,
+	})),
+
 	// ─── Conservative bail-out keeps the legacy whole-string analysis ────────
 	{
 		command: `cat <<EOF

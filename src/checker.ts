@@ -53,7 +53,6 @@ import { checkRegistry } from "./rules/registry";
 import { checkVcs } from "./rules/vcs";
 import { isOutsideCwd, resolvePath } from "./rules/path-utils";
 import { checkCrontab, checkPowerCommand, isPowerCommandWord } from "./rules/system";
-import { extractProgramLiterals, type ProgramLanguage } from "./rules/program-operands";
 import { type CheckResult, SAFE, block } from "./rules/types";
 
 export type { CheckResult };
@@ -96,17 +95,17 @@ export function checkCommand(
 		command,
 		(tokens) => checkTokens(tokens, cwd, depth, false, boundaryCwd, options),
 		(body) => checkCommand(body, cwd, depth + 1, boundaryCwd, options),
-		(body, language: ProgramLanguage) => {
-			const literals = extractProgramLiterals(body, language);
-			if (literals === null) return checkCommand(body, cwd, depth + 1, boundaryCwd, options);
-			for (const literal of literals) {
-				if (!/\s/.test(literal) || !literal.includes("/")) continue;
-				const r = checkCommand(literal, cwd, depth + 1, boundaryCwd, options);
-				if (r.dangerous) return r;
-			}
-			return SAFE;
-		},
 		(body) => checkSqlHeredocBody(body, cwd),
+		{
+			processes: (literals) => {
+				for (const literal of literals) {
+					if (!/\s/.test(literal) || !literal.includes("/")) continue;
+					const r = checkCommand(literal, cwd, depth + 1, boundaryCwd, options);
+					if (r.dangerous) return r;
+				}
+				return SAFE;
+			},
+		},
 	);
 }
 

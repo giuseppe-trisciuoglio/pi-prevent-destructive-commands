@@ -588,6 +588,33 @@ from pathlib import Path
 root = Path.cwd() / 'notes.md'
 PY`, false, "an unquoted delimiter without expansions still gets the literal scan");
 
+for (const [interpreter, body] of [
+	["ruby", "# don't keep the old config\nsystem('rm -rf /etc/app')\n# it's gone now"],
+	["ruby", "# don't\nFile.delete('/etc/passwd')\n# it's"],
+	["ruby", "# don't\nFileUtils.rm_rf('/etc/app')\n# it's"],
+	["perl", "# don't\nsystem('rm -rf /etc/app');\n# it's"],
+	["perl", "# don't\nunlink('/etc/passwd');\n# it's"],
+	["node", "// don't\nfs.rmSync('/etc/app')\n// it's"],
+	["node", "/* don't */\nfs.unlinkSync('/etc/passwd')\n/* it's */"],
+	["python3", 'os.system("git clone https://github.com/a/b /etc/b")'],
+	["python3", 'os.system("cp a /etc/hosts # see https://x.y/z")'],
+	["node", 'execSync("curl http://localhost:8000/x -o /etc/hosts")'],
+	["ruby", 'system("echo https://x.y | tee /etc/hosts")'],
+	["perl", 'system("git clone https://github.com/a/b /etc/b");'],
+	["ruby", "system(<<~X)\n  rm -rf /etc\nX"],
+	["python3", 'os.system("cd .. && rm -rf project")'],
+	["python3", 'subprocess.run("cd .. && rm -rf *", shell=True)'],
+	["node", 'execSync("pushd .. && rm -rf x")'],
+	["ruby", "`cd ~ && rm -rf x`"],
+	["ruby", 'open("cd .. && rm -rf project |")'],
+	["perl", "`cd .. && rm -rf project`;"],
+	["perl", "qx(cd .. && rm -rf *);"],
+	["perl", 'open(my $f, "-|", "cd .. && rm -rf project");'],
+	["perl", 'readpipe("cd .. && rm -rf project");'],
+] as const) {
+	case_(`${interpreter} - <<'EOF'\n${body}\nEOF`, true, "body outside the literal scan keeps the shell analysis");
+}
+
 {
 	const savedTmpdir = process.env.TMPDIR;
 	process.env.TMPDIR = `${CWD}/.scratch`;

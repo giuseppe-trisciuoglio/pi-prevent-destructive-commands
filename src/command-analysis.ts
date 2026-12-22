@@ -1,7 +1,13 @@
 import { HEREDOC_EXECUTOR_COMMANDS, SHELL_OPERATORS, SQL_CLIENT_COMMANDS } from "./config";
 import { extractHeredocs } from "./heredoc";
 import { forEachPositionalArg } from "./rules/args";
-import { interpreterLanguage, type ProgramLanguage } from "./rules/program-operands";
+import {
+	extractProgramLiterals,
+	interpreterLanguage,
+	runsProcesses,
+	simpleProgramLiterals,
+	type ProgramLanguage,
+} from "./rules/program-operands";
 import { type CheckResult, SAFE } from "./rules/types";
 import { tokenize } from "./tokenizer";
 
@@ -79,6 +85,11 @@ export function createCommandTokenCursor<T>(
 	};
 }
 
+export interface ProgramChecks {
+	simple?: (literals: readonly string[]) => CheckResult;
+	processes?: (literals: readonly string[]) => CheckResult;
+}
+
 /**
  * @param analyzeSqlBody Inspects a heredoc body as SQL when the command line carries a
  *   SQL client (`psql <<EOF`). Called with `null` when the heredoc could not be parsed
@@ -88,8 +99,8 @@ export function analyzeHeredocCommand(
 	command: string,
 	analyzeTokens: (tokens: string[]) => CheckResult,
 	analyzeBody: (body: string) => CheckResult,
-	analyzeProgramBody?: (body: string, language: ProgramLanguage) => CheckResult,
 	analyzeSqlBody?: (body: string | null) => CheckResult,
+	programChecks: ProgramChecks = {},
 ): CheckResult {
 	const extraction = extractHeredocs(command);
 	if (extraction === null) {
@@ -106,15 +117,15 @@ export function analyzeHeredocCommand(
 	if (result.dangerous) return result;
 
 	if (extraction.bodies.length > 0 && lineTokens.some((token) => HEREDOC_EXECUTOR_COMMANDS.has(token))) {
-		const programLanguage = analyzeProgramBody !== undefined ? stdinProgramLanguage(lineTokens) : null;
-		const programBody = analyzeProgramBody;
+		const programLanguage = stdinProgramLanguage(lineTokens);
 		for (let index = 0; index < extraction.bodies.length; index++) {
 			const body = extraction.bodies[index]!;
 			const expanded = extraction.expands[index]! && /[$`\\]/.test(body);
-			const bodyResult =
-				programLanguage !== null && programBody !== undefined && !expanded
-					? programBody(body, programLanguage)
-					: analyzeBody(body);
+			const literals = programLanguage === null || expanded ? null : simpleProgramLiterals(body, programLanguage);
+			let bodyResult = literals === null ? analyzeBody(body) : (programChecks.simple?.(literals) ?? SAFE);
+			if (!bodyResult.dangerous && programLanguage !== null && runsProcesses(body, programLanguage)) {
+				bodyResult = programChecks.processes?.(extractProgramLiterals(body, programLanguage) ?? []) ?? SAFE;
+			}
 			if (bodyResult.dangerous) return bodyResult;
 		}
 	}

@@ -1,7 +1,7 @@
 # ADR 0027: Scan interpreter heredoc bodies as program literals
 
 - Status: accepted
-- Date: 2026-12-23
+- Date: 2026-12-22
 - Author: Giuseppe Trisciuoglio
 - Issue: [#109](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/109)
 - Related: [ADR 0012](0012-program-and-pattern-operands.md), [ADR 0016](0016-cd-tracking.md), issue #12, issue #61
@@ -19,53 +19,58 @@ inline program text has had a string-literal scan since
 
 ## Decision
 
-When every executor on the command line is a Python, Node, Ruby or Perl
-interpreter reading its program from stdin (`python3 -`, `node -`, `ruby -`,
-`perl -`), the heredoc body is passed to a program-body callback with the
-interpreter's language, and the body is scanned with `extractProgramLiterals` —
-the same scan used for `python -c` and `node -e`. The workdir guard checks each
-literal with `checkProgramLiteral` (outside path literals and literals holding
-a command line); the destructive-command checker analyzes as a command every
-literal that contains a command line, so `os.system("rm -rf /etc")` in a body
-stays blocked.
+The literal scan is used only for a simple program body. In doubt the body keeps
+the shell analysis. `simpleProgramLiterals` takes the decision once, for both
+guards.
 
-The shell analysis of the body is kept in every case where the body is not
-plain, unexpanded program source:
+A body is simple when all of these hold:
 
-- The executor is not in stdin mode (`python3 <<'PY'` without `-`), is another
-  interpreter family (awk reads the body as data), or a shell, `ssh`, `eval` or
-  any other executor appears on the command line (`python3 - <<'EOF' | bash`).
-- The delimiter is unquoted and the body contains `$`, a backtick or a
-  backslash: the shell expands those before the interpreter sees the text, so
-  the expansion must be analyzed as shell (`print($(rm -rf /etc))` in an
-  unquoted body stays blocked). An unquoted delimiter with a body free of
-  expansions still gets the literal scan.
-- The literal scan hits an unterminated literal (for example a quote inside a
-  JavaScript regex literal desynchronising the scan): the whole body falls back
-  to the shell analysis, as `python -c` already does at the token level.
+- Every executor on the command line is a Python, Node, Ruby or Perl
+  interpreter reading its program from stdin (`python3 -`, `node -`, `ruby -`,
+  `perl -`). Without `-`, or with a shell, `ssh`, `eval` or any other executor,
+  the body keeps the shell analysis.
+- With an unquoted delimiter, the body has no `$`, backtick or backslash, which
+  the shell would expand before the interpreter reads it.
+- It has no process-running construct: `system`, `popen`, `readpipe`,
+  `subprocess`, `spawn`, `exec` and its variants, `child_process`, `Open3`,
+  `pty`, `fork`, `eval`; for Ruby and Perl also backticks, `%x`, `qx` and a pipe
+  open (a literal starting or ending with `|`). The words are matched anywhere
+  in the body, strings and comments included.
+- It has no comment that can desynchronise the scan: a Ruby or Perl `#`, or a
+  JavaScript `//` or `/*`, followed by a quote character. The match is textual,
+  so the same characters inside a string also count.
+- The literal scan finds no unterminated literal.
 
-JavaScript comments or regex literals that desynchronise the scan therefore
-keep the conservative fallback rather than a permissive result. Executor names
-elsewhere in the command (#114) and paths built at runtime (#105) remain out of
-scope.
+For a simple body the workdir guard checks each literal with
+`checkProgramLiteral`, the scan used for `python -c` and `node -e`. The
+destructive-command checker has nothing to analyze, because the body runs no
+command.
+
+For a stdin program that runs processes the checker also analyzes as a command
+every literal holding whitespace and a `/`, on top of the shell analysis: the
+shell analysis alone never reads the string in `os.system("rm -rf /etc")`.
+
+Executor names elsewhere in the command (#114) and paths built at runtime (#105)
+remain out of scope.
 
 ## Consequences
 
 Both reproductions of the issue (`Path.cwd() / 'notes.md'` and `# find the
-edge`) are allowed by `checkCommand` and `checkCommandWorkdir`, matching the
-behavior of the equivalent `-c` forms. Real risks keep their coverage: outside
-paths in string literals of the body are blocked by the workdir guard, command
-lines inside literals are blocked by the checker, shell heredocs and pipes into
-a shell stay blocked.
+edge`) are allowed by `checkCommand` and `checkCommandWorkdir`. Text held in a
+string (`s = "git push --force origin feature/x"`) is not read as a command.
 
-The stdin-mode requirement (`-`) makes `python3 <<'PY'` stricter than
-`python3 - <<'PY'` for bare code words such as `rm /etc/passwd`, which a
-program scan would allow just like `python3 -c "rm /etc/passwd"` already does.
-The stricter reading stays until the stdin-program detection can distinguish
-interpreter stdin bodies more precisely without changing existing expectations.
+The accepted cost: a script that runs processes, or has a quoted comment as
+above, keeps the false positives of the shell analysis.
+
+The lists are textual. A process started through a name built at runtime or a
+third-party helper is not recognised, and a JavaScript regex literal or a Ruby
+or Perl string form unknown to the scan can still hide code from it.
+
+Without `-`, `python3 <<'PY'` stays stricter than `python3 - <<'PY'` for bare
+code words such as `rm /etc/passwd`.
 
 ## Verification
 
 `npm run test:heredoc` and `npm run test:workdir-guard` cover the reproductions,
-the outside-path and `os.system` blocks, the shell-executor and unquoted
-delimiter fallbacks, and the existing `python3 <<'PY'` expectation.
+the outside-path blocks, each fallback and the existing `python3 <<'PY'`
+expectation.
