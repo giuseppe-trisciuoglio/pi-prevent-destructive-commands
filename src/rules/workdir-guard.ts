@@ -925,8 +925,11 @@ const DIRECTORY_COMMANDS: ReadonlySet<string> = new Set([
 	"rsync", "make", "chown", "chgrp", "chmod", "mount", "open", "code",
 ]);
 
+const COMMAND_RUNNERS: ReadonlySet<string> = new Set(["doas", "busybox", "chroot"]);
+
 function isKnownCommandWord(word: string): boolean {
 	return (
+		COMMAND_RUNNERS.has(word) ||
 		DIRECTORY_COMMANDS.has(word) ||
 		FILE_READING_COMMANDS.has(word) ||
 		PATH_SENSITIVE_COMMANDS.has(word) ||

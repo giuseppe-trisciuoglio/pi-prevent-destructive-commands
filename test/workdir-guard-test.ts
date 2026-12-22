@@ -1216,6 +1216,9 @@ case_(". ./x; echo \"cat /etc/passwd\"", true, "a sourced file disqualifies pros
 case_("ls . && echo \"done / see notes\"", false, "a dot operand is not the source builtin");
 case_("A=1 B=2 echo \"a / b\"", false, "several assignments before echo");
 case_("(echo \"a / b\")", false, "a plain subshell does not capture output");
+case_("nix-shell --run \"doas rm -rf / x\"", true, "a string starting with doas is not prose");
+case_("nix-shell --run \"busybox rm -rf / x\"", true, "a string starting with busybox is not prose");
+case_("nix-shell --run \"chroot jail rm -rf / x\"", true, "a string starting with chroot is not prose");
 
 if (failed > 0) {
 	console.error(`\n${failed} test(s) failed`);

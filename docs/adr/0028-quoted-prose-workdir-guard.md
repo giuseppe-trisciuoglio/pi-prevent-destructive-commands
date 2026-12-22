@@ -32,7 +32,9 @@ Two rules apply to a quoted argument with whitespace in the generic branch of
    implemented by removing lone-slash words before the nested analysis — when
    the first word of the string is not a known command (shell builtin, file,
    delete, wrapper or interpreter command of `src/config.ts`, directory
-   commands such as `ls`, `tar` or `make`, plus classified text tools) and
+   commands such as `ls`, `tar` or `make`, the command runners `doas`,
+   `busybox` and `chroot`, plus classified text tools; assignments, `!`,
+   quotes and backslashes do not hide it) and
    the string contains no shell structure (`;`, `&`, `|`, `(`, `)`, `<`, `>`,
    `{`, `}` or a newline), so a second command inside the string is never
    prose. `notify-cli send agent-1 "done / see notes"` is allowed;
@@ -43,22 +45,26 @@ Two rules apply to a quoted argument with whitespace in the generic branch of
 No exemption of either rule applies when:
 
 - the argument contains a shell expansion (`isExpandableToken`, `$NAME`,
-  backtick);
+  `${`, `$(`, backtick), or an earlier word of the line is expandable;
+- the string is analysed at a nested level (inside `bash -c '...'` and the
+  like), where the outer pipe, redirect or shell is no longer visible;
 - the simple command also contains a string executor command
   (`STRING_EXECUTOR_COMMANDS` in `src/config.ts`: shells, `eval`, `ssh`,
   `watch`, `xargs`, `parallel`, `su`, `find`, `docker`, `kubectl`, `npx`,
   `tmux`, `script`, ...), or `echo`/`printf`/`gh` is not at the start of the
   simple command (after assignments);
 - the output of the command goes through a pipe, is redirected to a file, or
-  is captured by a substitution;
-- a shell, `eval`, `source` or `.` runs anywhere on the command line;
+  is captured by `$(...)` or `<(...)` (a plain subshell does not capture);
+- a shell, `eval`, `source` or `.` runs anywhere on the command line (`.` as
+  an operand, as in `ls .`, does not count);
 - `alias`, `unalias`, `function` or a function definition (`(` directly
   followed by `)`) appears anywhere on the command line, so
   `alias echo=eval; echo "cat /etc/passwd"` stays blocked.
 
 The `gh` text options are compared exactly (`-b`, `--body`, `--body=` with the
 value attached by the tokenizer); an option sharing only the first letter is
-not a text option. The argument is judged as a whole shell word
+not a text option. `-d` is not a text option on `gh release`, where it is the
+boolean `--draft` and the next word is an asset to upload. The argument is judged as a whole shell word
 (`joinedWord`); the fallback analysis is the untouched nested analysis of
 main (`checkNested(token)`).
 
@@ -82,7 +88,23 @@ unchanged, and the rules only skip checks inside the whitespace branch.
 - `foo "a; ls / x"`, `foo "x && cat / y"`, `foo "a | cat / y"` and
   `alias echo=eval; echo "cat /etc/passwd"` stay blocked.
 
+### Known limits
+
+These were blocked before and are now allowed:
+
+- `exec > run.sh; echo "cat /etc/passwd"; ./run.sh`: the redirect set by
+  `exec` is not tracked.
+- `printf -v cmd "cat /etc/passwd"; $cmd`: `-v` stores the text in a variable.
+- `enable -n echo; echo "cat /etc/passwd"`, with a different `echo` on `PATH`.
+- A string whose first word is not a known command but runs what follows it
+  (for example `ncdu`), when its only path outside the boundary is a lone `/`.
+
 ### Remaining false positives
+
+Also still blocked, as before this change: prose when a later command on the
+same line has a pipe or redirect (`echo "a / b"; ls 2>/dev/null`), `echo` after
+`then`, `do` or `{`, `echo "a / b" >&2`, and shell names used as operands
+(`which bash && echo "a / b"`).
 
 Prose passed as a quoted argument to a command outside rules 1 and 2's text
 case is still blocked when it contains an absolute path
