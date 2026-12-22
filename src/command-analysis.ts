@@ -161,8 +161,13 @@ export function shellCommandScript(tokens: readonly string[], index: number): st
 	let cursor = index + 1;
 	while (cursor < tokens.length) {
 		const token = tokens[cursor]!;
-		if (token === "-c" && cursor + 1 < tokens.length) {
-			return tokens[cursor + 1]!;
+		if (/^-[A-Za-z]*c[A-Za-z]*$/.test(token) && cursor + 1 < tokens.length) {
+			const script = tokens[cursor + 1] === "--" ? cursor + 2 : cursor + 1;
+			return tokens[script];
+		}
+		if (/^-[A-Za-z]*[oO]$/.test(token)) {
+			cursor += 2;
+			continue;
 		}
 		if (token.startsWith("-")) {
 			cursor++;
