@@ -32,7 +32,7 @@ import {
 	parseCdOperands,
 } from "../cwd-tracking";
 import { hasBraceList, hasGlobMagic, hasShellVariable } from "./glob";
-import { isExpandableToken, isGluedToPrevious, joinedWord, resetExpandableTokens, sliceTokens } from "../tokenizer";
+import { hasUncertainOperators, isExpandableToken, isGluedToPrevious, joinedWord, resetExpandableTokens, sliceTokens } from "../tokenizer";
 import { classifyProgramOperands, extractProgramLiterals, isClassifiedToolCommand, interpreterLanguage, RUNS_CD, type ProgramLanguage } from "./program-operands";
 import { collectSqlInlineInputs } from "./data-store";
 import { isAbsolute } from "node:path";
@@ -989,7 +989,7 @@ function hasExecutedLineShell(tokens: readonly string[]): boolean {
 const ANY_REDIRECT_OPERATORS: ReadonlySet<string> = new Set([">", ">>", "<", "<<", "2>", "2>>"]);
 
 function hasExecRedirect(tokens: readonly string[]): boolean {
-	const hasExec = tokens.some((token, index) => token === "exec" && runsAsLineCommand(tokens, index));
+	const hasExec = tokens.some((token, index) => token === "exec" && !isRedirectTarget(tokens, index) && isCommandPosition(tokens, index));
 	return hasExec && tokens.some((token) => ANY_REDIRECT_OPERATORS.has(token));
 }
 
@@ -1109,10 +1109,20 @@ function textCommandOutputEnd(tokens: readonly string[], start: number): number 
 		const redirectAmpersand = token === "&" && (
 			tokens[end + 1] === ">" ||
 			tokens[end + 1] === ">>" ||
-			WRITE_REDIRECT_OPERATORS.has(tokens[end - 1] ?? "")
+			WRITE_REDIRECT_OPERATORS.has(tokens[end - 1] ?? "") ||
+			tokens[end - 1] === "<"
 		);
 		if (redirectAmpersand) {
 			end++;
+			continue;
+		}
+		if (token === "(" && end > start) {
+			let depth = 0;
+			do {
+				if (tokens[end] === "(") depth++;
+				else if (tokens[end] === ")") depth--;
+				end++;
+			} while (end < tokens.length && depth > 0);
 			continue;
 		}
 		if (COMMAND_SEPARATORS.has(token)) break;
@@ -1122,6 +1132,7 @@ function textCommandOutputEnd(tokens: readonly string[], start: number): number 
 }
 
 function textOutputIsCaptured(tokens: readonly string[], start: number, target: number): boolean {
+	if (hasUncertainOperators(tokens) || tokens.some((token) => token.includes("`") && token.split("`").length % 2 === 0)) return true;
 	const constructs = enclosingTextConstructs(tokens, target);
 	if (constructs === null) return true;
 	const state: TextOutputState = { captured: false, stdoutToStderr: false, stderrToFile: false };
