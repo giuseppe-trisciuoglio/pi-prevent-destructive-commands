@@ -778,6 +778,30 @@ case_(`node --eval='fs.readFileSync("'/etc/passwd'")'`, true, "program spliced f
 case_("rg --glob='*'.ts '/api/' src", false, "joined attached glob value, pattern still allowed");
 case_("rg --ignore-file=''.ignore foo src", false, "joined attached relative value inside cwd");
 
+case_("cat > a.md <<EOF\nBuilt on $(date)\nEOF", false, "a harmless command substitution runs in an unquoted body");
+case_("cat > a.md <<EOF\n$(git rev-parse HEAD)\nEOF", false, "a harmless git substitution is allowed");
+case_("cat > a.md <<EOF\n`npm test`\nEOF", false, "a harmless backtick substitution is allowed");
+case_("cat > a.md <<EOF\n\\$(rm -rf /etc)\nEOF", false, "an escaped dollar substitution is literal");
+case_("cat > a.md <<EOF\n\\`rm -rf /etc\\`\nEOF", false, "escaped backticks are literal");
+case_("cat > a.md <<EOF\n$((10 / 2))\nEOF", false, "arithmetic expansion is not command substitution");
+case_("cat > a.md <<EOF\nsee /etc/hosts\nEOF", false, "an outside path outside a substitution stays data");
+case_("cat > a.md <<EOF\n$HOME/x\nEOF", false, "a plain variable stays data");
+case_("cat > a.md <<'EOF'\n$(rm -rf /etc)\n`rm -rf /etc`\nEOF", false, "a quoted delimiter makes every substitution literal");
+case_("cat > a.md <<EOF\n$(rm -rf /etc\nEOF", false, "an unterminated dollar substitution keeps the previous verdict");
+case_("cat > a.md <<EOF\n`rm -rf /etc\nEOF", false, "an unterminated backtick substitution keeps the previous verdict");
+case_("git commit -F - <<EOF\nOrdinary commit prose.\nEOF", false, "ordinary commit prose remains data");
+case_("gh pr create --body-file - <<EOF\nOrdinary pull request prose.\nEOF", false, "ordinary pull request prose remains data");
+case_("cat > a.md <<EOF\n$(rm -rf /etc)\nEOF", true, "a destructive dollar substitution in data is blocked");
+case_("cat <<EOF\n`rm -rf /etc`\nEOF", true, "a destructive backtick substitution is blocked without an output file");
+case_("cat > a.md <<EOF\n${X:-$(rm -rf /etc)}\nEOF", true, "a substitution nested in parameter expansion is blocked");
+case_("cat > a.md <<EOF\n$(cat \"/etc/passwd\")\nEOF", true, "an outside read in a substitution is blocked");
+case_("cat > a.md <<EOF\n$(echo \")\"; rm -rf /etc)\nEOF", true, "a quoted parenthesis does not terminate the substitution");
+case_("cat > a.md <<EOF\n$((1 + $(cat /etc/passwd)))\nEOF", true, "a substitution nested in arithmetic expansion is blocked");
+case_("cat > a.md <<EOF\n'$(rm -rf /etc)'\nEOF", true, "quotes in the data body do not suppress expansion");
+case_("cat <<A <<B\nplain text\nA\n$(rm -rf /etc)\nB", true, "a substitution in the second heredoc is blocked");
+case_("psql <<EOF\nSELECT 1; $(rm -rf /etc)\nEOF", true, "a substitution in a SQL heredoc remains checked");
+case_("python3 - <<EOF\nprint($(rm -rf /etc))\nEOF", true, "a substitution in an interpreter heredoc remains checked");
+
 case_(`python3 - <<'PY'
 from pathlib import Path
 root = Path.cwd() / 'notes.md'

@@ -106,6 +106,7 @@ export function analyzeHeredocCommand(
 	const result = analyzeTokens(lineTokens);
 	if (result.dangerous) return result;
 
+	const shellAnalyzedBodies = new Set<number>();
 	const dataHeredoc = extraction.bodies.length === 1
 		? plainDataHeredoc(lineTokens, extraction.bodies[0]!, extraction.expands[0]!)
 		: null;
@@ -115,6 +116,7 @@ export function analyzeHeredocCommand(
 		const passesLiteralScan = dataHeredoc.language === null
 			|| (literals !== null && !analyzeProgramLiterals(literals).dangerous);
 		const bodyResult = passesLiteralScan ? SAFE : analyzeBody(body);
+		if (!passesLiteralScan) shellAnalyzedBodies.add(0);
 		if (bodyResult.dangerous) return bodyResult;
 	} else if (extraction.bodies.length > 0 && lineTokens.some((token) => HEREDOC_EXECUTOR_COMMANDS.has(token))) {
 		const programLanguage = stdinProgramLanguage(lineTokens);
@@ -124,6 +126,7 @@ export function analyzeHeredocCommand(
 			const literals = programLanguage === null || expanded ? null : simpleProgramLiterals(body, programLanguage);
 			const passesLiteralScan = literals !== null && !analyzeProgramLiterals(literals).dangerous;
 			const bodyResult = passesLiteralScan ? SAFE : analyzeBody(body);
+			if (!passesLiteralScan) shellAnalyzedBodies.add(index);
 			if (bodyResult.dangerous) return bodyResult;
 		}
 	}
@@ -135,7 +138,109 @@ export function analyzeHeredocCommand(
 		}
 	}
 
+	for (let index = 0; index < extraction.bodies.length; index++) {
+		if (!extraction.expands[index] || shellAnalyzedBodies.has(index)) continue;
+		for (const substitution of heredocSubstitutions(extraction.bodies[index]!)) {
+			const substitutionResult = analyzeBody(substitution);
+			if (substitutionResult.dangerous) return substitutionResult;
+		}
+	}
+
 	return result;
+}
+
+function heredocSubstitutions(body: string): string[] {
+	const substitutions: string[] = [];
+	let index = 0;
+	while (index < body.length) {
+		if (body[index] === "\\") {
+			index += index + 1 < body.length ? 2 : 1;
+			continue;
+		}
+		if (body[index] === "$" && body[index + 1] === "(") {
+			if (body[index + 2] === "(") {
+				index += 2;
+				continue;
+			}
+			const end = parenthesizedSubstitutionEnd(body, index + 2);
+			if (end === null) break;
+			substitutions.push(body.slice(index + 2, end - 1));
+			index = end;
+			continue;
+		}
+		if (body[index] === "`") {
+			const end = backtickSubstitutionEnd(body, index + 1);
+			if (end === null) break;
+			substitutions.push(body.slice(index + 1, end));
+			index = end + 1;
+			continue;
+		}
+		index++;
+	}
+	return substitutions;
+}
+
+function parenthesizedSubstitutionEnd(body: string, start: number): number | null {
+	let depth = 1;
+	let quote: "'" | '"' | null = null;
+	let index = start;
+	while (index < body.length) {
+		const character = body[index]!;
+		if (quote !== null) {
+			if (quote !== "'" && character === "\\") {
+				index += index + 1 < body.length ? 2 : 1;
+				continue;
+			}
+			if (character === quote) {
+				quote = null;
+				index++;
+				continue;
+			}
+			if (quote === '"' && character === "`") {
+				const end = backtickSubstitutionEnd(body, index + 1);
+				if (end === null) return null;
+				index = end + 1;
+				continue;
+			}
+			index++;
+			continue;
+		}
+		if (character === "\\") {
+			index += index + 1 < body.length ? 2 : 1;
+			continue;
+		}
+		if (character === "'" || character === '"') {
+			quote = character;
+			index++;
+			continue;
+		}
+		if (character === "`") {
+			const end = backtickSubstitutionEnd(body, index + 1);
+			if (end === null) return null;
+			index = end + 1;
+			continue;
+		}
+		if (character === "(") depth++;
+		if (character === ")") {
+			depth--;
+			if (depth === 0) return index + 1;
+		}
+		index++;
+	}
+	return null;
+}
+
+function backtickSubstitutionEnd(body: string, start: number): number | null {
+	let index = start;
+	while (index < body.length) {
+		if (body[index] === "\\") {
+			index += index + 1 < body.length ? 2 : 1;
+			continue;
+		}
+		if (body[index] === "`") return index;
+		index++;
+	}
+	return null;
 }
 
 interface PlainDataHeredoc {

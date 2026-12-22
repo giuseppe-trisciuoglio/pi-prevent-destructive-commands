@@ -41,6 +41,106 @@ EOF`,
 		note: "empty body",
 	},
 	{
+		command: "cat > a.md <<EOF\nBuilt on $(date)\nEOF",
+		expectBlocked: false,
+		note: "a harmless command substitution runs in an unquoted body",
+	},
+	{
+		command: "cat > a.md <<EOF\n$(git rev-parse HEAD)\nEOF",
+		expectBlocked: false,
+		note: "a harmless git substitution is allowed",
+	},
+	{
+		command: "cat > a.md <<EOF\n`npm test`\nEOF",
+		expectBlocked: false,
+		note: "a harmless backtick substitution is allowed",
+	},
+	{
+		command: "cat > a.md <<EOF\n\\$(rm -rf /etc)\nEOF",
+		expectBlocked: false,
+		note: "an escaped dollar substitution is literal",
+	},
+	{
+		command: "cat > a.md <<EOF\n\\`rm -rf /etc\\`\nEOF",
+		expectBlocked: false,
+		note: "escaped backticks are literal",
+	},
+	{
+		command: "cat > a.md <<EOF\n$((10 / 2))\nEOF",
+		expectBlocked: false,
+		note: "arithmetic expansion is not command substitution",
+	},
+	{
+		command: "cat > a.md <<EOF\nsee /etc/hosts\nEOF",
+		expectBlocked: false,
+		note: "an outside path outside a substitution stays data",
+	},
+	{
+		command: "cat > a.md <<EOF\n$HOME/x\nEOF",
+		expectBlocked: false,
+		note: "a plain variable stays data",
+	},
+	{
+		command: "cat > a.md <<'EOF'\n$(rm -rf /etc)\n`rm -rf /etc`\nEOF",
+		expectBlocked: false,
+		note: "a quoted delimiter makes every substitution literal",
+	},
+	{
+		command: "cat > a.md <<EOF\n$(rm -rf /etc\nEOF",
+		expectBlocked: false,
+		note: "an unterminated dollar substitution keeps the previous verdict",
+	},
+	{
+		command: "cat > a.md <<EOF\n`rm -rf /etc\nEOF",
+		expectBlocked: false,
+		note: "an unterminated backtick substitution keeps the previous verdict",
+	},
+	{
+		command: "gh pr create --body-file - <<EOF\nOrdinary pull request prose.\nEOF",
+		expectBlocked: false,
+		note: "ordinary pull request prose remains data",
+	},
+	{
+		command: "cat > a.md <<EOF\n$(rm -rf /etc)\nEOF",
+		expectBlocked: true,
+		note: "a destructive dollar substitution in data is blocked",
+	},
+	{
+		command: "cat <<EOF\n`rm -rf /etc`\nEOF",
+		expectBlocked: true,
+		note: "a destructive backtick substitution is blocked without an output file",
+	},
+	{
+		command: "cat > a.md <<EOF\n${X:-$(rm -rf /etc)}\nEOF",
+		expectBlocked: true,
+		note: "a substitution nested in parameter expansion is blocked",
+	},
+	{
+		command: "cat > a.md <<EOF\n$(echo \")\"; rm -rf /etc)\nEOF",
+		expectBlocked: true,
+		note: "a quoted parenthesis does not terminate the substitution",
+	},
+	{
+		command: "cat > a.md <<EOF\n'$(rm -rf /etc)'\nEOF",
+		expectBlocked: true,
+		note: "quotes in the data body do not suppress expansion",
+	},
+	{
+		command: "cat <<A <<B\nplain text\nA\n$(rm -rf /etc)\nB",
+		expectBlocked: true,
+		note: "a substitution in the second heredoc is blocked",
+	},
+	{
+		command: "psql <<EOF\nSELECT 1; $(rm -rf /etc)\nEOF",
+		expectBlocked: true,
+		note: "a substitution in a SQL heredoc remains checked",
+	},
+	{
+		command: "python3 - <<EOF\nprint($(rm -rf /etc))\nEOF",
+		expectBlocked: true,
+		note: "a substitution in an interpreter heredoc remains checked",
+	},
+	{
 		command: `cat <<- 'EOF'
 	testo del **file** con tab
 	EOF`,
@@ -352,3 +452,12 @@ EOF
 ];
 
 runCheckCases(cases, (command) => checkCommand(command, CWD), (command) => command.split("\n")[0]);
+runCheckCases(
+	[{
+		command: "git commit -F - <<EOF\nOrdinary commit prose.\nEOF",
+		expectBlocked: false,
+		note: "ordinary commit prose remains data when the independent git commit guard is off",
+	}],
+	(command) => checkCommand(command, CWD, 0, CWD, { gitGuardsEnabled: false }),
+	(command) => command.split("\n")[0],
+);
