@@ -767,7 +767,12 @@ function tarCreatesArchive(tokens: readonly string[], head: number): boolean {
 	return false;
 }
 
-function attachedPathOptionVerdict(tokens: readonly string[], index: number): { value: string; access: WorkdirAccess; directory: boolean } | null {
+function clusterPathOption(tokens: readonly string[], index: number): {
+	position: number;
+	goOption: boolean;
+	access: WorkdirAccess;
+	directory: boolean;
+} | null {
 	if (isGluedToPrevious(tokens, index)) return null;
 	const token = tokens[index]!;
 	if (!token.startsWith("-") || token.startsWith("--")) return null;
@@ -787,11 +792,31 @@ function attachedPathOptionVerdict(tokens: readonly string[], index: number): { 
 	const option = token[position];
 	const access = option === undefined ? undefined : spec.options.get(option);
 	if (option === undefined || access === undefined) return null;
-	const attached = token.slice(position + 1);
-	const value = head.word === "go" ? attached.replace(/^=/, "") : attached;
+	const archiveMode = spec.archiveModes === true && tarCreatesArchive(tokens, head.index);
+	return {
+		position,
+		goOption: head.word === "go",
+		access: archiveMode ? "redirect" : access,
+		directory: spec.directories?.includes(option) === true,
+	};
+}
+
+function attachedPathOptionVerdict(tokens: readonly string[], index: number): { value: string; access: WorkdirAccess; directory: boolean } | null {
+	const cluster = clusterPathOption(tokens, index);
+	if (cluster === null) return null;
+	const attached = tokens[index]!.slice(cluster.position + 1);
+	const value = cluster.goOption ? attached.replace(/^=/, "") : attached;
 	if (value === "") return null;
-	if (spec.archiveModes === true && tarCreatesArchive(tokens, head.index)) return { value, access: "redirect", directory: false };
-	return { value, access, directory: spec.directories?.includes(option) === true };
+	return { value, access: cluster.access, directory: cluster.directory };
+}
+
+function separateWordPathOption(tokens: readonly string[], index: number): { access: WorkdirAccess; directory: boolean } | null {
+	const cluster = clusterPathOption(tokens, index);
+	if (cluster === null) return null;
+	if (tokens[index]!.slice(cluster.position + 1) !== "") return null;
+	const next = tokens[index + 1];
+	if (next === undefined || SHELL_OPERATORS.has(next)) return null;
+	return { access: cluster.access, directory: cluster.directory };
 }
 
 function addPositionals(
@@ -815,10 +840,12 @@ function collectWriteTargetIndices(tokens: string[]): {
 	writeTargets: Set<number>;
 	redirectTargets: Set<number>;
 	outputOptionTargets: Set<number>;
+	clusterOptionTargets: Map<number, { access: WorkdirAccess; directory: boolean }>;
 } {
 	const writeTargets = new Set<number>();
 	const redirectTargets = new Set<number>();
 	const outputOptionTargets = new Set<number>();
+	const clusterOptionTargets = new Map<number, { access: WorkdirAccess; directory: boolean }>();
 
 	for (let i = 0; i < tokens.length; i++) {
 		const token = tokens[i]!;
@@ -837,6 +864,9 @@ function collectWriteTargetIndices(tokens: string[]): {
 			if (next && !SHELL_OPERATORS.has(next)) outputOptionTargets.add(i + 1);
 			continue;
 		}
+
+		const separate = separateWordPathOption(tokens, i);
+		if (separate !== null && !clusterOptionTargets.has(i + 1)) clusterOptionTargets.set(i + 1, separate);
 
 		if (PATH_SENSITIVE_COMMANDS.has(token)) {
 			addPositionals(tokens, i + 1, writeTargets, "all");
@@ -863,7 +893,7 @@ function collectWriteTargetIndices(tokens: string[]): {
 		}
 	}
 
-	return { writeTargets, redirectTargets, outputOptionTargets };
+	return { writeTargets, redirectTargets, outputOptionTargets, clusterOptionTargets };
 }
 
 /** The program text of a token, without an attached option prefix (`--eval=`, `-e`). */
@@ -1530,7 +1560,7 @@ function checkCommandTokens(
 		);
 	}
 
-	const { writeTargets, redirectTargets, outputOptionTargets } = collectWriteTargetIndices(tokens);
+	const { writeTargets, redirectTargets, outputOptionTargets, clusterOptionTargets } = collectWriteTargetIndices(tokens);
 	const gitMessageIndices = collectGitMessageIndices(tokens);
 	const { endpointIndices, atFilePaths } = collectApiEndpointIndices(tokens);
 	const depotSpecIndices = collectPerforceDepotSpecIndices(tokens);
@@ -1969,6 +1999,12 @@ function checkCommandTokens(
 			(token === "{}" || token === "--replace={}") &&
 			(allowXargsPlaceholders || xargsPlaceholderIndices.has(i));
 		if (allowedFindPlaceholder || allowedXargsPlaceholder) continue;
+
+		const clusterOption = clusterOptionTargets.get(i);
+		if (clusterOption !== undefined) {
+			const r = checkPath(clusterOption.directory ? `${token}/` : token, clusterOption.access);
+			if (!r.dangerous) continue;
+		}
 
 		// A write target is a path even when it has no `/` (`mv .git x`, `dd of=.git/index`): the
 		// VCS metadata protection must see it. `of=` is dd's operand prefix, not part of the path.
