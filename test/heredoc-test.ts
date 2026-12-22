@@ -489,6 +489,96 @@ EOF
 		expectBlocked: true,
 		note: "grouping and a pipeline keep the legacy analysis",
 	},
+	{
+		command: "cat > a.md <<EOF\nv$(cut -d. -f1 <<< \"$V\")\n\n# Host $(rm -rf /etc)\nEOF",
+		expectBlocked: true,
+		note: "a here-string does not swallow a heading that follows",
+	},
+	{
+		command: "cat > a.md <<EOF\n$(echo $((1<<3)))\n# Host $(rm -rf /etc)\nEOF",
+		expectBlocked: true,
+		note: "a shift does not swallow a heading that follows",
+	},
+	{
+		command: "cat > a.md <<EOF\n$(echo in case)\n# Host $(rm -rf /etc)\nEOF",
+		expectBlocked: true,
+		note: "the word case as an argument does not swallow what follows",
+	},
+	{
+		command: "cat > a.md <<EOF\n$(echo \"$(git log -1 --format=\"%h # %s\")\"; rm -rf /etc)\nEOF",
+		expectBlocked: true,
+		note: "a hash inside nested double quotes is not a comment",
+	},
+	{
+		command: "cat > a.md <<EOF\n$(echo $(date)#x; rm -rf /etc)\nEOF",
+		expectBlocked: true,
+		note: "a hash glued to a substitution is not a comment",
+	},
+	{
+		command: "cat > a.md <<EOF\n$(echo a\\ #b; rm -rf /etc)\nEOF",
+		expectBlocked: true,
+		note: "a hash after an escaped space is not a comment",
+	},
+	{
+		command: "cat > a.md <<EOF\n$(echo $'it\\'s # '; rm -rf /etc)\nEOF",
+		expectBlocked: true,
+		note: "an ANSI-C quote keeps its escaped apostrophe",
+	},
+	{
+		command: "cat > a.md <<EOF\n$(echo ${V:- # }; rm -rf /etc)\nEOF",
+		expectBlocked: true,
+		note: "a hash inside a parameter expansion is not a comment",
+	},
+	{
+		command: "cat > a.md <<EOF\n$(echo \"${V:-don't}\"; rm -rf /etc)\nEOF",
+		expectBlocked: true,
+		note: "an apostrophe in a double-quoted expansion is literal",
+	},
+	{
+		command: "cat > a.md <<EOF\n$((echo a); rm -rf /etc)\nEOF",
+		expectBlocked: true,
+		note: "a subshell opening a substitution is not arithmetic",
+	},
+	{
+		command: "cat > a.md <<EOF\n`# don't\nrm -rf /etc`\nEOF",
+		expectBlocked: true,
+		note: "a comment in backticks is removed",
+	},
+	{
+		command: "cat > a.md <<EOF\nv$(cut -d. -f1 <<< \"$V\")\n\nEdit /etc/app.conf (optional)\nEOF",
+		expectBlocked: false,
+		note: "prose after a here-string stays data",
+	},
+	{
+		command: "cat > a.md <<EOF\n$(echo $((1 << 4)))\nsee /etc/hosts (y)\nEOF",
+		expectBlocked: false,
+		note: "prose after a shift stays data",
+	},
+	{
+		command: "cat > a.md <<EOF\n$(case \"$E\" in prod) echo p;; *) echo d;; esac)\n\nEdit /etc/app.conf (optional)\nEOF",
+		expectBlocked: false,
+		note: "prose after a case statement stays data",
+	},
+	{
+		command: "cat > a.md <<EOF\n$(cat <<'X'\nhello (x)\nX\n)\nsee /etc/hosts (y)\nEOF",
+		expectBlocked: false,
+		note: "prose after a nested heredoc stays data",
+	},
+	{
+		command: "python3 - <<EOF\nx = \"$(docker system prune -af)\"\nEOF",
+		expectBlocked: true,
+		note: "a quoted substitution is checked in python3 input",
+	},
+	{
+		command: "psql <<EOF\nx = \"$(docker system prune -af)\"\nEOF",
+		expectBlocked: true,
+		note: "a quoted substitution is checked in psql input",
+	},
+	{
+		command: "bash <<EOF\nx = \"$(docker system prune -af)\"\nEOF",
+		expectBlocked: true,
+		note: "a quoted substitution is checked in bash input",
+	},
 ];
 
 runCheckCases(cases, (command) => checkCommand(command, CWD), (command) => command.split("\n")[0]);

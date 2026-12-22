@@ -106,7 +106,6 @@ export function analyzeHeredocCommand(
 	const result = analyzeTokens(lineTokens);
 	if (result.dangerous) return result;
 
-	const shellAnalyzedBodies = new Set<number>();
 	const dataHeredoc = extraction.bodies.length === 1
 		? plainDataHeredoc(lineTokens, extraction.bodies[0]!, extraction.expands[0]!)
 		: null;
@@ -116,7 +115,6 @@ export function analyzeHeredocCommand(
 		const passesLiteralScan = dataHeredoc.language === null
 			|| (literals !== null && !analyzeProgramLiterals(literals).dangerous);
 		const bodyResult = passesLiteralScan ? SAFE : analyzeBody(body);
-		if (!passesLiteralScan) shellAnalyzedBodies.add(0);
 		if (bodyResult.dangerous) return bodyResult;
 	} else if (extraction.bodies.length > 0 && lineTokens.some((token) => HEREDOC_EXECUTOR_COMMANDS.has(token))) {
 		const programLanguage = stdinProgramLanguage(lineTokens);
@@ -126,7 +124,6 @@ export function analyzeHeredocCommand(
 			const literals = programLanguage === null || expanded ? null : simpleProgramLiterals(body, programLanguage);
 			const passesLiteralScan = literals !== null && !analyzeProgramLiterals(literals).dangerous;
 			const bodyResult = passesLiteralScan ? SAFE : analyzeBody(body);
-			if (!passesLiteralScan) shellAnalyzedBodies.add(index);
 			if (bodyResult.dangerous) return bodyResult;
 		}
 	}
@@ -139,7 +136,7 @@ export function analyzeHeredocCommand(
 	}
 
 	for (let index = 0; index < extraction.bodies.length; index++) {
-		if (!extraction.expands[index] || shellAnalyzedBodies.has(index)) continue;
+		if (!extraction.expands[index]) continue;
 		for (const substitution of heredocSubstitutions(extraction.bodies[index]!)) {
 			const substitutionResult = analyzeBody(substitution);
 			if (substitutionResult.dangerous) return substitutionResult;
@@ -149,250 +146,238 @@ export function analyzeHeredocCommand(
 	return result;
 }
 
+interface ScannedText {
+	end: number;
+	text: string;
+}
+
+const parenthesizedScans = new Map<string, Map<number, ScannedText | null>>();
+
 function heredocSubstitutions(body: string): string[] {
+	parenthesizedScans.clear();
 	const substitutions: string[] = [];
 	let index = 0;
 	while (index < body.length) {
 		if (body[index] === "\\") {
-			index += index + 1 < body.length ? 2 : 1;
+			index += 2;
 			continue;
 		}
-		if (body[index] === "$" && body[index + 1] === "(") {
-			if (body[index + 2] === "(") {
-				index += 2;
-				continue;
-			}
-			const end = parenthesizedSubstitutionEnd(body, index + 2);
-			if (end === null) break;
-			substitutions.push(withoutShellComments(body.slice(index + 2, end - 1)));
-			index = end;
+		if (body.startsWith("$((", index) && scanArithmetic(body, index + 3) !== null) {
+			index += 3;
 			continue;
 		}
-		if (body[index] === "`") {
-			const end = backtickSubstitutionEnd(body, index + 1);
-			if (end === null) break;
-			substitutions.push(body.slice(index + 1, end));
-			index = end + 1;
+		const isParenthesized = body.startsWith("$(", index);
+		if (!isParenthesized && body[index] !== "`") {
+			index++;
 			continue;
 		}
-		index++;
+		const scanned = isParenthesized ? scanParenthesized(body, index + 2) : scanBackticks(body, index + 1);
+		if (scanned === null) break;
+		substitutions.push(scanned.text);
+		index = scanned.end;
 	}
 	return substitutions;
 }
 
-function parenthesizedSubstitutionEnd(body: string, start: number): number | null {
-	let depth = 1;
-	let quote: "'" | '"' | null = null;
+function scanParenthesized(source: string, start: number): ScannedText | null {
+	const scans = parenthesizedScans.get(source) ?? new Map<number, ScannedText | null>();
+	parenthesizedScans.set(source, scans);
+	const known = scans.get(start);
+	if (known !== undefined) return known;
+	const scanned = scanCommand(source, start, true);
+	scans.set(start, scanned);
+	return scanned;
+}
+
+function scanCommand(source: string, start: number, parenthesized: boolean): ScannedText | null {
+	const openCases: number[] = [];
+	const heredocs: { delimiter: string; stripTabs: boolean }[] = [];
+	let text = "";
+	let depth = 0;
 	let index = start;
-	while (index < body.length) {
-		const character = body[index]!;
-		if (quote !== null) {
-			if (quote !== "'" && character === "\\") {
-				index += index + 1 < body.length ? 2 : 1;
-				continue;
-			}
-			if (quote === '"' && character === "$" && body[index + 1] === "(" && body[index + 2] !== "(") {
-				const end = parenthesizedSubstitutionEnd(body, index + 2);
-				if (end === null) return null;
-				index = end;
-				continue;
-			}
-			if (quote === '"' && character === "$" && body[index + 1] === "{") {
-				const end = bracedExpansionEnd(body, index + 2);
-				if (end === null) return null;
-				index = end;
-				continue;
-			}
-			if (quote === '"' && character === "`") {
-				const end = backtickSubstitutionEnd(body, index + 1);
-				if (end === null) return null;
-				index = end + 1;
-				continue;
-			}
-			if (character === quote) {
-				quote = null;
-				index++;
-				continue;
-			}
-			index++;
-			continue;
-		}
+	let startsWord = true;
+	let startsCommand = true;
+	while (index < source.length) {
+		const character = source[index]!;
 		if (character === "\\") {
-			index += index + 1 < body.length ? 2 : 1;
+			const continuesLine = source[index + 1] === "\n";
+			text += source.slice(index, index + 2);
+			index += 2;
+			if (!continuesLine) startsWord = startsCommand = false;
 			continue;
 		}
-		if (character === "#" && startsShellWord(body, index, start)) {
-			const newline = body.indexOf("\n", index + 1);
-			index = newline < 0 ? body.length : newline + 1;
+		if (character === "#" && startsWord) {
+			while (index < source.length && source[index] !== "\n") index++;
 			continue;
 		}
-		if ((character === "<" && body[index + 1] === "<") || isCaseWord(body, index, start)) {
-			return lastParenthesizedSubstitutionEnd(body, start);
-		}
-		if (character === "$" && body[index + 1] === "{") {
-			const end = bracedExpansionEnd(body, index + 2);
-			if (end === null) return null;
-			index = end;
+		const nested = scanNested(source, index, false);
+		if (nested === null) return null;
+		if (nested !== undefined) {
+			text += nested.text;
+			index = nested.end;
+			startsWord = startsCommand = false;
 			continue;
 		}
-		if (character === "'" || character === '"') {
-			quote = character;
+		if (character === "\n") {
+			text += character;
 			index++;
+			for (const heredoc of heredocs.splice(0)) {
+				const end = nestedHeredocEnd(source, index, heredoc);
+				if (end === null) return null;
+				text += source.slice(index, end);
+				index = end;
+			}
+			startsWord = startsCommand = true;
 			continue;
 		}
-		if (character === "`") {
-			const end = backtickSubstitutionEnd(body, index + 1);
-			if (end === null) return null;
-			index = end + 1;
+		if (source.startsWith("<<<", index)) {
+			text += "<<<";
+			index += 3;
+			startsWord = true;
+			startsCommand = false;
 			continue;
+		}
+		if (source.startsWith("((", index) && startsCommand) {
+			const arithmetic = scanArithmetic(source, index + 2);
+			if (arithmetic !== null) {
+				text += `((${arithmetic.text}`;
+				index = arithmetic.end;
+				startsWord = true;
+				startsCommand = false;
+				continue;
+			}
+		}
+		const heredoc = /^<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([^\s;|&<>()'"`$\\]+))/.exec(source.slice(index, index + 200));
+		if (heredoc !== null) {
+			heredocs.push({ delimiter: heredoc[2] ?? heredoc[3] ?? heredoc[4]!, stripTabs: heredoc[1] === "-" });
+			text += heredoc[0];
+			index += heredoc[0].length;
+			startsWord = startsCommand = false;
+			continue;
+		}
+		if (startsWord) {
+			const word = /^[A-Za-z!{]+(?=[\s;|&<>()]|$)/.exec(source.slice(index, index + 20))?.[0];
+			if (word !== undefined) {
+				if (startsCommand && word === "case") openCases.push(depth);
+				if (startsCommand && word === "esac") openCases.pop();
+				text += word;
+				index += word.length;
+				startsWord = false;
+				startsCommand = startsCommand && COMMAND_PREFIX_WORDS.has(word);
+				continue;
+			}
 		}
 		if (character === "(") depth++;
-		if (character === ")") {
+		if (character === ")" && openCases.at(-1) !== depth) {
+			if (depth === 0 && parenthesized) return { end: index + 1, text };
 			depth--;
-			if (depth === 0) return index + 1;
 		}
+		text += character;
 		index++;
+		startsWord = /[\s;|&<>()]/.test(character);
+		startsCommand = /[;|&()]/.test(character) || (startsCommand && /\s/.test(character));
+	}
+	return parenthesized ? null : { end: index, text };
+}
+
+const COMMAND_PREFIX_WORDS: ReadonlySet<string> = new Set(["!", "{", "if", "then", "elif", "else", "while", "until", "do", "time"]);
+
+function scanNested(source: string, index: number, inDoubleQuotes: boolean): ScannedText | null | undefined {
+	const prefixed = (prefix: string, scanned: ScannedText | null): ScannedText | null =>
+		scanned === null ? null : { end: scanned.end, text: prefix + scanned.text };
+	if (source.startsWith("$((", index)) {
+		const arithmetic = scanArithmetic(source, index + 3);
+		if (arithmetic !== null) return prefixed("$((", arithmetic);
+	}
+	if (source.startsWith("$(", index)) {
+		const command = scanParenthesized(source, index + 2);
+		return command === null ? null : { end: command.end, text: `$(${command.text})` };
+	}
+	if (source.startsWith("${", index)) return prefixed("${", scanUntil(source, index + 2, "}", inDoubleQuotes));
+	if (source[index] === "`") {
+		const end = backtickEnd(source, index + 1);
+		return end === null ? null : { end, text: source.slice(index, end) };
+	}
+	if (inDoubleQuotes) return undefined;
+	if (source[index] === '"') return prefixed('"', scanUntil(source, index + 1, '"', true));
+	const isAnsiQuote = source.startsWith("$'", index);
+	if (!isAnsiQuote && source[index] !== "'") return undefined;
+	let end = index + (isAnsiQuote ? 2 : 1);
+	while (end < source.length && source[end] !== "'") end += isAnsiQuote && source[end] === "\\" ? 2 : 1;
+	if (end >= source.length) return null;
+	const quoted = source.slice(index, end + 1);
+	return { end: end + 1, text: isAnsiQuote ? `'${quoted.slice(2, -1).replaceAll("\\'", "")}'` : quoted };
+}
+
+function scanUntil(source: string, start: number, closing: '"' | "}", inDoubleQuotes: boolean): ScannedText | null {
+	let text = "";
+	let index = start;
+	while (index < source.length) {
+		const character = source[index]!;
+		if (character === closing) return { end: index + 1, text: text + character };
+		if (character === "\\") {
+			text += source.slice(index, index + 2);
+			index += 2;
+			continue;
+		}
+		const nested = closing === "}" && character === '"'
+			? scanNested(source, index, false)
+			: scanNested(source, index, inDoubleQuotes);
+		if (nested === null) return null;
+		text += nested?.text ?? character;
+		index = nested?.end ?? index + 1;
 	}
 	return null;
 }
 
-function withoutShellComments(command: string): string {
-	let result = "";
-	let quote: "'" | '"' | null = null;
-	let index = 0;
-	while (index < command.length) {
-		const character = command[index]!;
-		if (quote !== null) {
-			result += character;
-			if (quote !== "'" && character === "\\" && index + 1 < command.length) {
-				result += command[index + 1]!;
-				index += 2;
-				continue;
-			}
-			if (character === quote) quote = null;
-			index++;
-			continue;
-		}
-		if (character === "\\") {
-			result += character;
-			if (index + 1 < command.length) result += command[index + 1]!;
-			index += index + 1 < command.length ? 2 : 1;
-			continue;
-		}
-		if (character === "#" && startsShellWord(command, index, 0)) {
-			const newline = command.indexOf("\n", index + 1);
-			if (newline < 0) break;
-			result += "\n";
-			index = newline + 1;
-			continue;
-		}
-		if (character === "'" || character === '"') quote = character;
-		result += character;
-		index++;
-	}
-	return result;
-}
-
-function bracedExpansionEnd(body: string, start: number): number | null {
-	let depth = 1;
-	let quote: "'" | '"' | null = null;
+function scanArithmetic(source: string, start: number): ScannedText | null {
+	let text = "";
+	let depth = 0;
 	let index = start;
-	while (index < body.length) {
-		const character = body[index]!;
-		if (quote !== null) {
-			if (quote !== "'" && character === "\\") {
-				index += index + 1 < body.length ? 2 : 1;
-				continue;
-			}
-			if (quote === '"' && character === "$" && body[index + 1] === "(" && body[index + 2] !== "(") {
-				const end = parenthesizedSubstitutionEnd(body, index + 2);
-				if (end === null) return null;
-				index = end;
-				continue;
-			}
-			if (quote === '"' && character === "$" && body[index + 1] === "{") {
-				const end = bracedExpansionEnd(body, index + 2);
-				if (end === null) return null;
-				index = end;
-				continue;
-			}
-			if (quote === '"' && character === "`") {
-				const end = backtickSubstitutionEnd(body, index + 1);
-				if (end === null) return null;
-				index = end + 1;
-				continue;
-			}
-			if (character === quote) {
-				quote = null;
-				index++;
-				continue;
-			}
-			index++;
-			continue;
+	while (index < source.length) {
+		const character = source[index]!;
+		if (character === ")" && depth === 0) {
+			return source[index + 1] === ")" ? { end: index + 2, text: `${text}))` } : null;
 		}
 		if (character === "\\") {
-			index += index + 1 < body.length ? 2 : 1;
+			text += source.slice(index, index + 2);
+			index += 2;
 			continue;
 		}
-		if (character === "$" && body[index + 1] === "(" && body[index + 2] !== "(") {
-			const end = parenthesizedSubstitutionEnd(body, index + 2);
-			if (end === null) return null;
-			index = end;
-			continue;
-		}
-		if (character === "$" && body[index + 1] === "{") {
-			const end = bracedExpansionEnd(body, index + 2);
-			if (end === null) return null;
-			index = end;
-			continue;
-		}
-		if (character === "'" || character === '"') {
-			quote = character;
-			index++;
-			continue;
-		}
-		if (character === "`") {
-			const end = backtickSubstitutionEnd(body, index + 1);
-			if (end === null) return null;
-			index = end + 1;
-			continue;
-		}
-		if (character === "{") depth++;
-		if (character === "}") {
-			depth--;
-			if (depth === 0) return index + 1;
-		}
-		index++;
+		const nested = character === "'" ? undefined : scanNested(source, index, false);
+		if (nested === null) return null;
+		if (character === "(") depth++;
+		if (character === ")") depth--;
+		text += nested?.text ?? character;
+		index = nested?.end ?? index + 1;
 	}
 	return null;
 }
 
-function startsShellWord(body: string, index: number, start: number): boolean {
-	if (index === start) return true;
-	const previous = body[index - 1]!;
-	return /\s/.test(previous) || ";|&<>()".includes(previous);
-}
-
-function isCaseWord(body: string, index: number, start: number): boolean {
-	return body.startsWith("case", index)
-		&& startsShellWord(body, index, start)
-		&& (index + 4 === body.length || /[\s;|&<>()]/.test(body[index + 4]!));
-}
-
-function lastParenthesizedSubstitutionEnd(body: string, start: number): number | null {
-	const end = body.lastIndexOf(")");
-	return end >= start ? end + 1 : null;
-}
-
-function backtickSubstitutionEnd(body: string, start: number): number | null {
+function nestedHeredocEnd(source: string, start: number, heredoc: { delimiter: string; stripTabs: boolean }): number | null {
 	let index = start;
-	while (index < body.length) {
-		if (body[index] === "\\") {
-			index += index + 1 < body.length ? 2 : 1;
-			continue;
-		}
-		if (body[index] === "`") return index;
-		index++;
+	while (index < source.length) {
+		const newline = source.indexOf("\n", index);
+		const end = newline < 0 ? source.length : newline;
+		const line = source.slice(index, end);
+		if ((heredoc.stripTabs ? line.replace(/^\t+/, "") : line) === heredoc.delimiter) return end;
+		index = end + 1;
+	}
+	return null;
+}
+
+function scanBackticks(source: string, start: number): ScannedText | null {
+	const end = backtickEnd(source, start);
+	if (end === null) return null;
+	const command = source.slice(start, end - 1).replace(/\\([$`\\])/g, "$1");
+	return { end, text: scanCommand(command, 0, false)?.text ?? command };
+}
+
+function backtickEnd(source: string, start: number): number | null {
+	let index = start;
+	while (index < source.length) {
+		if (source[index] === "`") return index + 1;
+		index += source[index] === "\\" ? 2 : 1;
 	}
 	return null;
 }

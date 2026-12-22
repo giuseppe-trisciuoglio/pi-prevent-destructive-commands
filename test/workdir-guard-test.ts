@@ -1252,6 +1252,22 @@ case_("nix-shell --run \"doas rm -rf / x\"", true, "a string starting with doas 
 case_("nix-shell --run \"busybox rm -rf / x\"", true, "a string starting with busybox is not prose");
 case_("nix-shell --run \"chroot jail rm -rf / x\"", true, "a string starting with chroot is not prose");
 
+case_("cat > a.md <<EOF\nv$(cut -d. -f1 <<< \"$V\")\n\n# Host $(rm -rf /etc)\nEOF", true, "a here-string does not swallow a heading that follows");
+case_("cat > a.md <<EOF\n$(echo $((1<<3)))\n# Host $(rm -rf /etc)\nEOF", true, "a shift does not swallow a heading that follows");
+case_("cat > a.md <<EOF\n$(echo in case)\n# Host $(rm -rf /etc)\nEOF", true, "the word case as an argument does not swallow what follows");
+case_("cat > a.md <<EOF\n$(echo \"$(git log -1 --format=\"%h # %s\")\"; rm -rf /etc)\nEOF", true, "a hash inside nested double quotes is not a comment");
+case_("cat > a.md <<EOF\n$(echo $(date)#x; rm -rf /etc)\nEOF", true, "a hash glued to a substitution is not a comment");
+case_("cat > a.md <<EOF\n$(echo a\\ #b; rm -rf /etc)\nEOF", true, "a hash after an escaped space is not a comment");
+case_("cat > a.md <<EOF\n$(echo $'it\\'s # '; rm -rf /etc)\nEOF", true, "an ANSI-C quote keeps its escaped apostrophe");
+case_("cat > a.md <<EOF\n$(echo ${V:- # }; rm -rf /etc)\nEOF", true, "a hash inside a parameter expansion is not a comment");
+case_("cat > a.md <<EOF\n$(echo \"${V:-don't}\"; rm -rf /etc)\nEOF", true, "an apostrophe in a double-quoted expansion is literal");
+case_("cat > a.md <<EOF\n$((echo a); rm -rf /etc)\nEOF", true, "a subshell opening a substitution is not arithmetic");
+case_("cat > a.md <<EOF\n`# don't\nrm -rf /etc`\nEOF", true, "a comment in backticks is removed");
+case_("cat > a.md <<EOF\nv$(cut -d. -f1 <<< \"$V\")\n\nEdit /etc/app.conf (optional)\nEOF", false, "prose after a here-string stays data");
+case_("cat > a.md <<EOF\n$(echo $((1 << 4)))\nsee /etc/hosts (y)\nEOF", false, "prose after a shift stays data");
+case_("cat > a.md <<EOF\n$(case \"$E\" in prod) echo p;; *) echo d;; esac)\n\nEdit /etc/app.conf (optional)\nEOF", false, "prose after a case statement stays data");
+case_("cat > a.md <<EOF\n$(cat <<'X'\nhello (x)\nX\n)\nsee /etc/hosts (y)\nEOF", false, "prose after a nested heredoc stays data");
+
 if (failed > 0) {
 	console.error(`\n${failed} test(s) failed`);
 	process.exit(1);
