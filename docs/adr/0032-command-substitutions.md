@@ -30,13 +30,15 @@ follows shell syntax (quotes, comments, `${...}`, arithmetic, here-strings,
 
 Both guards extract the content of every `$(...)`, backtick, `<(...)` and
 `>(...)` substitution in the command text with that scanner, also inside
-double quotes and `${...}`, skipping single-quoted text, `$'...'`, comments,
-escaped characters and heredoc bodies. Each substitution is analysed as a
-command, one nesting level deeper, with the same rules it would get on its
-own; because a nested substitution is found by the analysis of its parent,
-extraction runs once per text. An unterminated substitution keeps the present
-verdict. When the block comes from a substitution, the reason says it was
-found in a command substitution.
+double quotes, `${...}` and arithmetic expansion `$((...))`, skipping
+single-quoted text, `$'...'`, comments, escaped characters and heredoc
+bodies. Each substitution is analysed as a command, one nesting level
+deeper, with the same rules it would get on its own; because a nested
+substitution is found by the analysis of its parent, extraction runs once
+per text. An unterminated substitution keeps the present verdict. When the
+block comes from a substitution, the reason says it was found in a command
+substitution, and the block carries a structured `kind` rather than relying
+on the reason wording.
 
 `checkCommand` also analyses the strings the workdir guard already knew:
 `eval` joins its words with spaces, `trap` runs its first operand, `su
@@ -48,10 +50,13 @@ cannot be resolved statically keeps its present verdict: `eval "$CMD"` stays
 allowed exactly like `bash -c "$CMD"`, and `eval "$(ssh-agent -s)"` analyses
 the substitution (allowed) without guessing its output.
 
-The tokenizer now drops shell comments (a `#` at the start of a word, outside
-`${...}` and not glued to a substitution), so `# use $(git reset --hard)` is
-allowed like the shell reads it, and a `$(...)` inside double quotes is read
-with its own inner quotes instead of ending at the first inner `"`.
+The tokenizer does not change. An earlier version of this change dropped
+shell comments and grouped `$(` inside double quotes in the tokenizer; that
+hid commands glued to a quoted segment (`echo "a"#b; git reset --hard`) and
+blocked everyday paths (`ls "$(dirname "$0")/x"`). The substitutions are
+found in the raw command text, so neither change is needed. A comment keeps
+the verdict of 1.8.0, and a path that contains a substitution keeps its
+verdict too: only the command inside the substitution is new.
 
 ## Consequences
 
@@ -71,9 +76,16 @@ with its own inner quotes instead of ending at the first inner `"`.
   `echo "\$(git reset --hard)"`, `echo "$((1 + 2))"`,
   `VERSION="$(git describe --tags)"`, `cd "$(git rev-parse --show-toplevel)/src"`,
   `eval "$(direnv hook bash)"`, `echo "$(ls -la | wc -l) files"` and
-  `# use $(git reset --hard)` keep their previous verdict.
-- `trap 'rm -f "$tmp"' EXIT` gets the verdict of `rm -f "$tmp"` alone, as the
-  plan requires.
+  `echo "$((1 + 2))"` keep their previous verdict, as do paths that merely
+  contain a substitution (`ls "$(dirname "$0")/x"`,
+  `source "$(dirname "$0")/x.sh"`, `cat "$(dirname "$0")/../a"`).
+  `# use $(git reset --hard)` also keeps its verdict from 1.8.0.
+- `trap 'rm -f "$tmp"' EXIT`, `trap 'rm -rf "$TMPDIR/x"' EXIT` and
+  `trap 'kill $PID' EXIT` keep their verdict from 1.8.0 (allowed): when the
+  only problem in a trap operand is a variable that cannot be resolved
+  statically, the block carries the structured `unresolved-variable` kind
+  and the operand keeps its present verdict. `trap "rm -rf /etc" EXIT` and
+  `trap "git reset --hard" EXIT` are blocked.
 - `echo 'run `git reset --hard` to undo'` stays allowed: a backtick inside
   single quotes is literal text.
 - `echo "text" | bash` stays out of scope.
