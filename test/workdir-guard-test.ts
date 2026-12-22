@@ -1471,10 +1471,12 @@ EOF
 	case_(`cat "$TMPDIR/../../../../etc/passwd"`, true, "expanded path escaping the cwd is blocked");
 	case_(`cd "$TMPDIR" && cat ../../../../../etc/passwd`, true, "relative escape after cd $TMPDIR is blocked");
 	case_(`ls "$X"/*.pid`, true, "unresolvable quoted variable + glob is not read as a glob from /");
+	case_('trap \'rm -rf "$TMPDIR/x"\' EXIT', false, "trap cleanup of a $TMPDIR path inside cwd is allowed");
 	process.env.TMPDIR = "/home/user/other";
 	case_(`cat "$TMPDIR/x"`, true, "TMPDIR outside cwd and temp is blocked");
 	delete process.env.TMPDIR;
 	case_(`cat "$TMPDIR/x"`, true, "unset TMPDIR is blocked");
+	case_('trap \'rm -rf "$TMPDIR/x"\' EXIT', true, "trap cleanup of an unset TMPDIR path is blocked");
 	if (savedTmpdir === undefined) delete process.env.TMPDIR;
 	else process.env.TMPDIR = savedTmpdir;
 }
@@ -1750,7 +1752,6 @@ case_('echo "$(cat /etc/passwd)"', true, "double-quoted substitution reading out
 case_('source "$(dirname "$0")/x.sh"', false, "a path with a harmless substitution keeps its verdict");
 case_('cat "$(dirname "$0")/../a"', false, "a path with a harmless substitution and a parent segment keeps its verdict");
 case_('tmp=$(mktemp); trap \'rm -f "$tmp"\' EXIT', false, "trap cleanup with only a variable keeps its verdict");
-case_('trap \'rm -rf "$TMPDIR/x"\' EXIT', false, "trap cleanup with only a variable keeps its verdict");
 case_('trap \'kill $PID\' EXIT', false, "trap with only a variable keeps its verdict");
 case_('trap \'rm -f "$tmp"; cat /etc/passwd\' EXIT', true, "a destructive command after a variable in a trap operand is blocked");
 case_('trap \'cat "$HOME/x"\' EXIT', true, "trap operand naming HOME with a path is blocked");
