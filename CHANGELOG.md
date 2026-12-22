@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- An apostrophe inside nested double quotes or inside `$'...'` no longer hides the commands that follow: `echo "$(echo "it's")"; git reset --hard`, `msg="$(printf "it's %s" 5)"; docker compose down -v` and `gh pr comment 5 --body $'It doesn\'t work' && git reset --hard` are now blocked, also with `git push --force`, on one line and on several. Both command guards read the command a third time, with every complete `$'...'` and every complete double-quoted text containing `$(...)` replaced by a neutral word, and block when any reading blocks; when the scanner cannot decide, the reading is skipped. The substitutions inside are still analysed on their own, and `source "$(dirname "$0")/x.sh"`, `echo "$(echo "it's")"`, `printf $'it\'s\n'` and `"$(echo rm)" -rf x` keep their verdict. No command blocked before becomes allowed. See issue #163 and `docs/adr/0034-nested-quote-readings.md`.
+
 ## [1.9.0] - 2026-12-22
 
 ### Fixed

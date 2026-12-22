@@ -68,6 +68,7 @@ The analyzer traverses common command wrappers and nested structures so a destru
 - **Quoted wrappers**: `watch "rm foo"`, `strace "..."`
 - **Pipelines & chains**: `|`, `&&`, `||`, `;`
 - **Shell comments**: a command is also read without its comments, so `# don't do this` no longer hides a `git reset --hard` on the next line. Comments before any complex construct are not treated as commands (`ls # see /etc/hosts` is allowed). Known limits are in [ADR 0033](docs/adr/0033-shell-comments.md)
+- **Nested quotes and `$'...'`**: a third reading replaces a complete `$'...'` and a complete double-quoted text containing `$(...)` with a neutral word, so an apostrophe there no longer hides the commands that follow (`echo "$(echo "it's")"; git reset --hard`, `gh pr comment 5 --body $'It doesn\'t work' && git reset --hard`). Everyday forms keep their verdict (`source "$(dirname "$0")/x.sh"`, `printf $'it\'s\n'`). Known limits are in [ADR 0034](docs/adr/0034-nested-quote-readings.md)
 - **Executed heredoc bodies**: `bash <<'EOF' ... EOF`, `cat <<EOF | python3`, `ssh host <<EOF` — the body is stdin data, so it is only analyzed as commands when the command line contains an executor (shell, interpreter, `ssh`, `xargs`, ...) that would actually run it
 
 ### Heredoc Handling

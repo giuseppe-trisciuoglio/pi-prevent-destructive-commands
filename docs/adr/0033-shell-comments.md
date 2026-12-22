@@ -4,7 +4,7 @@
 - Date: 2026-12-22
 - Author: Giuseppe Trisciuoglio
 - Issue: [#160](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/160)
-- Related: [ADR 0031](0031-analysis-failure-blocks.md), [ADR 0032](0032-command-substitutions.md)
+- Related: [ADR 0031](0031-analysis-failure-blocks.md), [ADR 0032](0032-command-substitutions.md), [ADR 0034](0034-nested-quote-readings.md)
 
 ## Context
 
@@ -72,15 +72,17 @@ be wrong without hiding anything, because its reading only adds blocks.
 
 - Prose in a comment that follows something not certain keeps its verdict:
   `echo "$x"`, newline, `# use git reset --hard` is blocked.
-- Misreadings of the tokenizer that involve no comment are unchanged:
-  `echo "$(echo "it's #1")"; git reset --hard` is allowed, and so is
-  `gh pr comment 5 --body $'It doesn\'t work\n\nCloses #12' && git reset --hard`.
+- Misreadings of the tokenizer that involve no comment were unchanged here:
+  `echo "$(echo "it's #1")"; git reset --hard` and
+  `gh pr comment 5 --body $'It doesn\'t work\n\nCloses #12' && git reset --hard`
+  were allowed. ADR 0034 blocks them with a third reading.
 - Where the reading without comments gives up, a later comment can still hide
   commands: `let x=1<<2`, newline, `# don't`, newline, `git reset --hard` is
   allowed.
 - A block that came only from the words of a certain comment no longer covers an
   unrelated misreading after it: `# see /etc/hosts`, newline, `echo $'it\'s'`,
-  newline, `git reset --hard` is allowed, as it always was without the comment.
+  newline, `git reset --hard` was allowed, as it always was without the comment.
+  ADR 0034 blocks it.
 - An apostrophe written as `'\''` inside `bash -c '...'` splits the script, with
   or without a comment: `bash -c 'echo it'\''s; git reset --hard'` is allowed.
 - Interactive zsh, where `#` is not a comment by default, is out of scope.

@@ -1,9 +1,5 @@
-/**
- * Tests for shell comments (issue #160): `src/comments.ts` and the two command guards.
- */
-
 import { checkCommand } from "../src/checker";
-import { removeCertainComments, removeComments } from "../src/comments";
+import { neutralizeQuotedTexts, removeCertainComments, removeComments } from "../src/comments";
 import { checkCommandWorkdir } from "../src/rules/workdir-guard";
 import type { CheckResult } from "../src/rules/types";
 import { type CheckCase, check, finishTest, isBlocked, runCheckCases } from "./helpers";
@@ -109,6 +105,34 @@ runCheckCases(
 	either,
 );
 
+const nestedDestructive = ["git reset --hard", "docker compose down -v", "git push --force"];
+
+const apostropheForms: ((destructive: string, separator: string) => string)[] = [
+	(d, s) => `echo "$(echo "it's")"${s}${d}`,
+	(d, s) => `msg="$(printf "it's %s" 5)"${s}${d}`,
+	(d, s) => `gh pr comment 5 --body $'It doesn\\'t work'${s}${d}`,
+	(d, s) => `echo "$(echo "$(echo "it's")")"${s}${d}`,
+];
+
+const apostropheCases: CheckCase[] = apostropheForms.flatMap((form) =>
+	nestedDestructive.flatMap((destructive) => [
+		{ command: form(destructive, "; "), expectBlocked: true },
+		{ command: form(destructive, "\n"), expectBlocked: true },
+		{ command: form(destructive, " && "), expectBlocked: true },
+	]),
+);
+
+const apostropheAllowed: CheckCase[] = [
+	{ command: 'source "$(dirname "$0")/x.sh"', expectBlocked: false },
+	{ command: 'echo "$(echo "it\'s")"', expectBlocked: false },
+	{ command: "printf $'it\\'s\\n'", expectBlocked: false },
+	{ command: '"$(echo rm)" -rf x', expectBlocked: false },
+	{ command: 'echo "$(echo "it\'s")"\necho done', expectBlocked: false },
+	{ command: 'cd "$(git rev-parse --show-toplevel)"', expectBlocked: true },
+];
+
+runCheckCases([...apostropheCases, ...apostropheAllowed], either);
+
 const tableAndLoopCases: CheckCase[] = [
 	{ command: "# don't do this\ngit reset --hard", expectBlocked: true },
 	{ command: "# don't worry\ndocker compose down -v\n# it's done", expectBlocked: true },
@@ -190,6 +214,24 @@ const all: [string, string, string][] = [
 
 for (const [name, input, expected] of all) {
 	check(`removeComments: ${name}`, removeComments(input), expected);
+}
+
+const neutral: [string, string, string | null][] = [
+	["a double-quoted substitution becomes a word", 'echo "$(echo "it\'s")"; ls', "echo x; ls"],
+	["an ansi-quoted text becomes a word", "gh pr comment 5 --body $'It doesn\\'t work' && ls", "gh pr comment 5 --body x && ls"],
+	["a nested path becomes a word", 'source "$(dirname "$0")/x.sh"', "source x"],
+	["a command name becomes a word", '"$(echo rm)" -rf x', "x -rf x"],
+	["only the outermost text is replaced", 'echo "$(echo "$(echo "it\'s")")"; ls', "echo x; ls"],
+	["an ansi-quoted newline", "printf $'it\\'s\\n'", "printf x"],
+	["a variable alone is kept", 'echo "$HOME"', null],
+	["plain quotes are kept", 'echo "it\'s"', null],
+	["an unterminated substitution is skipped", 'echo "$(echo "it\'s"; ls', null],
+	["an unterminated ansi quote is skipped", "echo $'it\\'s; ls", null],
+	["no dollar", "echo it's", null],
+];
+
+for (const [name, input, expected] of neutral) {
+	check(`neutralizeQuotedTexts: ${name}`, neutralizeQuotedTexts(input), expected);
 }
 
 finishTest("comments");
