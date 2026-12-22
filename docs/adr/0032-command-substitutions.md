@@ -28,17 +28,21 @@ follows shell syntax (quotes, comments, `${...}`, arithmetic, here-strings,
 
 ## Decision
 
-Both guards extract the content of every `$(...)`, backtick, `<(...)` and
-`>(...)` substitution in the command text with that scanner, also inside
-double quotes, `${...}` and arithmetic expansion `$((...))`, skipping
+Both guards extract the content of every `$(...)` and backtick substitution
+in the command text with that scanner, also inside double quotes, `${...}`
+and arithmetic expansion `$((...))`, and of every unquoted `<(...)` and
+`>(...)` (inside double quotes bash and zsh keep them as text), skipping
 single-quoted text, `$'...'`, comments, escaped characters and heredoc
-bodies. Each substitution is analysed as a command, one nesting level
+bodies. Substitutions after a heredoc are found, and a comment after a
+substitution does not break the scan. Single-quoted text is never searched,
+also when the workdir guard analyses a quoted argument a second time as a
+command. Each substitution is analysed as a command, one nesting level
 deeper, with the same rules it would get on its own; because a nested
 substitution is found by the analysis of its parent, extraction runs once
 per text. An unterminated substitution keeps the present verdict. When the
-block comes from a substitution, the reason says it was found in a command
-substitution, and the block carries a structured `kind` rather than relying
-on the reason wording.
+block comes from a double-quoted or backtick substitution, the reason says
+it was found in a command substitution; an unquoted or directly nested
+`$(...)` keeps the 1.8.0 reason.
 
 `checkCommand` also analyses the strings the workdir guard already knew:
 `eval` joins its words with spaces, `trap` runs its first operand, `su
@@ -86,9 +90,12 @@ verdict too: only the command inside the substitution is new.
   statically, the block carries the structured `unresolved-variable` kind
   and the operand is analysed a second time with every `$NAME` and
   `${NAME}` replaced by a plain word, except `HOME`, `PWD` and `OLDPWD`;
-  the verdict of the second analysis counts. Variables in single quotes
-  inside the operand are literal and are not replaced, and other expansions
-  such as `${tmp:-/etc}` are not replaced and keep the block. So
+  the verdict of the second analysis counts. `${NAME:-}`, `${NAME-}`,
+  `${NAME:?message}` and `${NAME?message}` follow the same rule (the message
+  holds no `$`, quote, backtick, backslash or `}`). Variables in single
+  quotes inside the operand are literal and are not replaced, unless the
+  outer shell expands the operand first (`trap "rm -rf '$tmp'" EXIT`). Other
+  expansions such as `${tmp:-/etc}` keep the block. So
   `trap 'rm -f "$tmp"; git reset --hard' EXIT`,
   `trap 'rm -rf "$HOME"' EXIT` and `trap 'rm -rf "$PWD"' EXIT` are blocked,
   while harmless multi-line cleanups stay allowed. `trap "rm -rf /etc" EXIT`
@@ -96,8 +103,29 @@ verdict too: only the command inside the substitution is new.
 - `echo 'run `git reset --hard` to undo'` stays allowed: a backtick inside
   single quotes is literal text.
 - `echo "text" | bash` stays out of scope.
+- A command inside a quoted `$(...)` gets the verdict it has on its own, so
+  `x="$(curl -s https://...)"`, `out="$(git push 2>&1)"` and
+  `x="$(find "$DIR" -name x)"` are newly blocked.
+- A handler function named `shutdown` or `reboot` (`trap shutdown INT`) is
+  blocked, as a script that defines `shutdown() {` already was.
+- About 3,000 to 4,000 nested `$(` overflow the stack and the tool call is
+  rejected; large malformed `$((` input is slow (80 KB takes about 18 s per
+  guard).
 
-Known limits:
+Known limits (1.8.0 allows these too):
+
+- `eval`, `trap` or `bash <<<` with `$'...'`, and `eval $"..."`.
+- `eval 2>/dev/null "..."` and `trap 2>/dev/null "..." EXIT`.
+- `eval "$(printf '...')"` and `eval` of a heredoc inside a substitution.
+- `<<< "..." bash`, `bash 2>/dev/null <<< "..."`,
+  `bash -o pipefail <<< "..."`, `bash -s a <<< "..."`, `bash 0<<< "..."`.
+- `bash < <(echo "...")`, `source <(echo "...")`.
+- `npx --call "..."`, `npm exec -c "..."`, `parallel ::: "..."`.
+- An apostrophe or a quote in a comment hides the plain commands after it
+  (tokenizer, unchanged).
+- `(( y = 1 << 2 ))` followed by a substitution on a later line.
+- `"${X:-"'$(...)'"}"`.
+- `"$\<newline>(...)"` (bash only).
 
 - `source` / `.` of script files, aliases, shell functions and commands built
   at run time from variables are unchanged.

@@ -1761,6 +1761,18 @@ case_('trap \'kill $PID\nrm -f "$tmp"\necho done\' EXIT', false, "multi-line tra
 case_('echo `date`\ncat src/a.ts', false, "harmless substitution on the first line, inside path on the next");
 case_('echo ok\nbash <<< "cat /etc/passwd"', true, "here-string to a shell on the second line is blocked");
 case_('echo "text" | bash', false, "piped text to a shell stays out of scope");
+case_("echo 'see `~/.nvm`'", false, "single-quoted backticks around a home path are text");
+case_("gh pr comment 1 --body 'see `/etc/hosts`'", false, "single-quoted backticks in a comment body are text");
+case_("gh issue create --title x --body 'see `~/.nvm` and `/etc/hosts`'", false, "single-quoted backticks in an issue body are text");
+case_("git log --grep 'see `/etc/hosts`'", false, "single-quoted backticks in a search pattern are text");
+case_("curl -s localhost:3000 -d 'see `~/.nvm`'", false, "single-quoted backticks in request data are text");
+case_('echo "see `cat /etc/passwd`"', true, "double-quoted backticks still run");
+case_('gh pr comment 1 --body "see $(cat /etc/passwd)"', true, "double-quoted substitution in a comment body still runs");
+case_("cat > a.txt <<'EOF'\nhi\nEOF\necho \"$(cat /etc/passwd)\"", true, "substitution after a heredoc is found");
+case_("cat > a.txt <<'EOF'\nhi\nEOF\nx=`cat /etc/passwd`", true, "backticks after a heredoc are found");
+case_("cat > a.txt <<'EOF'\nhi\nEOF\necho \"$(date)\"", false, "harmless substitution after a heredoc");
+case_("cat <<EOF\n$(ls $(pwd)/src # don't\ncat /etc/passwd)\nEOF", true, "a comment after a substitution does not break the scan");
+case_("cat <<EOF\n$(ls $(date) src # don't\nls -la)\nEOF", false,"harmless lines after a comment after a substitution");
 
 if (failed > 0) {
 	console.error(`\n${failed} test(s) failed`);
