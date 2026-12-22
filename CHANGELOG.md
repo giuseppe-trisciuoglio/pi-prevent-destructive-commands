@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Both command guards now analyse the whole shell word that a string executor runs (adjacent quoted and escaped pieces
+  joined as the shell joins them) in addition to its first piece. An apostrophe written as `'\''` or `'"'"'` no longer splits
+  the script of `bash -c`, `sh -c`, `eval`, `su -c`, `npx -c`, `trap`, `parallel`, `watch`/`strace`/`ltrace` or a shell here-string,
+  so `bash -c 'echo '\''a'\''; git reset --hard'` is blocked, also nested and multi-line. The pieces keep their verdict, so nothing blocked
+  becomes allowed; `bash -c 'echo it'\''s; git reset --hard'` keeps its verdict, because bash rejects it as a syntax error.
+  The remote command of `ssh` and quotes nested in `"$(...)"` / `$'...'` stay out of scope. Known limits in
+  `docs/adr/0033-shell-comments.md`. See issue #164.
+
 ## [1.9.0] - 2026-12-22
 
 ### Fixed

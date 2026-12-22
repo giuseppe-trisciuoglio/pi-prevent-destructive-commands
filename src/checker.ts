@@ -14,7 +14,7 @@ import {
 	checkQuotedCommandWrapper,
 	createCommandTokenCursor,
 	hereStringScript,
-	shellCommandScript,
+	shellCommandScripts,
 	stringExecutorScripts,
 } from "./command-analysis";
 import {
@@ -277,8 +277,7 @@ export function checkTokens(
 
 		// Shell invocations: bash -c "..."
 		if (SHELL_COMMANDS.has(token)) {
-			const script = shellCommandScript(tokens, i);
-			if (script !== undefined) {
+			for (const script of shellCommandScripts(tokens, i)) {
 				const result = forEachCwd((candidate) => checkCommand(script, candidate, depth + 1, boundaryCwd, options));
 				if (result.dangerous) return result;
 			}
