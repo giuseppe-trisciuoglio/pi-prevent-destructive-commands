@@ -67,7 +67,7 @@ The analyzer traverses common command wrappers and nested structures so a destru
 - **Execution delegation**: `find -exec`, `xargs`, `parallel`
 - **Quoted wrappers**: `watch "rm foo"`, `strace "..."`
 - **Pipelines & chains**: `|`, `&&`, `||`, `;`
-- **Shell comments**: a comment starts at an unquoted, unescaped `#` that begins a shell word and ends at the newline — or, inside an unquoted backtick substitution, at the closing backtick. An apostrophe, a double quote or a backtick in a comment can no longer hide the commands that follow (`# don't do this` before `git reset --hard`, or ``x=`ls #`; git reset --hard``, are blocked); a `#` that is not a word start keeps its meaning (`echo "a"#b; rm -rf /etc`, `echo \;#x; rm -rf /etc`, `echo ${x#y}` and a `#` right after `)` stay blocked), a `<<` inside a comment does not open a heredoc, and a real comment keeps the verdict of the rest of the line (`ls # see /etc/hosts`). Only commands whose blocked verdict on main came from comment text that bash never runs become allowed. Known limits and [ADR 0033](docs/adr/0033-shell-comments.md)
+- **Shell comments**: a command is also read without its comments, so `# don't do this` no longer hides a `git reset --hard` on the next line. Comments before any complex construct are not treated as commands (`ls # see /etc/hosts` is allowed). Known limits are in [ADR 0033](docs/adr/0033-shell-comments.md)
 - **Executed heredoc bodies**: `bash <<'EOF' ... EOF`, `cat <<EOF | python3`, `ssh host <<EOF` — the body is stdin data, so it is only analyzed as commands when the command line contains an executor (shell, interpreter, `ssh`, `xargs`, ...) that would actually run it
 
 ### Heredoc Handling
@@ -412,7 +412,7 @@ Two cases that used to be listed here are now handled:
 When pi attempts to execute a tool call, this extension intercepts the `tool_call` event and:
 
 1. **Extracts heredoc bodies** so prose fed through `cat > file <<'EOF'` is treated as data, keeping bodies under analysis only when an executor on the command line would run them.
-2. **Tokenizes** the command string using a shlex-like shell tokenizer that respects quotes, escapes and comments.
+2. **Tokenizes** the command string using a shlex-like shell tokenizer that respects quotes and escapes.
 3. **Analyzes** the token stream recursively, traversing wrappers, shell invocations, and pipelines.
 4. **Checks writing tool calls** against the file-content guards: immutable Nx configuration, and new comments introduced into source files (string-aware, per language family, with only-newly-introduced comments blocked).
 5. **Blocks** if any destructive pattern is detected, returning a clear reason to the agent.

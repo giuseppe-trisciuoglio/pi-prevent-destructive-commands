@@ -5,7 +5,7 @@ import { forEachPositionalArg } from "./rules/args";
 import { interpreterLanguage, interpreterProgramInput, simpleProgramLiterals } from "./rules/program-operands";
 import { COMMAND_SEPARATORS } from "./token-segments";
 import { type CheckResult, SAFE } from "./rules/types";
-import { hasShellVariable, hasUncertainOperators, isAttachedValue, isExpandableToken, isGluedToPrevious, isShellCommentStart, isShellOperator, joinedWord, tokenize } from "./tokenizer";
+import { hasShellVariable, hasUncertainOperators, isAttachedValue, isExpandableToken, isGluedToPrevious, isShellOperator, joinedWord, tokenize } from "./tokenizer";
 import { isRunAsCommand } from "./cwd-tracking";
 
 export interface CommandToken<T> {
@@ -247,9 +247,13 @@ export function extractCommandSubstitutions(source: string, heredocBodiesRemoved
 			startsWord = false;
 			continue;
 		}
-		if (character === "#" && startsWord && braceDepth === 0 && isShellCommentStart(source, index)) {
-			while (index < source.length && source[index] !== "\n") index++;
-			continue;
+		if (character === "#" && startsWord && braceDepth === 0) {
+			const tokenBefore = source.slice(0, index).match(/(\S+)$/)?.[1] ?? "";
+			const gluedToSubstitution = tokenBefore.endsWith(")") && !/[\s;|&]/.test(tokenBefore.slice(0, -1));
+			if (!gluedToSubstitution) {
+				while (index < source.length && source[index] !== "\n") index++;
+				continue;
+			}
 		}
 		if (character === "'") {
 			index++;
@@ -494,7 +498,7 @@ function scanCommand(source: string, start: number, parenthesized: boolean): Sca
 			if (!continuesLine) startsWord = startsCommand = false;
 			continue;
 		}
-		if (character === "#" && startsWord && isShellCommentStart(source, index)) {
+		if (character === "#" && startsWord) {
 			while (index < source.length && source[index] !== "\n") index++;
 			continue;
 		}
@@ -642,7 +646,7 @@ function scanArithmetic(source: string, start: number): ScannedText | null {
 	return null;
 }
 
-function nestedHeredocEnd(source: string, start: number, heredoc: { delimiter: string; stripTabs: boolean }): number | null {
+export function nestedHeredocEnd(source: string, start: number, heredoc: { delimiter: string; stripTabs: boolean }): number | null {
 	let index = start;
 	while (index < source.length) {
 		const newline = source.indexOf("\n", index);

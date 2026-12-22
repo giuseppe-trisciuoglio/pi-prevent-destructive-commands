@@ -1,5 +1,4 @@
 import { type CheckResult, SAFE, block } from "./rules/types";
-import { isShellCommentStart } from "./tokenizer";
 
 const MAX_COMBINATIONS = 200;
 
@@ -128,7 +127,7 @@ function scanShell(text: string): Scan {
 			continue;
 		}
 
-		if (character === "#" && wordStart < 0 && isShellCommentStart(text, index)) {
+		if (character === "#" && wordStart < 0) {
 			while (index < length && text[index] !== "\n") {
 				literal[index] = 1;
 				index++;

@@ -22,8 +22,6 @@
  * parsing holes.
  */
 
-import { isShellCommentStart } from "./tokenizer";
-
 export interface HeredocExtraction {
 	/** The command text with heredoc bodies removed. */
 	text: string;
@@ -110,7 +108,6 @@ export function extractHeredocs(command: string): HeredocExtraction | null {
 function scanForHeredocs(line: string): PendingHeredoc[] | null {
 	const found: PendingHeredoc[] = [];
 	let quote: "'" | '"' | null = null;
-	let backtickDepth = 0;
 	let i = 0;
 
 	while (i < line.length) {
@@ -131,10 +128,6 @@ function scanForHeredocs(line: string): PendingHeredoc[] | null {
 		if (ch === "\\" && i + 1 < line.length) {
 			i += 2;
 			continue;
-		}
-		if (ch === "`") backtickDepth = backtickDepth === 0 ? 1 : 0;
-		if (ch === "#" && backtickDepth === 0 && isShellCommentStart(line, i)) {
-			break;
 		}
 		if (ch !== "<" || line[i + 1] !== "<") {
 			i++;
