@@ -1254,6 +1254,23 @@ case_("f() { echo \"a / b\"; }", true, "a function definition keeps the present 
 case_("nix-shell --run \"doas rm -rf / x\"", true, "a string starting with doas is not prose");
 case_("nix-shell --run \"busybox rm -rf / x\"", true, "a string starting with busybox is not prose");
 case_("nix-shell --run \"chroot jail rm -rf / x\"", true, "a string starting with chroot is not prose");
+case_("echo \"cat /etc/passwd\" $(date) > r.sh", true, "a redirect after a substitution writes the text");
+case_("echo \"rm -rf /etc/x\" $(date) > r.sh && chmod +x r.sh && ./r.sh", true, "a generated script after a substitution is seen");
+case_("echo \"cat /etc/passwd\" $(date) | python3", true, "a pipe after a substitution carries the text");
+case_("printf '%s %s' \"cat /etc/passwd\" $((1+2)) > r.sh", true, "a redirect after an arithmetic expansion writes the text");
+case_("gh issue comment 1 --body \"see /etc/hosts\" $(date) > r.sh", true, "a redirect after a substitution writes the gh text");
+case_("echo \"cat /etc/passwd\" <(ls) > r.sh", true, "a redirect after a process substitution writes the text");
+case_("sudo docker exec db pg_dump app > dump.sql; echo \"backup / done\"", false, "docker exec after sudo is not the exec builtin");
+case_("timeout 60 pnpm exec tsc > out.log; echo \"types / done\"", false, "pnpm exec after timeout is not the exec builtin");
+case_("env CI=1 npm exec vitest > out.log; echo \"tests / done\"", false, "npm exec after env is not the exec builtin");
+case_("sudo kubectl exec pod -- ls > out.txt; gh pr comment 1 --body \"a / b\"", false, "kubectl exec after sudo is not the exec builtin");
+case_("echo \"cat /etc/passwd\"2>r.sh", true, "a 2 glued to the text is part of the word");
+case_("echo \"cat /etc/passwd\" step2>r.sh", true, "a 2 glued to a word is not a stderr redirect");
+case_("echo \"cat /etc/passwd\" \";\" > r.sh", true, "a quoted semicolon does not end the command");
+case_("echo \"cat /etc/passwd\" \\; > r.sh", true, "an escaped semicolon does not end the command");
+case_("echo \"cat /etc/passwd\" \"&&\" ls > r.sh", true, "a quoted and-operator does not end the command");
+case_("echo \"cat /etc/passwd\" `date; ls` > r.sh", true, "a separator inside backticks does not end the command");
+case_("echo \"cat /etc/passwd\" <&- > r.sh", true, "a redirect after closing stdin writes the text");
 
 if (failed > 0) {
 	console.error(`\n${failed} test(s) failed`);

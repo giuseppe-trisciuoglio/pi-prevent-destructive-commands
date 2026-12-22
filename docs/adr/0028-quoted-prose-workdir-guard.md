@@ -65,11 +65,19 @@ No exemption of either rule applies when:
 - a shell, `eval`, `source` or `.` runs as a command on the command line.
   Their names used as operands, as in `which bash`, and `.` as an operand, as
   in `ls .`, do not count;
-- `exec` runs as a command and any redirect appears on the line, because its
-  redirect changes the output of later commands;
+- `exec` sits at a command position and any redirect appears on the line,
+  because its redirect changes the output of later commands. A subcommand named
+  `exec` after a wrapper (`sudo docker exec`, `timeout 60 pnpm exec`) does not
+  count;
+- the line has a quoted or escaped operator (`";"`, `\;`), a `2>` glued to the
+  previous word or to `)`, or an unclosed backtick, because the end of the text
+  command cannot be located with certainty;
 - `alias`, `unalias`, `function` or a function definition (`(` directly
   followed by `)`) appears anywhere on the command line, so
   `alias echo=eval; echo "cat /etc/passwd"` stays blocked.
+
+The end of the text's simple command skips `$(...)`, `<(...)` and `<&-`, so a
+redirect or pipe written after them is still seen.
 
 Unbalanced compound keywords, `case` patterns, functions and other structures
 that cannot be matched with certainty receive no new exemption. The previous
@@ -120,12 +128,23 @@ These were blocked before and are now allowed:
 - `enable -n echo; echo "cat /etc/passwd"`, with a different `echo` on `PATH`.
 - A string whose first word is not a known command but runs what follows it
   (for example `ncdu`), when its only path outside the boundary is a lone `/`.
+- K1: files or commands named like braces can fake a construct, as in
+  `{ echo "cat /etc/passwd"; ls > }; ls > {; } > r.sh`.
+- N1: a shell after a leading redirect is not seen as running, as in
+  `2>/dev/null bash r.sh; echo "cat /etc/passwd"`. The text itself does not
+  reach that shell.
 
 ### Remaining false positives
 
 New allowances are withheld when compound commands cannot be matched with
 certainty, including unbalanced keywords and `case` patterns. Existing allowed
 decisions are preserved by the fallback.
+
+- N3: `exec 2>&1; echo "a / b"` and `ls > f; exec node x; echo "a / b"` are
+  blocked, because any redirect on the line counts for `exec`.
+- `echo >&2 "see /etc/hosts"`, with the redirect before the text, stays blocked.
+- A line with a quoted operator keeps the verdict of main, for example
+  `find . -name x -exec ls {} \;; echo "a / b" >&2`.
 
 Prose passed as a quoted argument to a command outside rules 1 and 2's text
 case is still blocked when it contains an absolute path
