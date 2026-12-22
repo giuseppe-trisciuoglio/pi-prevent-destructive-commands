@@ -17,9 +17,6 @@ function isWithinBoundary(resolved: string, boundaryCwd: string): boolean {
  *   delegation: if no explicit target token is found, the real arguments arrive via
  *   stdin at runtime and can't be statically verified, so that case is blocked too
  *   instead of being treated as a harmless no-op.
- * @param protectRepositoryRoot Block deleting a directory that directly contains `.git`, `.hg`
- *   or `.svn`. `find -delete` opts out: whether its expression excludes the VCS directory cannot
- *   be decided statically (see ADR 0018).
  */
 export function checkPathSensitive(
 	tokens: string[],

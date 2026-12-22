@@ -2,10 +2,7 @@
  * Detects destructive data-store operations run through command-line clients:
  * `redis-cli FLUSHALL` / `FLUSHDB`, and `DROP`, `TRUNCATE` and unrestricted
  * `DELETE` statements sent through `psql`, `mysql` and `sqlite3`.
- *
- * Effect-based, like the GitHub rules (see ADR 0009): inline SQL is inspected,
- * SQL files are read and inspected, and SQL that cannot be inspected statically
- * (variables, substitutions, stdin pipes, unreadable files) is blocked.
+
  */
 
 import {

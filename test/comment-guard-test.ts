@@ -36,7 +36,6 @@ runIsolatedTest(
 	async (root) => {
 		// ─── Comment extraction ─────────────────────────────────────────────
 
-		// A `/` after the `)` of an if/while/for condition opens a regex literal (issue #53).
 		assert.deepEqual(extractComments("if (x) /'/.test(s); const p = 'a/*b';", "c"), []);
 		assert.deepEqual(extractComments("while (f(a)) /'/.test(s); const p = 'a/*b';", "c"), []);
 		assert.deepEqual(extractComments("for (;;) /'/.test(s); const p = 'a/*b';", "c"), []);
@@ -374,7 +373,6 @@ runIsolatedTest(
 			"reading commands must not be affected",
 		);
 
-		// ─── Regex literals and desync fail-safe (issue #49) ────────────────
 
 		const noComments = (source: string, message: string) =>
 			assert.deepEqual(extractComments(source, "c").map((c) => c.text), [], message);
@@ -582,7 +580,6 @@ runIsolatedTest(
 		);
 		rmSync(join(root, "..foo"), { recursive: true, force: true });
 
-		// ─── Reported line is the file line (issue #54) ─────────────────────
 
 		const lineRoot = join(root, "lines");
 		mkdirSync(lineRoot, { recursive: true });
