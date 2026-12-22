@@ -904,6 +904,176 @@ function commandWordOf(tokens: readonly string[], start: number, end: number): n
 	return j;
 }
 
+interface WrapperArgumentSpec {
+	shortValueLetters: string;
+	longValueOptions: ReadonlySet<string>;
+	positionalsBeforeCommand: number;
+	skipAssignments: boolean;
+}
+
+const SUDO_LONG_VALUE_OPTIONS: ReadonlySet<string> = new Set([
+	"--user", "--group", "--host", "--prompt", "--close-from", "--role", "--type",
+	"--command-timeout", "--other-user", "--chdir", "--chroot", "--auth-type",
+]);
+
+const WRAPPER_ARGUMENT_SPECS: ReadonlyMap<string, WrapperArgumentSpec> = new Map([
+	["sudo", { shortValueLetters: "augChDpRrtTU", longValueOptions: SUDO_LONG_VALUE_OPTIONS, positionalsBeforeCommand: 0, skipAssignments: false }],
+	["env", { shortValueLetters: "uCS", longValueOptions: new Set(["--unset", "--chdir", "--split-string"]), positionalsBeforeCommand: 0, skipAssignments: true }],
+	["timeout", { shortValueLetters: "sk", longValueOptions: new Set(["--signal", "--kill-after"]), positionalsBeforeCommand: 1, skipAssignments: false }],
+	["nice", { shortValueLetters: "n", longValueOptions: new Set(["--adjustment"]), positionalsBeforeCommand: 0, skipAssignments: false }],
+	["nohup", { shortValueLetters: "", longValueOptions: new Set<string>(), positionalsBeforeCommand: 0, skipAssignments: false }],
+	["ionice", { shortValueLetters: "cnpPu", longValueOptions: new Set(["--class", "--classdata", "--pid", "--pgid", "--uid"]), positionalsBeforeCommand: 0, skipAssignments: false }],
+	["time", { shortValueLetters: "fo", longValueOptions: new Set(["--format", "--output"]), positionalsBeforeCommand: 0, skipAssignments: false }],
+]);
+
+function shortOptionConsumesNext(token: string, valueLetters: string): boolean {
+	const characters = token.slice(1).split("");
+	for (let index = 0; index < characters.length; index++) {
+		if (valueLetters.includes(characters[index]!)) return index === characters.length - 1;
+	}
+	return false;
+}
+
+function commandAfterWrapper(tokens: readonly string[], wrapperIndex: number, end: number): number {
+	const spec = WRAPPER_ARGUMENT_SPECS.get(tokens[wrapperIndex]!);
+	if (spec === undefined) return -1;
+	let cursor = wrapperIndex + 1;
+	let optionsEnded = false;
+	let positionals = spec.positionalsBeforeCommand;
+	while (cursor < end) {
+		const token = tokens[cursor]!;
+		if (!optionsEnded && token === "--") {
+			optionsEnded = true;
+			cursor++;
+			continue;
+		}
+		if (!optionsEnded && token.startsWith("--")) {
+			cursor += !token.includes("=") && spec.longValueOptions.has(token) ? 2 : 1;
+			continue;
+		}
+		if (!optionsEnded && token.startsWith("-") && token !== "-") {
+			cursor += shortOptionConsumesNext(token, spec.shortValueLetters) ? 2 : 1;
+			continue;
+		}
+		if (spec.skipAssignments && ASSIGNMENT_PREFIX.test(token)) {
+			cursor = joinedWord(tokens, cursor).end;
+			continue;
+		}
+		if (positionals > 0) {
+			positionals--;
+			cursor++;
+			continue;
+		}
+		return cursor;
+	}
+	return -1;
+}
+
+const XARGS_COMMAND_VALUE_OPTIONS: ReadonlySet<string> = new Set([
+	...XARGS_VALUE_OPTIONS,
+	"-I", "--replace", "-L", "--max-lines", "-l",
+]);
+const XARGS_COMMAND_VALUE_LONG: ReadonlySet<string> = new Set(
+	[...XARGS_COMMAND_VALUE_OPTIONS].filter((option) => option.startsWith("--")),
+);
+const XARGS_COMMAND_VALUE_SHORT = [...XARGS_COMMAND_VALUE_OPTIONS]
+	.filter((option) => /^-[A-Za-z]$/.test(option))
+	.map((option) => option[1]!)
+	.join("");
+
+function xargsCommandIndex(tokens: readonly string[], start: number, end: number): number {
+	let cursor = start;
+	let optionsEnded = false;
+	while (cursor < end) {
+		const token = tokens[cursor]!;
+		if (!optionsEnded && token === "--") {
+			optionsEnded = true;
+			cursor++;
+			continue;
+		}
+		if (!optionsEnded && token.startsWith("--")) {
+			cursor += !token.includes("=") && XARGS_COMMAND_VALUE_LONG.has(token) ? 2 : 1;
+			continue;
+		}
+		if (!optionsEnded && token.startsWith("-") && token !== "-") {
+			cursor += shortOptionConsumesNext(token, XARGS_COMMAND_VALUE_SHORT) ? 2 : 1;
+			continue;
+		}
+		return cursor;
+	}
+	return -1;
+}
+
+function commandWordIndex(tokens: readonly string[], start: number, end: number): number {
+	let cursor = start;
+	while (cursor < end) {
+		const token = tokens[cursor]!;
+		if (ASSIGNMENT_PREFIX.test(token)) {
+			cursor = joinedWord(tokens, cursor).end;
+			continue;
+		}
+		if (WRAPPER_ARGUMENT_SPECS.has(token)) {
+			const next = commandAfterWrapper(tokens, cursor, end);
+			if (next < 0) return -1;
+			cursor = next;
+			continue;
+		}
+		if (COMMAND_WORD_PREFIXES.has(token)) {
+			cursor++;
+			continue;
+		}
+		if (token === "xargs") {
+			const next = xargsCommandIndex(tokens, cursor + 1, end);
+			if (next < 0) return -1;
+			cursor = next;
+			continue;
+		}
+		return cursor;
+	}
+	return -1;
+}
+
+const SED_COMMAND_NAMES: ReadonlySet<string> = new Set(["sed", "gsed"]);
+
+function isFindExecTerminator(token: string): boolean {
+	return token === ";" || token === "\\;" || token === "+";
+}
+
+function findExecRegion(
+	tokens: readonly string[],
+	index: number,
+	segmentEnd: number,
+): { start: number; end: number } | null {
+	const segmentStart = simpleCommandStart(tokens, index);
+	const head = commandWordIndex(tokens, segmentStart, segmentEnd);
+	if (head < 0 || tokens[head] !== "find") return null;
+	let activeStart = -1;
+	for (let k = head + 1; k < index; k++) {
+		const token = tokens[k]!;
+		if (FIND_EXEC_FLAGS.has(token)) activeStart = k + 1;
+		else if (isFindExecTerminator(token)) activeStart = -1;
+	}
+	if (activeStart < 0) return null;
+	let end = index + 1;
+	while (end < tokens.length && !isFindExecTerminator(tokens[end]!)) end++;
+	return { start: activeStart, end };
+}
+
+function sedCommandEnd(tokens: readonly string[], index: number, xargsDelegate: boolean): number | null {
+	if (!SED_COMMAND_NAMES.has(tokens[index] ?? "") || isRedirectTarget(tokens, index)) return null;
+	const segmentEnd = simpleCommandEnd(tokens, index);
+	const findRegion = findExecRegion(tokens, index, segmentEnd);
+	if (findRegion !== null) {
+		return commandWordIndex(tokens, findRegion.start, findRegion.end) === index ? findRegion.end : null;
+	}
+	if (xargsDelegate) {
+		const optionsEnd = xargsCommandIndex(tokens, 0, segmentEnd);
+		if (optionsEnd >= 0 && commandWordIndex(tokens, optionsEnd, segmentEnd) === index) return segmentEnd;
+	}
+	const segmentStart = simpleCommandStart(tokens, index);
+	return commandWordIndex(tokens, segmentStart, segmentEnd) === index ? segmentEnd : null;
+}
+
 const SHELL_BUILTIN_COMMANDS: ReadonlySet<string> = new Set([
 	"cd", "pushd", "popd", "dirs",
 	"echo", "printf",
@@ -1251,6 +1421,7 @@ function checkCommandTokens(
 	depth: number,
 	boundaryCwd: string,
 	allowXargsPlaceholders = false,
+	xargsDelegate = false,
 ): CheckResult {
 	if (depth > MAX_NESTING_DEPTH) {
 		return block(
@@ -1376,8 +1547,9 @@ function checkCommandTokens(
 			// Unparseable program: fall through to the generic token analysis.
 		}
 
-		if (startsCommand && token === "sed") {
-			const operands = classifySedOperands(tokens, i);
+		const classifiedSedEnd = sedCommandEnd(tokens, i, xargsDelegate);
+		if (classifiedSedEnd !== null) {
+			const operands = classifySedOperands(tokens, i, classifiedSedEnd);
 			if (operands.unsafeInlineScript) {
 				return block(
 					"sed script contains operations that cannot be verified against the working directory",
@@ -1579,7 +1751,7 @@ function checkCommandTokens(
 					}
 				}
 				const r = forEachCwd((candidate) =>
-					checkCommandTokens(delegate, candidate, depth + 1, boundaryCwd, allowPlaceholders),
+					checkCommandTokens(delegate, candidate, depth + 1, boundaryCwd, allowPlaceholders, token === "xargs"),
 				);
 				if (r.dangerous) return r;
 			}

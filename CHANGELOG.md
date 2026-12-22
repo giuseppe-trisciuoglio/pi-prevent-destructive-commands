@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Workdir guard: `sed` scripts are now recognised wherever `sed` runs as a command, so the common ways to run `sed` on many files are no longer blocked merely because the script contains `../`: `find src -name '*.ts' -exec sed -i 's|../../../../x|y|' {} +`, `ls | xargs sed -i 's|../../../../x|y|g'`, `for f in a b; do sed -i 's|../../../../x|y|' a.ts; done`, `sudo sed 's|../../../../x|y|' f` and `gsed 's|../../../../x|y|' f` are allowed. The classification also runs after `do`/`then`/`else`/`{`/`(`, behind wrappers with their options and arguments (`sudo -u bob`, `env X=1`, `timeout 5`), behind `xargs` with its options, and between `-exec`/`-execdir`/`-ok`/`-okdir` and the terminator (`;`, `\;` or `+`); in `find -exec`, `{}` stays a file operand already checked by the find rules, and `xargs` files from stdin are handled as before. `-i ''` and `-i .bak` are accepted as BSD backup suffixes only when a script and at least one file follow, and every remaining operand that is not the script is checked as a file, so `sed -i .bak 's|../../../../x|y|' f` and `sed -i '' '/^import/d' f` are allowed while `sed -i .bak /etc/passwd` and `sed -i '' /etc/p` stay blocked. The parser now reads labels (`:a`, ended by `;` or a newline), `b`/`t`/`T` with a label and comments (`#` at the start of a command to the end of the line), so `sed ':a;s|../../../../x|y|;ta' f` is allowed while `sed ':a;w /etc/x' f` stays blocked. In each new position a script that writes with `w /etc/x`, reads with `r /etc/passwd`, uses the `e` flag, or names an outside input file remains blocked, and `sed 's|a|b| # w' f` keeps its previous verdict. No command allowed by 1.7.0 is blocked. See issue #130 and `docs/adr/0005-command-operand-classification.md`.
+
 ## [1.7.0] - 2026-12-22
 
 ### Added

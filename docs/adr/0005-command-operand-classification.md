@@ -4,7 +4,7 @@
 - Date: 2026-10-27
 - Author: Giuseppe Trisciuoglio
 - Issue: [#33](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/33)
-- Related: [#34](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/34), [#113](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/113)
+- Related: [#34](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/34), [#113](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/113), [#130](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/130)
 - Amends: [ADR 0002](0002-workdir-guard.md)
 
 ## Context
@@ -99,6 +99,35 @@ Known limits:
   `w` command (`sed 's/a/b/w $x' f`) is blocked as an unresolvable variable.
 - D4: shell brace expansion can build a `w` target that is not checked. This
   predates the change.
+
+## Amendment: sed behind wrappers, xargs, loops and find -exec (2026-12)
+
+Command analysis reached a `sed` script only when `sed` was the first word of
+an unguarded simple command. The classification now runs whenever `sed` runs as
+a command: after `do`, `then`, `else`, `{`, `(`, after wrappers with their
+options and arguments (`sudo -u bob`, `env X=1`, `timeout 5`), after `xargs`
+with its options, and between `-exec`, `-execdir`, `-ok` or `-okdir` and its
+terminator (`;`, `\;` or `+`). `gsed` is an alias of `sed`. In a `find -exec`
+delegate, `{}` is a file operand already checked by the find rules; with
+`xargs`, the input files come from standard input and their handling is
+unchanged.
+
+The BSD and GNU readings of `-i SUFFIX` differ: BSD sed takes the next word as
+the backup suffix, GNU sed does not. `-i ''` and `-i .bak` (a word starting
+with a dot and containing no slash) are accepted only when a script and at
+least one file follow, so a single operand such as `sed -i .bak /etc/passwd`
+stays blocked. Every remaining operand that is not the script is checked as a
+file. A script starting with `/` is recognised after an empty suffix when a
+script and a file follow, allowing `sed -i '' '/^import/d' f` while keeping
+`sed -i '' /etc/p` blocked.
+
+The script parser now accepts labels (`:a`, ended by `;` or a newline as GNU
+sed does), the branch commands `b`, `t` and `T` with a label, and a comment
+(`#` at the start of a command, to the end of the line). BSD sed reads a label
+up to the newline, so when text follows a label on the same line both readings
+must name no file: `sed ':a;w /etc/x' f` remains blocked because GNU sed reads
+the `w` command, while text that is part of the label in both readings names
+no file. In doubt the present verdict stays.
 
 ## Consequences
 
