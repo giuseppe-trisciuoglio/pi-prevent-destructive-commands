@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The npm package now contains only the extension sources and required package metadata, with a package-contents test preventing local files from being published accidentally. Pi session logs, npm cache files and local settings are also excluded from version control. See issue #138.
+
 ### Fixed
 
 - Both command guards now analyse `$(...)` and backtick substitutions inside unquoted heredoc bodies, including substitutions nested in `${...}` and arithmetic expansion, also when the body feeds a data sink, an interpreter, a SQL client or a shell. Quoted delimiters, escaped substitutions, plain variables and prose outside substitutions are not affected. Unescaped Markdown backticks are now blocked when their content is; quote the delimiter (`<<'EOF'`) to write literal text, as the block reason now says. See issue #126 and `docs/adr/0029-heredoc-substitutions.md`.

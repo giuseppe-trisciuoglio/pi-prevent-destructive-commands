@@ -39,5 +39,8 @@ Thumbs.db
 # Test coverage
 coverage/
 .pi/remote-pi
+.pi/sessions/
+.pi/npm/
+.pi/settings.json
 report/
 .pi-worktrees/
