@@ -5,8 +5,6 @@
  * `grep '/api/'`, `node -e "s.replace(/a/,'b')"`) must not be read as an
  * absolute path. Input-file operands and path-valued options (`-f progfile`,
  * `--file`, script files) are left unclassified, so they stay checked.
- *
- * See issue #46 and `docs/adr/0012-program-and-pattern-operands.md`.
  */
 
 import { SHELL_OPERATORS } from "../config";

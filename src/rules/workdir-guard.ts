@@ -7,6 +7,7 @@ import {
 } from "../command-analysis";
 import {
 	DELEGATION_COMMANDS,
+	FIND_EXEC_FLAGS,
 	MAX_NESTING_DEPTH,
 	PATH_SENSITIVE_COMMANDS,
 	QUOTED_COMMAND_WRAPPERS,
@@ -386,6 +387,76 @@ function looksLikePath(token: string): boolean {
 	return false;
 }
 
+function findPlaceholderCandidates(
+	tokens: string[],
+	findIndex: number,
+): { roots: string[]; placeholderIndices: number[] } {
+	let j = findIndex + 1;
+	while (j < tokens.length && tokens[j]?.startsWith("-")) j++;
+	const skippedLeadingDash = j > findIndex + 1;
+	const startPaths: string[] = [];
+	while (j < tokens.length && !tokens[j]!.startsWith("-") && !SHELL_OPERATORS.has(tokens[j]!)) {
+		startPaths.push(tokens[j]!);
+		j++;
+	}
+	const roots = startPaths.length === 0 || skippedLeadingDash ? [...startPaths, "."] : startPaths;
+	const placeholderIndices: number[] = [];
+	for (; j < tokens.length && !SHELL_OPERATORS.has(tokens[j]!); j++) {
+		if (!FIND_EXEC_FLAGS.has(tokens[j]!)) continue;
+		let end = j + 1;
+		while (end < tokens.length && !["\\;", "+", ";"].includes(tokens[end]!)) {
+			if (tokens[end] === "{}") placeholderIndices.push(end);
+			end++;
+		}
+		j = end;
+	}
+	return { roots, placeholderIndices };
+}
+
+const XARGS_NON_FILE_DELEGATES: ReadonlySet<string> = new Set([
+	"basename",
+	"dirname",
+	"echo",
+	"printf",
+	"ps",
+]);
+
+const XARGS_VALUE_OPTIONS: ReadonlySet<string> = new Set([
+	"-a", "--arg-file",
+	"-d", "--delimiter",
+	"-E", "-e", "--eof",
+	"-n", "--max-args",
+	"-P", "--max-procs",
+	"--process-slot-var",
+	"-R", "--max-replace-cmds",
+	"-s", "--max-chars",
+	"-S", "--slot-size",
+]);
+
+function isNonFileXargsPlaceholderDelegation(tokens: string[], xargsIndex: number): boolean {
+	let replacement = false;
+	for (let j = xargsIndex + 1; j < tokens.length && !SHELL_OPERATORS.has(tokens[j]!); j++) {
+		const token = tokens[j]!;
+		if (token === "-I{}" || token === "--replace={}") {
+			replacement = true;
+			continue;
+		}
+		if (token === "-I" || token === "--replace") {
+			if (tokens[j + 1] !== "{}") return false;
+			replacement = true;
+			j++;
+			continue;
+		}
+		if (token === "--") continue;
+		if (token.startsWith("-")) {
+			if (XARGS_VALUE_OPTIONS.has(token)) j++;
+			continue;
+		}
+		return replacement && XARGS_NON_FILE_DELEGATES.has(token);
+	}
+	return false;
+}
+
 export function checkPathInsideWorkdir(
 	p: string,
 	resolveCwd: string,
@@ -595,6 +666,7 @@ function checkCommandTokens(
 	cwd: string,
 	depth: number,
 	boundaryCwd: string,
+	allowXargsPlaceholders = false,
 ): CheckResult {
 	if (depth > MAX_NESTING_DEPTH) {
 		return block(
@@ -612,6 +684,8 @@ function checkCommandTokens(
 	/** Every directory a `cd`/`pushd` of this command line may have moved to: where `popd` can return. */
 	let visited: readonly string[] = [cwd];
 	const checkedAsWord = new Set<number>();
+	const findPlaceholderIndices = new Set<number>();
+	const xargsPlaceholderIndices = new Set<number>();
 
 	for (const entry of cursor) {
 		const { token, index: i, startsCommand } = entry;
@@ -637,6 +711,20 @@ function checkCommandTokens(
 			forEachCwd((candidate) => checkCommandPath(p, candidate, boundaryCwd, access));
 		const checkNested = (command: string): CheckResult =>
 			forEachCwd((candidate) => checkCommandWorkdir(command, candidate, depth + 1));
+
+		if (token === "find") {
+			const { roots, placeholderIndices } = findPlaceholderCandidates(tokens, i);
+			const rootsAreWritable = forEachCwd((candidate) => {
+				for (const root of roots) {
+					const result = checkCommandPath(root, candidate, boundaryCwd, "write");
+					if (result.dangerous) return result;
+				}
+				return SAFE;
+			});
+			if (!rootsAreWritable.dangerous) {
+				for (const index of placeholderIndices) findPlaceholderIndices.add(index);
+			}
+		}
 
 		if (startsCommand) {
 			const operands = classifyProgramOperands(tokens, i);
@@ -785,7 +873,15 @@ function checkCommandTokens(
 		if (DELEGATION_COMMANDS.has(token)) {
 			if (i + 1 < tokens.length) {
 				const delegate = sliceTokens(tokens, i + 1);
-				const r = forEachCwd((candidate) => checkCommandTokens(delegate, candidate, depth + 1, boundaryCwd));
+				const allowPlaceholders = token === "xargs" && isNonFileXargsPlaceholderDelegation(tokens, i);
+				if (allowPlaceholders) {
+					for (let j = i + 1; j < tokens.length && !SHELL_OPERATORS.has(tokens[j]!); j++) {
+						if (tokens[j] === "{}" || tokens[j] === "--replace={}") xargsPlaceholderIndices.add(j);
+					}
+				}
+				const r = forEachCwd((candidate) =>
+					checkCommandTokens(delegate, candidate, depth + 1, boundaryCwd, allowPlaceholders),
+				);
 				if (r.dangerous) return r;
 			}
 			continue;
@@ -812,6 +908,8 @@ function checkCommandTokens(
 			}
 			continue;
 		}
+
+		if (token === "--replace={}" && (allowXargsPlaceholders || xargsPlaceholderIndices.has(i))) continue;
 
 		const longOption = parseLongOptionValue(token);
 		if (longOption) {
@@ -842,6 +940,12 @@ function checkCommandTokens(
 		if (depth === 0 && token.includes("`") && isExpandableToken(token) && looksLikePath(token)) {
 			return block(`path contains a command substitution that cannot be resolved statically: ${JSON.stringify(token)}`);
 		}
+
+		const allowedFindPlaceholder = token === "{}" && findPlaceholderIndices.has(i) && !writeTargets.has(i);
+		const allowedXargsPlaceholder =
+			(token === "{}" || token === "--replace={}") &&
+			(allowXargsPlaceholders || xargsPlaceholderIndices.has(i));
+		if (allowedFindPlaceholder || allowedXargsPlaceholder) continue;
 
 		// A write target is a path even when it has no `/` (`mv .git x`, `dd of=.git/index`): the
 		// VCS metadata protection must see it. `of=` is dd's operand prefix, not part of the path.

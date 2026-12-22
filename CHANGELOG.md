@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Workdir guard: `find -exec` replacement tokens (`{}`) are checked against every search root instead of being rejected as unresolvable shell variables. Safe `xargs -I{}` uses with known non-file delegates (`ps`, `echo`, `printf`, `basename`, `dirname`) are allowed too; file readers, delete commands, unknown delegates, outside search roots and deletion of the system temp root itself remain blocked. See issue #107.
 - `find ... -delete` is now treated as a delete action, consistent with `rm`: every start path (default `.`) must stay inside the working directory and may not be the system temp root itself (`find /tmp -delete`) or an installed-skills root, and an unresolvable `cd` before it is blocked. `-delete` anywhere in the expression counts, also through wrappers, nested shells and `xargs`; `find` without `-delete` behaves as before. See issue #78.
 - The legacy standalone `docker-compose` binary is now checked like `docker compose`: `docker-compose down -v` and `docker-compose rm` (with or without `-f`) are blocked, while `docker-compose down`, `up`, `ps` and `logs` stay allowed. See issue #75.
 

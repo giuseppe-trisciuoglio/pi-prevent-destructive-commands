@@ -180,7 +180,6 @@ case_("sed -n '/pattern/w /etc/passwd' src/file.txt", true, "a sed script that w
 case_("sed --expression='/pattern/w /etc/passwd' src/file.txt", true, "an attached unsafe sed expression remains blocked");
 case_("grep sed '/pattern/p'", true, "sed is only classified as a command at command start");
 
-// Issue #46: program and pattern operands of text tools and interpreters are not paths.
 case_("awk '/^<<<<<<</,/^>>>>>>>/' js/a.js", false, "awk range program is not a path");
 case_("awk '/foo/' js/a.js", false, "awk regex program is not a path");
 case_("awk -F / '{print $1}' js/a.js", false, "awk -F separator is a pattern");
@@ -216,7 +215,6 @@ case_("ruby -e 'File.read(\"/etc/passwd\")'", true, "ruby string literal path ou
 case_("perl -ne 'print' /etc/passwd", true, "perl input file outside remains blocked");
 case_("python3 /etc/x.py", true, "interpreter script file outside remains blocked");
 case_("node -e \"s.replace(/'/g, 'x'); fs.readFileSync('/etc/passwd')\"", true, "unparseable program falls back to token analysis");
-// Issue #46 review findings.
 case_("rg --files /etc", true, "rg --files takes no pattern: the path outside is checked");
 case_("rg --files ../other", true, "rg --files parent path outside is checked");
 case_("rg --type-list /etc", true, "rg --type-list takes no pattern");
@@ -466,7 +464,6 @@ if (checkPathInsideWorkdir("/etc/passwd", CWD, CWD).dangerous) {
 	console.error("FAIL checkPathInsideWorkdir outside blocked");
 }
 
-// Issue #41: API endpoint arguments are not filesystem paths.
 case_("sonar api get \"/api/ce/activity?project=x\"", false, "sonar api endpoint");
 case_("EP=\"/api/ce/activity?project=x\"; sonar api get \"$EP\"", false, "endpoint via variable");
 case_("gh api /repos/o/r/pulls", false, "gh api endpoint");
@@ -489,7 +486,6 @@ case_("gh api \"/repos/$(cat /etc/passwd)\"", true, "command substitution in end
 case_("sonar api get --data /etc/passwd /api/x", true, "sonar non-strict form not exempted");
 case_("gh pr view /etc/passwd", true, "other gh subcommands unaffected");
 
-// Issue #53: node/deno/--opt= leftovers.
 const READ_PASSWD = `require("fs").readFileSync("/etc/passwd")`;
 case_(`node --eval='${READ_PASSWD}'`, true, "node --eval= split program is scanned");
 case_(`node --print='${READ_PASSWD}'`, true, "node --print= split program is scanned");
@@ -533,7 +529,6 @@ case_("deno eval --reload ../../x", true, "optional-value option followed by a r
 case_("deno eval --check -- 'x.replace(/a/,1)'", false, "regex program after -- allowed");
 case_("rg --color= foo src", false, "empty --opt= with relative path allowed");
 
-// Issue #59: an attached quoted value followed directly by more text is one shell word.
 case_("grep --exclude-from=''/etc/x foo", true, "attached empty quote + unquoted path is one value");
 case_("rg --ignore-file=''/etc/x foo", true, "attached empty single quote + path");
 case_(`rg --ignore-file=""/etc/x foo`, true, "attached empty double quote + path");
@@ -544,7 +539,6 @@ case_(`node --eval='fs.readFileSync("'/etc/passwd'")'`, true, "program spliced f
 case_("rg --glob='*'.ts '/api/' src", false, "joined attached glob value, pattern still allowed");
 case_("rg --ignore-file=''.ignore foo src", false, "joined attached relative value inside cwd");
 
-// Issue #60: $TMPDIR (the orchestrator's in-worktree scratch dir) is resolved from the environment.
 {
 	const savedTmpdir = process.env.TMPDIR;
 	process.env.TMPDIR = `${CWD}/.scratch`;
@@ -567,7 +561,6 @@ case_("rg --ignore-file=''.ignore foo src", false, "joined attached relative val
 	if (savedTmpdir === undefined) delete process.env.TMPDIR;
 	else process.env.TMPDIR = savedTmpdir;
 }
-// Issue #61: a literal after a concatenation operator is the tail of a runtime path.
 case_(`python3 -c "j=json.load(open('.agent-evidence/a/'+n+'/verification.json'))"`, false, "concatenated relative path fragment");
 case_(`python3 -c "j=json.load(open(d+'/verification.json'))"`, false, "fragment appended to a variable");
 case_(`python3 -c "p=d; p += '/x.json'; open(p)"`, false, "fragment appended with +=");
@@ -580,6 +573,23 @@ case_(`python3 -c "open(d+'/../../../../etc/passwd')"`, true, "fragment escaping
 case_(`python3 -c "open(''+'/etc/passwd')"`, true, "static concatenation of literals stays absolute");
 case_(`perl -e 'open F, ""."/etc/passwd"'`, true, "perl static concatenation stays absolute");
 case_(`python3 -c "os.system(d+' && cat /etc/passwd')"`, true, "fragment holding a command line is still analysed");
+
+case_("find generated -maxdepth 1 -type f -exec basename {} \\;", false, "find placeholder below an inside root");
+case_("find generated -maxdepth 1 -type f -exec cat {} \\;", false, "find placeholder used for a file read below an inside root");
+case_("find generated -maxdepth 1 -type f -exec rm {} \\;", true, "find placeholder used for deletion stays blocked");
+case_("find /etc -maxdepth 1 -type f -exec basename {} \\;", true, "find root outside remains blocked");
+case_("find /tmp -maxdepth 1 -type f -exec rm {} \\;", true, "find placeholder cannot hide deletion of the temp root");
+case_("find generated -exec rm /etc/x {} \\;", true, "other find delegate paths remain checked");
+case_("printf '1\\n' | xargs -I{} ps -p {} -o cwd=", false, "xargs placeholder passed to ps");
+case_("printf '1\\n' | xargs -I {} ps -p {} -o cwd=", false, "separated xargs replacement option");
+case_("printf '1\\n' | xargs --replace={} ps -p {} -o cwd=", false, "attached long xargs replacement option");
+case_("printf '1\\n' | xargs --replace {} ps -p {} -o cwd=", false, "separated long xargs replacement option");
+case_("printf '1\\n' | xargs -n 1 -I{} ps -p {} -o cwd=", false, "xargs options before a non-file delegate");
+case_("lsof -nP -iTCP:5173 | tail -1 | awk '{print $2}' | xargs -I{} ps -p {} -o cwd=", false, "reported xargs pipeline");
+case_("printf '/etc/passwd\\n' | xargs -I{} cat {}", true, "xargs placeholder passed to a file reader");
+case_("printf '/tmp/x\\n' | xargs -I{} rm {}", true, "xargs placeholder passed to a delete command");
+case_("printf 'script.js\\n' | xargs -I{} node {}", true, "unknown xargs delegate stays blocked");
+case_("echo {}", true, "placeholder outside a recognized delegation stays blocked");
 
 if (failed > 0) {
 	console.error(`\n${failed} test(s) failed`);

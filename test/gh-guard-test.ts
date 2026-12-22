@@ -4,8 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkCommand, type CheckerOptions } from "../src/checker";
 
-// The GitHub API checks must hold independently of the network guard, so they
-// run with it disabled (issue #65).
 const NETWORK_GUARD_OFF: CheckerOptions = { gitGuardsEnabled: true, networkGuardEnabled: false };
 
 /**

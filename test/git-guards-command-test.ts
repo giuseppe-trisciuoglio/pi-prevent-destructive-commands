@@ -91,7 +91,6 @@ const empty = makeProject();
 	check("guards off → git push allowed", isBlocked("git push", empty, false), false);
 	check("guards off → git push --force still blocked", isBlocked("git push --force", empty, false), true);
 
-	// Local data-loss and remote-ref deletion blocks are unconditional (issue #72).
 	check("guards off → git stash drop blocked", isBlocked("git stash drop", empty, false), true);
 	check("guards off → git stash drop stash@{0} blocked", isBlocked("git stash drop stash@{0}", empty, false), true);
 	check("guards off → git stash clear blocked", isBlocked("git stash clear", empty, false), true);
@@ -211,7 +210,6 @@ rmSync(commandProject, { recursive: true, force: true });
 
 rmSync(noFile, { recursive: true, force: true });
 
-// ─── git worktree remove --force (side-effect deletion, issue #45) ───────────
 
 {
 	const repo = realpathSync(mkdtempSync(join(tmpdir(), "pdc-worktree-")));
