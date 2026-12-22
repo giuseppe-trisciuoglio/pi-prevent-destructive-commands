@@ -4,7 +4,7 @@
 - Date: 2026-10-27
 - Author: Giuseppe Trisciuoglio
 - Issue: [#29](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/29)
-- Related: [ADR 0002](0002-workdir-guard.md)
+- Related: [ADR 0002](0002-workdir-guard.md), [ADR 0023](0023-runtime-replacement-placeholders.md)
 
 ## Context
 
