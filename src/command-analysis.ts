@@ -332,6 +332,7 @@ export function extractCommandSubstitutions(source: string, heredocBodiesRemoved
 export function scriptWordReadings(tokens: readonly string[], index: number): string[] {
 	const token = tokens[index];
 	if (token === undefined) return [];
+	if (isGluedToPrevious(tokens, index)) return [token];
 	const { word, end } = joinedWord(tokens, index);
 	return end > index + 1 && word !== token ? [token, word] : [token];
 }

@@ -89,6 +89,8 @@ be wrong without hiding anything, because its reading only adds blocks.
 - Where the reading without comments gives up, a later comment can still hide
   commands: `let x=1<<2`, newline, `# don't`, newline, `git reset --hard` is
   allowed.
+- A watch, strace or ltrace script whose first piece is empty
+  (`watch ''"git reset --hard"`) is still allowed, as in 1.9.0.
 - A block that came only from the words of a certain comment no longer covers an
   unrelated misreading after it: `# see /etc/hosts`, newline, `echo $'it\'s'`,
   newline, `git reset --hard` is allowed, as it always was without the comment.

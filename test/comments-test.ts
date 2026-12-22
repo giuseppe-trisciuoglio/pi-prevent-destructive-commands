@@ -127,6 +127,9 @@ const joinedWordCases: CheckCase[] = [
 	{ command: "bash -c 'grep '\\''git reset --hard'\\'' notes.md'", expectBlocked: false },
 	{ command: "bash -c 'echo it'\\''s; git reset --hard'", expectBlocked: false, note: "a bash syntax error runs nothing, so it keeps the verdict of main" },
 	{ command: "watch 'ls'", expectBlocked: false },
+	{ command: "watch 'find dist '\\''('\\'' -name '\\''*.js'\\'' -o -name '\\''*.css'\\'' '\\'')'\\'' -exec du -h {} +", expectBlocked: false },
+	{ command: "strace -f 'rsync -av -e '\\''ssh -p 22'\\'' src/ dst/'", expectBlocked: false },
+	{ command: "parallel 'FOO='\\''a b'\\'' npm test | grep '\\''git reset --hard'\\'' notes.md'", expectBlocked: false },
 ];
 
 runCheckCases(joinedWordCases, either);

@@ -9,7 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Both command guards now analyse the whole shell word that a string executor runs, with its adjacent quoted and escaped pieces joined as the shell joins them. An apostrophe written as `'\''` or `'"'"'` inside the string no longer splits the script, so `bash -c 'echo '\''a'\''; git reset --hard'`, `bash -c 'echo '"'"'a'"'"'; git reset --hard'` and `bash -c '# don'\''t` followed by a newline and `git reset --hard` are blocked, also with `sh -c`, `eval`, `su -c`, `npx -c`, `trap`, `parallel`, `watch`/`strace`/`ltrace`, a shell here-string, nested `bash -c` and multi-line scripts. The pieces are still analysed as before, so no command blocked by 1.9.0 becomes allowed; `bash -c 'echo it'\''s'` and `bash -c 'grep '\''git reset --hard'\'' notes.md'` stay allowed, and `bash -c 'echo it'\''s; git reset --hard'` keeps its verdict (bash rejects it as a syntax error and runs nothing). The remote command of `ssh` is unchanged, as are quotes nested in `"$(...)"` and `$'...'` (see issue #163). See issue #164 and the updated limits in `docs/adr/0033-shell-comments.md`.
+- Both command guards now analyse the whole shell word that a string executor runs (adjacent quoted and escaped pieces
+  joined as the shell joins them) in addition to its first piece. An apostrophe written as `'\''` or `'"'"'` no longer splits
+  the script of `bash -c`, `sh -c`, `eval`, `su -c`, `npx -c`, `trap`, `parallel`, `watch`/`strace`/`ltrace` or a shell here-string,
+  so `bash -c 'echo '\''a'\''; git reset --hard'` is blocked, also nested and multi-line. The pieces keep their verdict, so nothing blocked
+  becomes allowed; `bash -c 'echo it'\''s; git reset --hard'` keeps its verdict, because bash rejects it as a syntax error.
+  The remote command of `ssh` and quotes nested in `"$(...)"` / `$'...'` stay out of scope. Known limits in
+  `docs/adr/0033-shell-comments.md`. See issue #164.
 
 ## [1.9.0] - 2026-12-22
 
