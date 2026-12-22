@@ -87,6 +87,31 @@ async function runFunctionalChecks(handler: (...args: unknown[]) => Promise<unkn
 		ctx,
 	)) as ToolCallEventResult | undefined;
 	check(`${label}: allows "ls -la"`, safe === undefined, JSON.stringify(safe));
+
+	const analysisFailure = (await handler(
+		{
+			type: "tool_call",
+			toolCallId: "4",
+			toolName: "bash",
+			input: {
+				get command(): string {
+					throw new Error("analysis failure");
+				},
+			},
+		},
+		ctx,
+	)) as ToolCallEventResult | undefined;
+	check(`${label}: blocks when the analysis throws`, analysisFailure?.block === true, JSON.stringify(analysisFailure));
+	check(
+		`${label}: names the extension when the analysis throws`,
+		analysisFailure?.reason?.includes("prevent-destructive-commands") === true,
+		JSON.stringify(analysisFailure),
+	);
+	check(
+		`${label}: keeps the thrown error out of the reason`,
+		analysisFailure?.reason?.includes("analysis failure") === false,
+		JSON.stringify(analysisFailure),
+	);
 }
 
 async function testManifestDeclaresResolvableEntry(): Promise<void> {

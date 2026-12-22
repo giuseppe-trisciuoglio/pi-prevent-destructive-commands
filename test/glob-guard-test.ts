@@ -41,6 +41,25 @@ const destructiveCases: CheckCase[] = [
 
 runCheckCases(destructiveCases, (command) => checkCommand(command, CWD, 0, CWD));
 
+const reversedRangeCases: CheckCase[] = [
+	{ command: "rm -rf x[z-a]", expectBlocked: true, note: "reversed range in a class" },
+	{ command: "rm -rf src/a[9-0] /etc", expectBlocked: true, note: "reversed range in a class" },
+];
+
+runCheckCases(reversedRangeCases, (command) => checkCommandWorkdir(command, CWD));
+runCheckCases(reversedRangeCases, (command) => checkCommand(command, CWD, 0, CWD));
+
+check(
+	"reversed range: workdir guard blocks with a reason",
+	checkCommandWorkdir("rm -rf src/a[9-0] /etc", CWD).reason.length > 0,
+	true,
+);
+check(
+	"reversed range: destructive guard blocks with a reason",
+	checkCommand("rm -rf src/a[9-0] /etc", CWD, 0, CWD).reason.length > 0,
+	true,
+);
+
 check(
 	"write inside cwd with a glob",
 	checkToolInputWorkdir("write", { path: "docs/*.md" }, () => [], CWD).dangerous,

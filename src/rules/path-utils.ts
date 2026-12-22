@@ -120,7 +120,7 @@ function isVcsMetadataName(segment: string): boolean {
 }
 
 /** Converts one shell glob segment into an anchored regular expression. */
-function globSegmentToRegExp(segment: string): RegExp {
+function globSegmentToRegExp(segment: string): RegExp | null {
 	let source = "";
 	for (let i = 0; i < segment.length; i++) {
 		const c = segment[i]!;
@@ -139,18 +139,24 @@ function globSegmentToRegExp(segment: string): RegExp {
 			i = close;
 		} else source += c.replace(/[.+(){}|^$\\]/g, "\\$&");
 	}
-	return new RegExp(`^${source}$`, "i");
+	try {
+		return new RegExp(`^${source}$`, "i");
+	} catch {
+		return null;
+	}
 }
 
 /** Whether the glob `segment` can expand to the VCS metadata directory `name`. */
 function globSegmentMatches(segment: string, name: string): boolean {
+	const pattern = globSegmentToRegExp(segment);
+	if (pattern === null) return true;
 	// Without `dotglob`, a wildcard or class at the start of a segment never matches a dot-file,
 	// unless the class names the dot itself (`[.]git`), which is treated as a possible match.
 	const startsWithMagic = /^[*?[]/.test(segment);
 	if (startsWithMagic && !(segment.startsWith("[") && segment.slice(0, segment.indexOf("]") + 1).includes("."))) {
 		return false;
 	}
-	return globSegmentToRegExp(segment).test(name);
+	return pattern.test(name);
 }
 
 /** The VCS metadata name a glob segment can expand to, or `null`. */
