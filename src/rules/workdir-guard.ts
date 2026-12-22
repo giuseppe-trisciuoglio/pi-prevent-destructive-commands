@@ -704,6 +704,166 @@ function checkCommandPath(
 	return result;
 }
 
+interface AttachedPathOptionSpec {
+	options: ReadonlyMap<string, WorkdirAccess>;
+	flags?: string;
+	directories?: string;
+	subcommand?: string;
+	globalOnly?: boolean;
+	archiveModes?: boolean;
+}
+
+const COMPILER_ATTACHED_OPTIONS: ReadonlyMap<string, WorkdirAccess> = new Map([["o", "redirect"]]);
+
+const TARGET_DIRECTORY_ATTACHED_OPTIONS: ReadonlyMap<string, WorkdirAccess> = new Map([["t", "write"]]);
+
+const ATTACHED_PATH_OPTIONS: ReadonlyMap<string, AttachedPathOptionSpec> = new Map([
+	["curl", { options: new Map([["o", "redirect"], ["T", "read"]]), flags: "012346#BGIJLMNORSVZafgijklnpqsv" }],
+	["wget", { options: new Map([["O", "redirect"], ["P", "write"]]), flags: "46EFHKLNSVbcdhkmpqrvx", directories: "P" }],
+	["sort", { options: new Map([["o", "redirect"], ["T", "write"]]), flags: "CMRVbcdfghimnrsuz", directories: "T" }],
+	["patch", { options: new Map([["o", "redirect"], ["d", "write"]]), flags: "ENRTZbceflnstuv", directories: "d" }],
+	["gcc", { options: COMPILER_ATTACHED_OPTIONS }],
+	["cc", { options: COMPILER_ATTACHED_OPTIONS }],
+	["clang", { options: COMPILER_ATTACHED_OPTIONS }],
+	["g++", { options: COMPILER_ATTACHED_OPTIONS }],
+	["ld", { options: COMPILER_ATTACHED_OPTIONS }],
+	["go", { options: COMPILER_ATTACHED_OPTIONS, subcommand: "build" }],
+	["cp", { options: TARGET_DIRECTORY_ATTACHED_OPTIONS, flags: "HLNPRTXZabcdfilnprsuvx", directories: "t" }],
+	["mv", { options: TARGET_DIRECTORY_ATTACHED_OPTIONS, flags: "TZbfhinuv", directories: "t" }],
+	["install", { options: TARGET_DIRECTORY_ATTACHED_OPTIONS, flags: "CDTZbcdpsv", directories: "t" }],
+	["ln", { options: TARGET_DIRECTORY_ATTACHED_OPTIONS, flags: "FLPTbdfhinrsvw", directories: "t" }],
+	["unzip", { options: new Map([["d", "write"]]), flags: "CKLMVWX:abfjlnopqtuvz", directories: "d" }],
+	["grep", { options: new Map([["f", "read"]]), flags: "0123456789EFGHILPRTUVZabchilnoqrsuvwxyz" }],
+	["awk", { options: new Map([["f", "read"]]) }],
+	["make", { options: new Map([["f", "read"]]), flags: "BLRSbdeiknpqrstvw" }],
+	["xargs", { options: new Map([["a", "read"]]), flags: "0oprtx" }],
+	["p4", { options: new Map([["x", "read"], ["d", "read"]]), flags: "GIVahst", globalOnly: true }],
+	["tar", { options: new Map([["f", "read"]]), flags: "ABGJMOPRSUWZacdhijklmnoprtuvwxz", archiveModes: true }],
+]);
+
+const TAR_ARCHIVE_LETTERS = /[cruA]/;
+const TAR_ARCHIVE_LONG_OPTIONS: ReadonlySet<string> = new Set([
+	"--create", "--append", "--update", "--concatenate", "--catenate",
+]);
+
+const WRAPPER_VALUE_OPTIONS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+	["sudo", new Set(["-u", "-g", "-p", "-C", "-R", "-D", "-t", "-r", "-T", "-U", "-h"])],
+	["env", new Set(["-u", "-C", "-P"])],
+	["nice", new Set(["-n"])],
+	["timeout", new Set(["-k", "-s", "--signal", "--kill-after"])],
+	["ionice", new Set(["-c", "-n"])],
+	["time", new Set(["-f", "-o"])],
+]);
+
+const WRAPPER_DURATION = /^[0-9]*\.?[0-9]+[smhd]?$/;
+
+const HOME_REFERENCE = /^\$(?:HOME\b|\{HOME\})/;
+
+function attachedValueNeedsCheck(value: string): boolean {
+	return attachedValueIsPathLike(value) || (hasShellVariable(value) && (value.includes("/") || HOME_REFERENCE.test(value)));
+}
+
+function attachedValueIsPathLike(value: string): boolean {
+	return value.startsWith("/") || value.startsWith("~") || value.startsWith("..") || /(?:^|\/)\.\.(?:\/|$)/.test(value);
+}
+
+function tarCreatesArchive(tokens: readonly string[], head: number): boolean {
+	for (let j = head + 1; j < tokens.length; j++) {
+		const token = tokens[j]!;
+		if (COMMAND_SEPARATORS.has(token)) break;
+		if (TAR_ARCHIVE_LONG_OPTIONS.has(token)) return true;
+		const letters = /^-([A-Za-z]*)/.exec(token)?.[1];
+		if (letters !== undefined && TAR_ARCHIVE_LETTERS.test(letters)) return true;
+	}
+	return false;
+}
+
+function attachedOptionCommandHead(tokens: readonly string[], index: number): { word: string; index: number } | null {
+	const start = simpleCommandStart(tokens, index);
+	let j = start;
+	while (j < index) {
+		const token = tokens[j]!;
+		if (ASSIGNMENT_PREFIX.test(token)) {
+			j = joinedWord(tokens, j).end;
+			continue;
+		}
+		if (COMMAND_WORD_PREFIXES.has(token)) {
+			j++;
+			continue;
+		}
+		if (WRAPPER_COMMANDS.has(token)) {
+			j++;
+			while (j < index) {
+				const option = tokens[j]!;
+				if (ASSIGNMENT_PREFIX.test(option)) {
+					j = joinedWord(tokens, j).end;
+					continue;
+				}
+				if (option.startsWith("-")) {
+					j++;
+					if (WRAPPER_VALUE_OPTIONS.get(token)?.has(option) && j < index && !tokens[j]!.startsWith("-")) j++;
+					continue;
+				}
+				if (WRAPPER_DURATION.test(option)) {
+					j++;
+					continue;
+				}
+				break;
+			}
+			continue;
+		}
+		if (DELEGATION_COMMANDS.has(token)) {
+			let k = j + 1;
+			while (k < index && tokens[k]!.startsWith("-")) {
+				if (XARGS_VALUE_OPTIONS.has(tokens[k]!) && k + 1 < index && !tokens[k + 1]!.startsWith("-")) k++;
+				k++;
+			}
+			if (k >= index) return { word: token, index: j };
+			j = k;
+			continue;
+		}
+		if (token === "find") {
+			let exec = -1;
+			for (let k = start; k < index; k++) {
+				if (FIND_EXEC_FLAGS.has(tokens[k]!)) exec = k;
+			}
+			if (exec < 0) return { word: "find", index: j };
+			j = exec + 1;
+			continue;
+		}
+		if (token === "go" && tokens[j + 1] === "build") return { word: "go", index: j };
+		return { word: token, index: j };
+	}
+	return null;
+}
+
+function attachedPathOptionVerdict(tokens: readonly string[], index: number): { value: string; access: WorkdirAccess; directory: boolean } | null {
+	if (isGluedToPrevious(tokens, index)) return null;
+	const token = tokens[index]!;
+	if (!token.startsWith("-") || token.startsWith("--")) return null;
+	const head = attachedOptionCommandHead(tokens, index);
+	if (head === null) return null;
+	const spec = ATTACHED_PATH_OPTIONS.get(head.word);
+	if (spec === undefined) return null;
+	if (spec.subcommand !== undefined && tokens[head.index + 1] !== spec.subcommand) return null;
+	if (spec.globalOnly) {
+		for (let k = head.index + 1; k < index; k++) {
+			if (PERFORCE_GLOBAL_VALUE_OPTIONS.has(tokens[k]!)) k++;
+			else if (!tokens[k]!.startsWith("-")) return null;
+		}
+	}
+	let position = 1;
+	while (position < token.length && !spec.options.has(token[position]!) && spec.flags?.includes(token[position]!)) position++;
+	const option = token[position];
+	const access = option === undefined ? undefined : spec.options.get(option);
+	if (option === undefined || access === undefined) return null;
+	const attached = token.slice(position + 1);
+	const value = head.word === "go" ? attached.replace(/^=/, "") : attached;
+	if (value === "") return null;
+	if (spec.archiveModes === true && tarCreatesArchive(tokens, head.index)) return { value, access: "redirect", directory: false };
+	return { value, access, directory: spec.directories?.includes(option) === true };
+}
+
 function addPositionals(
 	tokens: string[],
 	start: number,
@@ -1636,6 +1796,16 @@ function checkCommandTokens(
 			const r = checkPath(attachedDirectory[1]!, "read");
 			if (r.dangerous) return r;
 			continue;
+		}
+
+		if (token.length > 2 && token.startsWith("-") && !token.startsWith("--")) {
+			const attached = attachedPathOptionVerdict(tokens, i);
+			const value = attached === null ? "" : expandLiteralAssignments(attached.value, literalAssignments);
+			if (attached !== null && attachedValueNeedsCheck(value)) {
+				const r = checkPath(attached.directory ? `${value}/` : value, attached.access);
+				if (r.dangerous) return r;
+				continue;
+			}
 		}
 
 		if (/\s/.test(token) && (token.includes("/") || RUNS_CD.test(token.replace(/\\(.)/gs, "$1")))) {
