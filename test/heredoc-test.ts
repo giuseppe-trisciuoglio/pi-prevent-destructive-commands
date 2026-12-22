@@ -5,7 +5,8 @@
  */
 
 import { checkCommand } from "../src/checker";
-import { type CheckCase, runCheckCases } from "./helpers";
+import { checkCommandWorkdir } from "../src/rules/workdir-guard";
+import { type CheckCase, check, finishTest, runCheckCases } from "./helpers";
 
 const CWD = "/home/user/projects/demo";
 
@@ -39,6 +40,146 @@ JSON`,
 EOF`,
 		expectBlocked: false,
 		note: "empty body",
+	},
+	{
+		command: "cat > a.md <<EOF\nBuilt on $(date)\nEOF",
+		expectBlocked: false,
+		note: "a harmless command substitution runs in an unquoted body",
+	},
+	{
+		command: "cat > a.md <<EOF\n$(git rev-parse HEAD)\nEOF",
+		expectBlocked: false,
+		note: "a harmless git substitution is allowed",
+	},
+	{
+		command: "cat > a.md <<EOF\n`npm test`\nEOF",
+		expectBlocked: false,
+		note: "a harmless backtick substitution is allowed",
+	},
+	{
+		command: "cat > a.md <<EOF\n\\$(rm -rf /etc)\nEOF",
+		expectBlocked: false,
+		note: "an escaped dollar substitution is literal",
+	},
+	{
+		command: "cat > a.md <<EOF\n\\`rm -rf /etc\\`\nEOF",
+		expectBlocked: false,
+		note: "escaped backticks are literal",
+	},
+	{
+		command: "cat > a.md <<EOF\n$((10 / 2))\nEOF",
+		expectBlocked: false,
+		note: "arithmetic expansion is not command substitution",
+	},
+	{
+		command: "cat > a.md <<EOF\nsee /etc/hosts\nEOF",
+		expectBlocked: false,
+		note: "an outside path outside a substitution stays data",
+	},
+	{
+		command: "cat > a.md <<EOF\n$HOME/x\nEOF",
+		expectBlocked: false,
+		note: "a plain variable stays data",
+	},
+	{
+		command: "cat > a.md <<'EOF'\n$(rm -rf /etc)\n`rm -rf /etc`\nEOF",
+		expectBlocked: false,
+		note: "a quoted delimiter makes every substitution literal",
+	},
+	{
+		command: "cat > a.md <<EOF\n$(rm -rf /etc\nEOF",
+		expectBlocked: false,
+		note: "an unterminated dollar substitution keeps the previous verdict",
+	},
+	{
+		command: "cat > a.md <<EOF\n`rm -rf /etc\nEOF",
+		expectBlocked: false,
+		note: "an unterminated backtick substitution keeps the previous verdict",
+	},
+	{
+		command: "gh pr create --body-file - <<EOF\nOrdinary pull request prose.\nEOF",
+		expectBlocked: false,
+		note: "ordinary pull request prose remains data",
+	},
+	{
+		command: "cat > a.md <<EOF\n$(echo \"issue #5\")\nEOF",
+		expectBlocked: false,
+		note: "a hash inside quotes is not a comment",
+	},
+	{
+		command: "cat > a.md <<EOF\n$(git log -1 --format=\"%h (%an)\")\nEOF",
+		expectBlocked: false,
+		note: "parentheses inside a quoted git format remain balanced",
+	},
+	{
+		command: "cat > a.md <<EOF\n$(echo a#b)\nEOF",
+		expectBlocked: false,
+		note: "a hash within a word is not a comment",
+	},
+	{
+		command: "cat > a.md <<EOF\n$(rm -rf /etc)\nEOF",
+		expectBlocked: true,
+		note: "a destructive dollar substitution in data is blocked",
+	},
+	{
+		command: "cat <<EOF\n`rm -rf /etc`\nEOF",
+		expectBlocked: true,
+		note: "a destructive backtick substitution is blocked without an output file",
+	},
+	{
+		command: "cat > a.md <<EOF\n${X:-$(rm -rf /etc)}\nEOF",
+		expectBlocked: true,
+		note: "a substitution nested in parameter expansion is blocked",
+	},
+	{
+		command: "cat > a.md <<EOF\n$(echo \")\"; rm -rf /etc)\nEOF",
+		expectBlocked: true,
+		note: "a quoted parenthesis does not terminate the substitution",
+	},
+	{
+		command: "cat > a.md <<EOF\n'$(rm -rf /etc)'\nEOF",
+		expectBlocked: true,
+		note: "quotes in the data body do not suppress expansion",
+	},
+	{
+		command: "cat > a.md <<EOF\n$(# don't )\n  rm -rf /etc)\nEOF",
+		expectBlocked: true,
+		note: "quotes and parentheses in a comment do not end the substitution",
+	},
+	{
+		command: "cat > a.md <<EOF\n$(case x in x) rm -rf /etc;; esac)\nEOF",
+		expectBlocked: true,
+		note: "a case statement consumes through the final parenthesis",
+	},
+	{
+		command: "cat > a.md <<EOF\n$(echo \"$(echo \")\")\"; rm -rf /etc)\nEOF",
+		expectBlocked: true,
+		note: "a nested substitution has independent double quotes",
+	},
+	{
+		command: "cat > a.md <<EOF\n$(echo \"${X:-\")\"}\"; rm -rf /etc)\nEOF",
+		expectBlocked: true,
+		note: "a braced expansion has independent double quotes",
+	},
+	{
+		command: "cat > a.md <<OUTER\n$(cat <<INNER\n)\nINNER\nrm -rf /etc)\nOUTER",
+		expectBlocked: true,
+		note: "a nested heredoc consumes through the final parenthesis",
+	},
+	{
+		command: "cat <<A <<B\nplain text\nA\n$(rm -rf /etc)\nB",
+		expectBlocked: true,
+		note: "a substitution in the second heredoc is blocked",
+	},
+	{
+		command: "psql <<EOF\nSELECT 1; $(rm -rf /etc)\nEOF",
+		expectBlocked: true,
+		note: "a substitution in a SQL heredoc remains checked",
+	},
+	{
+		command: "python3 - <<EOF\nprint($(rm -rf /etc))\nEOF",
+		expectBlocked: true,
+		note: "a substitution in an interpreter heredoc remains checked",
 	},
 	{
 		command: `cat <<- 'EOF'
@@ -349,6 +490,133 @@ EOF
 		expectBlocked: true,
 		note: "grouping and a pipeline keep the legacy analysis",
 	},
+	{
+		command: "cat > a.md <<EOF\nv$(cut -d. -f1 <<< \"$V\")\n\n# Host $(rm -rf /etc)\nEOF",
+		expectBlocked: true,
+		note: "a here-string does not swallow a heading that follows",
+	},
+	{
+		command: "cat > a.md <<EOF\n$(echo $((1<<3)))\n# Host $(rm -rf /etc)\nEOF",
+		expectBlocked: true,
+		note: "a shift does not swallow a heading that follows",
+	},
+	{
+		command: "cat > a.md <<EOF\n$(echo in case)\n# Host $(rm -rf /etc)\nEOF",
+		expectBlocked: true,
+		note: "the word case as an argument does not swallow what follows",
+	},
+	{
+		command: "cat > a.md <<EOF\n$(echo \"$(git log -1 --format=\"%h # %s\")\"; rm -rf /etc)\nEOF",
+		expectBlocked: true,
+		note: "a hash inside nested double quotes is not a comment",
+	},
+	{
+		command: "cat > a.md <<EOF\n$(echo $(date)#x; rm -rf /etc)\nEOF",
+		expectBlocked: true,
+		note: "a hash glued to a substitution is not a comment",
+	},
+	{
+		command: "cat > a.md <<EOF\n$(echo a\\ #b; rm -rf /etc)\nEOF",
+		expectBlocked: true,
+		note: "a hash after an escaped space is not a comment",
+	},
+	{
+		command: "cat > a.md <<EOF\n$(echo $'it\\'s # '; rm -rf /etc)\nEOF",
+		expectBlocked: true,
+		note: "an ANSI-C quote keeps its escaped apostrophe",
+	},
+	{
+		command: "cat > a.md <<EOF\n$(echo ${V:- # }; rm -rf /etc)\nEOF",
+		expectBlocked: true,
+		note: "a hash inside a parameter expansion is not a comment",
+	},
+	{
+		command: "cat > a.md <<EOF\n$(echo \"${V:-don't}\"; rm -rf /etc)\nEOF",
+		expectBlocked: true,
+		note: "an apostrophe in a double-quoted expansion is literal",
+	},
+	{
+		command: "cat > a.md <<EOF\n$((echo a); rm -rf /etc)\nEOF",
+		expectBlocked: true,
+		note: "a subshell opening a substitution is not arithmetic",
+	},
+	{
+		command: "cat > a.md <<EOF\n`# don't\nrm -rf /etc`\nEOF",
+		expectBlocked: true,
+		note: "a comment in backticks is removed",
+	},
+	{
+		command: "cat > a.md <<EOF\nv$(cut -d. -f1 <<< \"$V\")\n\nEdit /etc/app.conf (optional)\nEOF",
+		expectBlocked: false,
+		note: "prose after a here-string stays data",
+	},
+	{
+		command: "cat > a.md <<EOF\n$(echo $((1 << 4)))\nsee /etc/hosts (y)\nEOF",
+		expectBlocked: false,
+		note: "prose after a shift stays data",
+	},
+	{
+		command: "cat > a.md <<EOF\n$(case \"$E\" in prod) echo p;; *) echo d;; esac)\n\nEdit /etc/app.conf (optional)\nEOF",
+		expectBlocked: false,
+		note: "prose after a case statement stays data",
+	},
+	{
+		command: "cat > a.md <<EOF\n$(cat <<'X'\nhello (x)\nX\n)\nsee /etc/hosts (y)\nEOF",
+		expectBlocked: false,
+		note: "prose after a nested heredoc stays data",
+	},
+	{
+		command: "python3 - <<EOF\nx = \"$(docker system prune -af)\"\nEOF",
+		expectBlocked: true,
+		note: "a quoted substitution is checked in python3 input",
+	},
+	{
+		command: "psql <<EOF\nx = \"$(docker system prune -af)\"\nEOF",
+		expectBlocked: true,
+		note: "a quoted substitution is checked in psql input",
+	},
+	{
+		command: "bash <<EOF\nx = \"$(docker system prune -af)\"\nEOF",
+		expectBlocked: true,
+		note: "a quoted substitution is checked in bash input",
+	},
 ];
 
 runCheckCases(cases, (command) => checkCommand(command, CWD), (command) => command.split("\n")[0]);
+runCheckCases(
+	[{
+		command: "git commit -F - <<EOF\nOrdinary commit prose.\nEOF",
+		expectBlocked: false,
+		note: "ordinary commit prose remains data when the independent git commit guard is off",
+	}],
+	(command) => checkCommand(command, CWD, 0, CWD, { gitGuardsEnabled: false }),
+	(command) => command.split("\n")[0],
+);
+
+const HINT = "the shell runs this substitution in the heredoc body; quote the delimiter (<<'EOF') to write it as text";
+const guards = [
+	["command guard", (command: string) => checkCommand(command, CWD)],
+	["workdir guard", (command: string) => checkCommandWorkdir(command, CWD)],
+] as const;
+const hintCases: { note: string; command: string; plain: string }[] = [
+	{ note: "$(...)", command: "cat > a.md <<EOF\n$(rm -rf /etc)\nEOF", plain: "rm -rf /etc" },
+	{ note: "Markdown backtick", command: "cat > a.md <<EOF\nRun `rm -rf /etc` to reset.\nEOF", plain: "rm -rf /etc" },
+	{ note: "nested heredoc", command: "cat > a.md <<EOF\n$(cat <<X\n$(rm -rf /etc)\nX\n)\nEOF", plain: "rm -rf /etc" },
+];
+const unhintedCommands = [
+	"rm -rf /etc",
+	"echo $(rm -rf /etc)",
+	"bash <<'EOF'\nrm -rf /etc\nEOF",
+	"cat <<EOF; rm -rf /etc\nbuilt on $(date)\nEOF",
+];
+
+for (const [guard, run] of guards) {
+	for (const { note, command, plain } of hintCases) {
+		check(`${guard}: ${note} keeps the reason and appends the hint once`, run(command).reason, `${run(plain).reason} — ${HINT}`);
+	}
+	for (const command of unhintedCommands) {
+		const result = run(command);
+		check(`${guard}: no hint for ${JSON.stringify(command)}`, [result.dangerous, result.reason.includes(HINT)], [true, false]);
+	}
+}
+finishTest("heredoc substitution hint");

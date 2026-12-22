@@ -80,6 +80,9 @@ export function createCommandTokenCursor<T>(
 	};
 }
 
+const HEREDOC_SUBSTITUTION_HINT =
+	"the shell runs this substitution in the heredoc body; quote the delimiter (<<'EOF') to write it as text";
+
 /**
  * @param analyzeSqlBody Inspects a heredoc body as SQL when the command line carries a
  *   SQL client (`psql <<EOF`). Called with `null` when the heredoc could not be parsed
@@ -135,7 +138,253 @@ export function analyzeHeredocCommand(
 		}
 	}
 
+	for (let index = 0; index < extraction.bodies.length; index++) {
+		if (!extraction.expands[index]) continue;
+		for (const substitution of heredocSubstitutions(extraction.bodies[index]!)) {
+			const substitutionResult = analyzeBody(substitution);
+			if (!substitutionResult.dangerous) continue;
+			if (substitutionResult.reason.endsWith(HEREDOC_SUBSTITUTION_HINT)) return substitutionResult;
+			return { ...substitutionResult, reason: `${substitutionResult.reason} — ${HEREDOC_SUBSTITUTION_HINT}` };
+		}
+	}
+
 	return result;
+}
+
+interface ScannedText {
+	end: number;
+	text: string;
+}
+
+const parenthesizedScans = new Map<string, Map<number, ScannedText | null>>();
+
+function heredocSubstitutions(body: string): string[] {
+	parenthesizedScans.clear();
+	const substitutions: string[] = [];
+	let index = 0;
+	while (index < body.length) {
+		if (body[index] === "\\") {
+			index += 2;
+			continue;
+		}
+		if (body.startsWith("$((", index) && scanArithmetic(body, index + 3) !== null) {
+			index += 3;
+			continue;
+		}
+		const isParenthesized = body.startsWith("$(", index);
+		if (!isParenthesized && body[index] !== "`") {
+			index++;
+			continue;
+		}
+		const scanned = isParenthesized ? scanParenthesized(body, index + 2) : scanBackticks(body, index + 1);
+		if (scanned === null) break;
+		substitutions.push(scanned.text);
+		index = scanned.end;
+	}
+	return substitutions;
+}
+
+function scanParenthesized(source: string, start: number): ScannedText | null {
+	const scans = parenthesizedScans.get(source) ?? new Map<number, ScannedText | null>();
+	parenthesizedScans.set(source, scans);
+	const known = scans.get(start);
+	if (known !== undefined) return known;
+	const scanned = scanCommand(source, start, true);
+	scans.set(start, scanned);
+	return scanned;
+}
+
+function scanCommand(source: string, start: number, parenthesized: boolean): ScannedText | null {
+	const openCases: number[] = [];
+	const heredocs: { delimiter: string; stripTabs: boolean }[] = [];
+	let text = "";
+	let depth = 0;
+	let index = start;
+	let startsWord = true;
+	let startsCommand = true;
+	while (index < source.length) {
+		const character = source[index]!;
+		if (character === "\\") {
+			const continuesLine = source[index + 1] === "\n";
+			text += source.slice(index, index + 2);
+			index += 2;
+			if (!continuesLine) startsWord = startsCommand = false;
+			continue;
+		}
+		if (character === "#" && startsWord) {
+			while (index < source.length && source[index] !== "\n") index++;
+			continue;
+		}
+		const nested = scanNested(source, index, false);
+		if (nested === null) return null;
+		if (nested !== undefined) {
+			text += nested.text;
+			index = nested.end;
+			startsWord = startsCommand = false;
+			continue;
+		}
+		if (character === "\n") {
+			text += character;
+			index++;
+			for (const heredoc of heredocs.splice(0)) {
+				const end = nestedHeredocEnd(source, index, heredoc);
+				if (end === null) return null;
+				text += source.slice(index, end);
+				index = end;
+			}
+			startsWord = startsCommand = true;
+			continue;
+		}
+		if (source.startsWith("<<<", index)) {
+			text += "<<<";
+			index += 3;
+			startsWord = true;
+			startsCommand = false;
+			continue;
+		}
+		if (source.startsWith("((", index) && startsCommand) {
+			const arithmetic = scanArithmetic(source, index + 2);
+			if (arithmetic !== null) {
+				text += `((${arithmetic.text}`;
+				index = arithmetic.end;
+				startsWord = true;
+				startsCommand = false;
+				continue;
+			}
+		}
+		const heredoc = /^<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([^\s;|&<>()'"`$\\]+))/.exec(source.slice(index, index + 200));
+		if (heredoc !== null) {
+			heredocs.push({ delimiter: heredoc[2] ?? heredoc[3] ?? heredoc[4]!, stripTabs: heredoc[1] === "-" });
+			text += heredoc[0];
+			index += heredoc[0].length;
+			startsWord = startsCommand = false;
+			continue;
+		}
+		if (startsWord) {
+			const word = /^[A-Za-z!{]+(?=[\s;|&<>()]|$)/.exec(source.slice(index, index + 20))?.[0];
+			if (word !== undefined) {
+				if (startsCommand && word === "case") openCases.push(depth);
+				if (startsCommand && word === "esac") openCases.pop();
+				text += word;
+				index += word.length;
+				startsWord = false;
+				startsCommand = startsCommand && COMMAND_PREFIX_WORDS.has(word);
+				continue;
+			}
+		}
+		if (character === "(") depth++;
+		if (character === ")" && openCases.at(-1) !== depth) {
+			if (depth === 0 && parenthesized) return { end: index + 1, text };
+			depth--;
+		}
+		text += character;
+		index++;
+		startsWord = /[\s;|&<>()]/.test(character);
+		startsCommand = /[;|&()]/.test(character) || (startsCommand && /\s/.test(character));
+	}
+	return parenthesized ? null : { end: index, text };
+}
+
+const COMMAND_PREFIX_WORDS: ReadonlySet<string> = new Set(["!", "{", "if", "then", "elif", "else", "while", "until", "do", "time"]);
+
+function scanNested(source: string, index: number, inDoubleQuotes: boolean): ScannedText | null | undefined {
+	const prefixed = (prefix: string, scanned: ScannedText | null): ScannedText | null =>
+		scanned === null ? null : { end: scanned.end, text: prefix + scanned.text };
+	if (source.startsWith("$((", index)) {
+		const arithmetic = scanArithmetic(source, index + 3);
+		if (arithmetic !== null) return prefixed("$((", arithmetic);
+	}
+	if (source.startsWith("$(", index)) {
+		const command = scanParenthesized(source, index + 2);
+		return command === null ? null : { end: command.end, text: `$(${command.text})` };
+	}
+	if (source.startsWith("${", index)) return prefixed("${", scanUntil(source, index + 2, "}", inDoubleQuotes));
+	if (source[index] === "`") {
+		const end = backtickEnd(source, index + 1);
+		return end === null ? null : { end, text: source.slice(index, end) };
+	}
+	if (inDoubleQuotes) return undefined;
+	if (source[index] === '"') return prefixed('"', scanUntil(source, index + 1, '"', true));
+	const isAnsiQuote = source.startsWith("$'", index);
+	if (!isAnsiQuote && source[index] !== "'") return undefined;
+	let end = index + (isAnsiQuote ? 2 : 1);
+	while (end < source.length && source[end] !== "'") end += isAnsiQuote && source[end] === "\\" ? 2 : 1;
+	if (end >= source.length) return null;
+	const quoted = source.slice(index, end + 1);
+	return { end: end + 1, text: isAnsiQuote ? `'${quoted.slice(2, -1).replaceAll("\\'", "")}'` : quoted };
+}
+
+function scanUntil(source: string, start: number, closing: '"' | "}", inDoubleQuotes: boolean): ScannedText | null {
+	let text = "";
+	let index = start;
+	while (index < source.length) {
+		const character = source[index]!;
+		if (character === closing) return { end: index + 1, text: text + character };
+		if (character === "\\") {
+			text += source.slice(index, index + 2);
+			index += 2;
+			continue;
+		}
+		const nested = closing === "}" && character === '"'
+			? scanNested(source, index, false)
+			: scanNested(source, index, inDoubleQuotes);
+		if (nested === null) return null;
+		text += nested?.text ?? character;
+		index = nested?.end ?? index + 1;
+	}
+	return null;
+}
+
+function scanArithmetic(source: string, start: number): ScannedText | null {
+	let text = "";
+	let depth = 0;
+	let index = start;
+	while (index < source.length) {
+		const character = source[index]!;
+		if (character === ")" && depth === 0) {
+			return source[index + 1] === ")" ? { end: index + 2, text: `${text}))` } : null;
+		}
+		if (character === "\\") {
+			text += source.slice(index, index + 2);
+			index += 2;
+			continue;
+		}
+		const nested = character === "'" ? undefined : scanNested(source, index, false);
+		if (nested === null) return null;
+		if (character === "(") depth++;
+		if (character === ")") depth--;
+		text += nested?.text ?? character;
+		index = nested?.end ?? index + 1;
+	}
+	return null;
+}
+
+function nestedHeredocEnd(source: string, start: number, heredoc: { delimiter: string; stripTabs: boolean }): number | null {
+	let index = start;
+	while (index < source.length) {
+		const newline = source.indexOf("\n", index);
+		const end = newline < 0 ? source.length : newline;
+		const line = source.slice(index, end);
+		if ((heredoc.stripTabs ? line.replace(/^\t+/, "") : line) === heredoc.delimiter) return end;
+		index = end + 1;
+	}
+	return null;
+}
+
+function scanBackticks(source: string, start: number): ScannedText | null {
+	const end = backtickEnd(source, start);
+	if (end === null) return null;
+	const command = source.slice(start, end - 1).replace(/\\([$`\\])/g, "$1");
+	return { end, text: scanCommand(command, 0, false)?.text ?? command };
+}
+
+function backtickEnd(source: string, start: number): number | null {
+	let index = start;
+	while (index < source.length) {
+		if (source[index] === "`") return index + 1;
+		index += source[index] === "\\" ? 2 : 1;
+	}
+	return null;
 }
 
 interface PlainDataHeredoc {

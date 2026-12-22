@@ -778,6 +778,38 @@ case_(`node --eval='fs.readFileSync("'/etc/passwd'")'`, true, "program spliced f
 case_("rg --glob='*'.ts '/api/' src", false, "joined attached glob value, pattern still allowed");
 case_("rg --ignore-file=''.ignore foo src", false, "joined attached relative value inside cwd");
 
+case_("cat > a.md <<EOF\nBuilt on $(date)\nEOF", false, "a harmless command substitution runs in an unquoted body");
+case_("cat > a.md <<EOF\n$(git rev-parse HEAD)\nEOF", false, "a harmless git substitution is allowed");
+case_("cat > a.md <<EOF\n`npm test`\nEOF", false, "a harmless backtick substitution is allowed");
+case_("cat > a.md <<EOF\n\\$(rm -rf /etc)\nEOF", false, "an escaped dollar substitution is literal");
+case_("cat > a.md <<EOF\n\\`rm -rf /etc\\`\nEOF", false, "escaped backticks are literal");
+case_("cat > a.md <<EOF\n$((10 / 2))\nEOF", false, "arithmetic expansion is not command substitution");
+case_("cat > a.md <<EOF\nsee /etc/hosts\nEOF", false, "an outside path outside a substitution stays data");
+case_("cat > a.md <<EOF\n$HOME/x\nEOF", false, "a plain variable stays data");
+case_("cat > a.md <<'EOF'\n$(rm -rf /etc)\n`rm -rf /etc`\nEOF", false, "a quoted delimiter makes every substitution literal");
+case_("cat > a.md <<EOF\n$(rm -rf /etc\nEOF", false, "an unterminated dollar substitution keeps the previous verdict");
+case_("cat > a.md <<EOF\n`rm -rf /etc\nEOF", false, "an unterminated backtick substitution keeps the previous verdict");
+case_("git commit -F - <<EOF\nOrdinary commit prose.\nEOF", false, "ordinary commit prose remains data");
+case_("gh pr create --body-file - <<EOF\nOrdinary pull request prose.\nEOF", false, "ordinary pull request prose remains data");
+case_("cat > a.md <<EOF\n$(echo \"issue #5\")\nEOF", false, "a hash inside quotes is not a comment");
+case_("cat > a.md <<EOF\n$(git log -1 --format=\"%h (%an)\")\nEOF", false, "parentheses inside a quoted git format remain balanced");
+case_("cat > a.md <<EOF\n$(echo a#b)\nEOF", false, "a hash within a word is not a comment");
+case_("cat > a.md <<EOF\n$(rm -rf /etc)\nEOF", true, "a destructive dollar substitution in data is blocked");
+case_("cat <<EOF\n`rm -rf /etc`\nEOF", true, "a destructive backtick substitution is blocked without an output file");
+case_("cat > a.md <<EOF\n${X:-$(rm -rf /etc)}\nEOF", true, "a substitution nested in parameter expansion is blocked");
+case_("cat > a.md <<EOF\n$(cat \"/etc/passwd\")\nEOF", true, "an outside read in a substitution is blocked");
+case_("cat > a.md <<EOF\n$(echo \")\"; rm -rf /etc)\nEOF", true, "a quoted parenthesis does not terminate the substitution");
+case_("cat > a.md <<EOF\n$((1 + $(cat /etc/passwd)))\nEOF", true, "a substitution nested in arithmetic expansion is blocked");
+case_("cat > a.md <<EOF\n'$(rm -rf /etc)'\nEOF", true, "quotes in the data body do not suppress expansion");
+case_("cat > a.md <<EOF\n$(# don't )\n  rm -rf /etc)\nEOF", true, "quotes and parentheses in a comment do not end the substitution");
+case_("cat > a.md <<EOF\n$(case x in x) rm -rf /etc;; esac)\nEOF", true, "a case statement consumes through the final parenthesis");
+case_("cat > a.md <<EOF\n$(echo \"$(echo \")\")\"; rm -rf /etc)\nEOF", true, "a nested substitution has independent double quotes");
+case_("cat > a.md <<EOF\n$(echo \"${X:-\")\"}\"; rm -rf /etc)\nEOF", true, "a braced expansion has independent double quotes");
+case_("cat > a.md <<OUTER\n$(cat <<INNER\n)\nINNER\nrm -rf /etc)\nOUTER", true, "a nested heredoc consumes through the final parenthesis");
+case_("cat <<A <<B\nplain text\nA\n$(rm -rf /etc)\nB", true, "a substitution in the second heredoc is blocked");
+case_("psql <<EOF\nSELECT 1; $(rm -rf /etc)\nEOF", true, "a substitution in a SQL heredoc remains checked");
+case_("python3 - <<EOF\nprint($(rm -rf /etc))\nEOF", true, "a substitution in an interpreter heredoc remains checked");
+
 case_(`python3 - <<'PY'
 from pathlib import Path
 root = Path.cwd() / 'notes.md'
@@ -1271,6 +1303,22 @@ case_("echo \"cat /etc/passwd\" \\; > r.sh", true, "an escaped semicolon does no
 case_("echo \"cat /etc/passwd\" \"&&\" ls > r.sh", true, "a quoted and-operator does not end the command");
 case_("echo \"cat /etc/passwd\" `date; ls` > r.sh", true, "a separator inside backticks does not end the command");
 case_("echo \"cat /etc/passwd\" <&- > r.sh", true, "a redirect after closing stdin writes the text");
+
+case_("cat > a.md <<EOF\nv$(cut -d. -f1 <<< \"$V\")\n\n# Host $(rm -rf /etc)\nEOF", true, "a here-string does not swallow a heading that follows");
+case_("cat > a.md <<EOF\n$(echo $((1<<3)))\n# Host $(rm -rf /etc)\nEOF", true, "a shift does not swallow a heading that follows");
+case_("cat > a.md <<EOF\n$(echo in case)\n# Host $(rm -rf /etc)\nEOF", true, "the word case as an argument does not swallow what follows");
+case_("cat > a.md <<EOF\n$(echo \"$(git log -1 --format=\"%h # %s\")\"; rm -rf /etc)\nEOF", true, "a hash inside nested double quotes is not a comment");
+case_("cat > a.md <<EOF\n$(echo $(date)#x; rm -rf /etc)\nEOF", true, "a hash glued to a substitution is not a comment");
+case_("cat > a.md <<EOF\n$(echo a\\ #b; rm -rf /etc)\nEOF", true, "a hash after an escaped space is not a comment");
+case_("cat > a.md <<EOF\n$(echo $'it\\'s # '; rm -rf /etc)\nEOF", true, "an ANSI-C quote keeps its escaped apostrophe");
+case_("cat > a.md <<EOF\n$(echo ${V:- # }; rm -rf /etc)\nEOF", true, "a hash inside a parameter expansion is not a comment");
+case_("cat > a.md <<EOF\n$(echo \"${V:-don't}\"; rm -rf /etc)\nEOF", true, "an apostrophe in a double-quoted expansion is literal");
+case_("cat > a.md <<EOF\n$((echo a); rm -rf /etc)\nEOF", true, "a subshell opening a substitution is not arithmetic");
+case_("cat > a.md <<EOF\n`# don't\nrm -rf /etc`\nEOF", true, "a comment in backticks is removed");
+case_("cat > a.md <<EOF\nv$(cut -d. -f1 <<< \"$V\")\n\nEdit /etc/app.conf (optional)\nEOF", false, "prose after a here-string stays data");
+case_("cat > a.md <<EOF\n$(echo $((1 << 4)))\nsee /etc/hosts (y)\nEOF", false, "prose after a shift stays data");
+case_("cat > a.md <<EOF\n$(case \"$E\" in prod) echo p;; *) echo d;; esac)\n\nEdit /etc/app.conf (optional)\nEOF", false, "prose after a case statement stays data");
+case_("cat > a.md <<EOF\n$(cat <<'X'\nhello (x)\nX\n)\nsee /etc/hosts (y)\nEOF", false, "prose after a nested heredoc stays data");
 
 if (failed > 0) {
 	console.error(`\n${failed} test(s) failed`);
