@@ -27,7 +27,9 @@ contain a client directive, where `/*` is a real glob:
 1. any backslash in the text;
 2. for `sqlite3`, a line whose first non-blank character is `.`;
 3. for `mysql`, the words `system`, `source`, `tee`, `pager`, `edit` or
-   `delimiter`, case-insensitive.
+   `delimiter`, case-insensitive;
+4. for `psql`, the word `PROGRAM`, case-insensitive: `COPY … TO/FROM PROGRAM`
+   runs its string in a shell.
 
 The inline SQL is found by the parser of the destructive-statement guard
 (`parseSqlInputs`). A SQL argument with a shell expansion, or written as several
@@ -51,14 +53,11 @@ a `/*` differently from the guard, which hid executed SQL from the scan.
 A comment that mentions an outside path (`/* see /etc/x */`) stays blocked, as
 does SQL that combines a block comment with one of the directive forms.
 
-### Open problems
+### Open problem
 
 - `src/tokenizer.ts` drops backslashes inside double quotes, so rule 1 does not
   see them: `psql -c "\! rm -rf /* */"` is allowed. It is fixed by the tokenizer
   change of #115; PR #119 must not be merged before the branch includes it.
-- SQL that runs a shell command from a string is not a directive under these
-  rules: `psql -c "COPY (SELECT 1) TO PROGRAM 'rm -rf /* */'"` is allowed,
-  although it is blocked without this change. Not yet decided.
 
 ### Known limitations
 

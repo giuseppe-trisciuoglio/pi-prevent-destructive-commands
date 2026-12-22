@@ -693,6 +693,7 @@ const GLUED_SQL_OPTION = /^--?[A-Za-z][\w-]*=?$/;
 function blankSqlCommentMarkers(sql: string, client: string): string {
 	const mayRunDirective =
 		sql.includes("\\") ||
+		(client === "psql" && /\bprogram\b/i.test(sql)) ||
 		(client === "sqlite3" && /^\s*\./m.test(sql)) ||
 		(client === "mysql" && /\b(?:system|source|tee|pager|edit|delimiter)\b/i.test(sql));
 	return mayRunDirective ? sql : sql.replace(SQL_COMMENT_MARKERS, " ");

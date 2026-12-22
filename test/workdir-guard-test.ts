@@ -662,6 +662,10 @@ case_("sqlite3 app.db <<< \"# /*\nSELECT readfile('/etc/passwd');\n# */\"", true
 case_("sqlite3 -- app.db \"-- \"\"/*\nSELECT readfile('/etc/passwd'); /* */\"", true, "R4 marker in an adjacent quoted segment");
 case_("psql -v c=-- <<< \":c /*\nCOPY t FROM '/etc/passwd';\n:c */\"", true, "R5 psql variable supplies the marker");
 case_("mysql -e \"--x system rm -rf \"\"/* */\"", true, "quoted segment starting with a dash is not an option");
+case_("psql -c \"COPY (SELECT 1) TO PROGRAM 'rm -rf /* */'\"", true, "COPY TO PROGRAM, double quotes");
+case_("psql -c 'COPY (SELECT 1) TO PROGRAM $$rm -rf /* */$$'", true, "COPY TO PROGRAM, single quotes");
+case_("psql -c \"copy t from program 'cat /* */'\"", true, "COPY FROM PROGRAM, double quotes, lower case");
+case_("psql -c 'COPY t FROM PROGRAM $$cat /* */$$'", true, "COPY FROM PROGRAM, single quotes");
 
 if (failed > 0) {
 	console.error(`\n${failed} test(s) failed`);
