@@ -111,28 +111,6 @@ function trailingBackslashRun(source: string, index: number): number {
 	return length;
 }
 
-function closesCommandSubstitution(source: string, closeIndex: number): boolean {
-	let depth = 0;
-	let index = closeIndex;
-	while (index >= 0) {
-		const character = source[index]!;
-		if (character === ")") depth++;
-		else if (character === "(") {
-			depth--;
-			if (depth === 0) {
-				const before = source[index - 1];
-				return before === "$" || before === "<";
-			}
-		} else if (character === "'" || character === '"') {
-			const opening = source.lastIndexOf(character, index - 1);
-			if (opening < 0) return false;
-			index = opening;
-		}
-		index--;
-	}
-	return false;
-}
-
 export function isShellCommentStart(source: string, index: number): boolean {
 	if (source[index] !== "#") return false;
 	if (index === 0) return true;
@@ -141,8 +119,8 @@ export function isShellCommentStart(source: string, index: number): boolean {
 	if (previous === "'" || previous === '"' || previous === "`" || previous === "}") return false;
 	if (previous === " " || previous === "\t") return trailingBackslashRun(source, index - 2) % 2 === 0;
 	if (";&|()<>".includes(previous)) {
-		if (previous === ")") return !closesCommandSubstitution(source, index - 1);
-		return true;
+		if (trailingBackslashRun(source, index - 2) % 2 === 1) return false;
+		return previous !== ")";
 	}
 	return false;
 }
@@ -314,6 +292,7 @@ export function tokenize(input: string): string[] {
 	let parameterDepth = 0;
 	let arithmeticDepth = 0;
 	let commentSuppressedUntil = -1;
+	let backtickDepth = 0;
 
 	function flush(): boolean {
 		if (current.length > 0) {
@@ -419,6 +398,7 @@ export function tokenize(input: string): string[] {
 			arithmeticDepth++;
 		if (arithmeticDepth > 0 && input.startsWith("))", i)) arithmeticDepth--;
 		if (ch === "}" && parameterDepth > 0) parameterDepth--;
+		if (ch === "`") backtickDepth = backtickDepth === 0 ? 1 : 0;
 
 		if (
 			ch === "#" &&
@@ -427,7 +407,11 @@ export function tokenize(input: string): string[] {
 			i >= commentSuppressedUntil &&
 			isShellCommentStart(input, i)
 		) {
-			while (i < input.length && input[i] !== "\n") i++;
+			i++;
+			while (i < input.length && input[i] !== "\n") {
+				if (backtickDepth > 0 && input[i] === "`" && trailingBackslashRun(input, i - 1) % 2 === 0) break;
+				i++;
+			}
 			continue;
 		}
 
