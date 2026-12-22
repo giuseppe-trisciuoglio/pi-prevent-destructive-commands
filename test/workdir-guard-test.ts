@@ -324,6 +324,20 @@ case_("sed \"s/a\\/b/g;s/e /etc/g\" f", true, "a double-quoted escaped slash doe
 case_("sed \"s/a\\/b/g;s/w ../../outside/g\" f", true, "a double-quoted escaped slash does not hide a relative w target");
 case_("sed \"s/a/$\\\nX/\" f", true, "a variable split by a line continuation is still an expansion");
 
+case_("sed -e 's/a/b/' --in-place src/../../lib/parser", true, "an option that contains e does not make the next operand a script");
+case_("sed -e 's/a/b/' --in-place=.bak src/../../lib/parser", true, "an option that contains e does not make the next operand a script");
+case_("sed -e 's/a/b/' -i.save src/../../lib/parser", true, "an option that contains e does not make the next operand a script");
+case_("sed -e 's/a/b/' --quiet src/../../lib/parser", true, "an option that contains e does not make the next operand a script");
+case_("sed -nes/a/b/p src/../../lib/parser", true, "an option that contains e does not make the next operand a script");
+case_("sed --expr=p src/../../lib/parser", true, "an option that contains e does not make the next operand a script");
+case_("sed --in-place=.bak src/../../lib/parser --expr=p", true, "an option that contains e does not make the next operand a script");
+case_("sed -i '' src/../../lib/parser", true, "an option that contains e does not make the next operand a script");
+case_("sed --in-place -e 's|../../../../x|y|' f", false, "allowed sed option or stream form");
+case_("sed --regexp-extended -e 's|../../../../x|y|' f", false, "allowed sed option or stream form");
+case_("sed -e 's|../../../../x|y|' --in-place f", false, "allowed sed option or stream form");
+case_("sed -n 's/a/b/w/dev/stdout' f", false, "allowed sed option or stream form");
+case_("sed 'r/dev/stdin' f", false, "allowed sed option or stream form");
+case_("sed 's|a|b|w /dev/sda' f", true, "an option that contains e does not make the next operand a script");
 case_("awk '/^<<<<<<</,/^>>>>>>>/' js/a.js", false, "awk range program is not a path");
 case_("awk '/foo/' js/a.js", false, "awk regex program is not a path");
 case_("awk -F / '{print $1}' js/a.js", false, "awk -F separator is a pattern");

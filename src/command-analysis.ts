@@ -268,6 +268,7 @@ function parseSedAddress(
 }
 
 const SED_SUBSTITUTION_FLAGS = "gpIiMm";
+const SED_STANDARD_STREAMS: ReadonlySet<string> = new Set(["/dev/stdin", "/dev/stdout", "/dev/stderr"]);
 
 function parseSedSubstitution(script: string, start: number): { end: number; writeTarget: string | null } | null {
 	const delimiter = script[start + 1];
@@ -363,7 +364,7 @@ function parseSedScript(script: string, readOnly = false): SedFileOperand[] | nu
 		} else if (command === "s") {
 			const substitution = parseSedSubstitution(script, i);
 			if (substitution === null) return null;
-			if (substitution.writeTarget !== null) {
+			if (substitution.writeTarget !== null && !SED_STANDARD_STREAMS.has(substitution.writeTarget)) {
 				files.push({ path: substitution.writeTarget, access: "write" });
 			}
 			i = substitution.end;
@@ -374,12 +375,12 @@ function parseSedScript(script: string, readOnly = false): SedFileOperand[] | nu
 		} else if (command === "w" || command === "W") {
 			const file = parseSedFileName(script, i + 1);
 			if (file === null) return null;
-			files.push({ path: file.path, access: "write" });
+			if (!SED_STANDARD_STREAMS.has(file.path)) files.push({ path: file.path, access: "write" });
 			i = file.end;
 		} else if (command === "r" || command === "R") {
 			const file = parseSedFileName(script, i + 1);
 			if (file === null) return null;
-			files.push({ path: file.path, access: "read" });
+			if (!SED_STANDARD_STREAMS.has(file.path)) files.push({ path: file.path, access: "read" });
 			i = file.end;
 		} else {
 			return null;
@@ -526,11 +527,24 @@ export function classifySedOperands(
 				continue;
 			}
 
-			const shortOptions = token.slice(1);
-			if (shortOptions.includes("e")) {
-				expectsExpression = true;
-			} else if (shortOptions.includes("f")) {
-				expectsScriptFile = true;
+			if (/^--e[a-z]*=./.test(token)) {
+				chunks.push({ script: "", index: null, files: null, mainExempts: false, mainBlocks: false });
+				expressionProvided = true;
+			}
+			if (/^--fi[a-z]*=./.test(token)) scriptFileProvided = true;
+			const cluster = /^-[nErsuzaHl]+([ef])([^]*)$/.exec(token);
+			if (cluster !== null) {
+				const [, option, value] = cluster;
+				if (value === "") {
+					if (option === "e") expectsExpression = true;
+					else expectsScriptFile = true;
+				} else if (option === "e") {
+					addScript(cursor, value!, "attachedValue");
+					expressionProvided = true;
+				} else {
+					scriptFilePaths.push(value!);
+					scriptFileProvided = true;
+				}
 			}
 			cursor++;
 			continue;
@@ -544,7 +558,9 @@ export function classifySedOperands(
 		cursor++;
 	}
 
-	const allParsed = !scriptFileProvided && chunks.every((chunk) => chunk.files !== null);
+	const onlyOperandMayBeFile = emptyBackupSuffix && !expressionProvided && positionalCount === 1;
+	const allParsed =
+		!scriptFileProvided && !onlyOperandMayBeFile && chunks.every((chunk) => chunk.files !== null);
 	let unsafeInlineScript = false;
 	for (const chunk of chunks) {
 		if (allParsed && /[/\\]/.test(chunk.script)) {
