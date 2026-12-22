@@ -4,6 +4,7 @@
 - Date: 2026-11-24
 - Author: Giuseppe Trisciuoglio
 - Issue: [#60](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/60)
+- Related: [ADR 0024](0024-literal-assignment-expansion.md)
 
 ## Context
 

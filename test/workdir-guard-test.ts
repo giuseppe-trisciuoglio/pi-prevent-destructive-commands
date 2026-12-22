@@ -594,6 +594,27 @@ case_("printf '/tmp/x\\n' | xargs -I{} rm {}", true, "xargs placeholder passed t
 case_("printf 'script.js\\n' | xargs -I{} node {}", true, "unknown xargs delegate stays blocked");
 case_("echo {}", true, "placeholder outside a recognized delegation stays blocked");
 
+case_("D=docs/style && ls $D/planes", false, "literal assignment with a slash suffix");
+case_("D=docs/style && ls ${D}/planes", false, "braced literal assignment with a slash suffix");
+case_("D=docs/style && ls \"$D/planes\"", false, "quoted literal assignment with a slash suffix");
+case_("D=docs/style && cat $D-suffix/file", false, "literal assignment with an attached suffix");
+case_("D=docs/style && cd $D && cat ../outside", false, "literal assignment used for cd tracking");
+case_("D=docs/style && cat ${D:-/etc}/x", true, "parameter expansion with a default stays unresolvable");
+case_("D=docs/style && ls $D", false, "bare literal assignment stays allowed");
+case_("D=docs/style && rm $D", false, "bare literal assignment used as an inside write target");
+case_("D=../other && ls $D/x", true, "literal assignment escaping through a parent");
+case_("D=/etc && cat $D/passwd", true, "absolute literal assignment");
+case_("D=../other && rm $D", true, "bare literal assignment used as an outside write target");
+case_("D=$HOME && ls $D/x", true, "assignment from another variable stays unresolvable");
+case_("D=$(pwd) && ls $D/x", true, "assignment from a command substitution stays unresolvable");
+case_("D=docs/* && ls $D/x", true, "assignment from a glob stays unresolvable");
+case_("D=docs/style && D=../other && ls $D/x", true, "later literal assignment replaces the old value");
+case_("D=../other && false && D=docs/style && ls $D/x", true, "conditional assignment cannot replace the old value");
+case_("false && D=docs/style && ls $D/x", true, "assignment in a skipped branch is not trusted");
+case_("D=docs/style && unset D && ls $D/x", true, "unset invalidates the old literal value");
+case_("D=docs/style && eval 'D=/etc' && ls $D/x", true, "eval invalidates the old literal value");
+case_("D=docs/style ls $D/planes", true, "temporary environment assignment is not persistent expansion");
+
 if (failed > 0) {
 	console.error(`\n${failed} test(s) failed`);
 	process.exit(1);
