@@ -34,9 +34,23 @@ extracted. Backslash-escaped `$(` and backticks are literal.
 
 A parenthesized substitution ends at its balanced closing parenthesis.
 Parentheses inside single or double quotes do not affect the balance, and
-backslash-escaped characters are skipped. Quotes elsewhere in the heredoc body
-have no syntactic meaning and do not hide a substitution. Backtick
-substitutions end at the next unescaped backtick.
+backslash-escaped characters are skipped. Outside quotes, a `#` at the start
+of a word begins a comment extending through the end of the line; its quotes
+and parentheses are ignored. Comments are removed before recursive command
+analysis so an apostrophe or other quote in a comment cannot hide a later
+command. A hash inside quotes or within a word is not a comment.
+
+A nested `$()` inside double quotes is scanned recursively with its own quote
+state. A `${...}` expansion inside double quotes is likewise scanned with
+independent quotes, including nested command and parameter expansions. Quotes
+elsewhere in the heredoc body have no syntactic meaning and do not hide a
+substitution. Backtick substitutions end at the next unescaped backtick.
+
+When an unquoted `case` word or `<<` occurs inside a parenthesized
+substitution, the scanner does not attempt to parse that shell structure. The
+substitution extends through the final `)` of the heredoc body, ensuring that
+case-item parentheses or a nested heredoc cannot leave a later command outside
+the analysed text.
 
 An unterminated substitution produces no new substitution analysis: the shell
 reports a syntax error and runs nothing, so the previous verdict is retained.
@@ -53,8 +67,12 @@ command analysis by this change.
 - Unquoted data bodies containing `$(rm -rf /etc)`, `` `rm -rf /etc` ``,
   `${X:-$(rm -rf /etc)}` or a command substitution inside arithmetic expansion
   are checked by both guards.
-- A quoted parenthesis cannot truncate a substitution and hide a following
-  destructive command.
+- A quoted parenthesis, a comment containing quotes or parentheses, a nested
+  substitution or parameter expansion with independent quotes, a `case`
+  statement, and a nested heredoc cannot truncate a substitution and hide a
+  following destructive command.
+- `$(echo "issue #5")`, `$(git log -1 --format="%h (%an)")` and
+  `$(echo a#b)` remain allowed.
 - Multiple heredoc bodies are inspected in their extracted order, including a
   substitution in the second body.
 - Harmless substitutions such as `$(date)`, `$(git rev-parse HEAD)` and
@@ -74,7 +92,8 @@ conservative fallback already provided by extraction.
 
 `npm run test:heredoc` and `npm run test:workdir-guard` cover dangerous and
 harmless dollar and backtick substitutions, parameter and arithmetic nesting,
-quoted parentheses, escaped forms, quoted delimiters, unterminated
-substitutions, plain variables and paths, multiple heredocs, SQL and
-interpreter bodies, and ordinary commit and pull-request prose. The full
+quoted parentheses, comments and literal hashes, recursive quote state,
+`case` statements, nested heredocs, escaped forms, quoted delimiters,
+unterminated substitutions, plain variables and paths, multiple heredocs, SQL
+and interpreter bodies, and ordinary commit and pull-request prose. The full
 `npm test` and `npm run typecheck` guard against changes to existing verdicts.

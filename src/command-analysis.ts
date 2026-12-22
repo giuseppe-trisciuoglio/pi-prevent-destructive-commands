@@ -164,7 +164,7 @@ function heredocSubstitutions(body: string): string[] {
 			}
 			const end = parenthesizedSubstitutionEnd(body, index + 2);
 			if (end === null) break;
-			substitutions.push(body.slice(index + 2, end - 1));
+			substitutions.push(withoutShellComments(body.slice(index + 2, end - 1)));
 			index = end;
 			continue;
 		}
@@ -191,9 +191,16 @@ function parenthesizedSubstitutionEnd(body: string, start: number): number | nul
 				index += index + 1 < body.length ? 2 : 1;
 				continue;
 			}
-			if (character === quote) {
-				quote = null;
-				index++;
+			if (quote === '"' && character === "$" && body[index + 1] === "(" && body[index + 2] !== "(") {
+				const end = parenthesizedSubstitutionEnd(body, index + 2);
+				if (end === null) return null;
+				index = end;
+				continue;
+			}
+			if (quote === '"' && character === "$" && body[index + 1] === "{") {
+				const end = bracedExpansionEnd(body, index + 2);
+				if (end === null) return null;
+				index = end;
 				continue;
 			}
 			if (quote === '"' && character === "`") {
@@ -202,11 +209,30 @@ function parenthesizedSubstitutionEnd(body: string, start: number): number | nul
 				index = end + 1;
 				continue;
 			}
+			if (character === quote) {
+				quote = null;
+				index++;
+				continue;
+			}
 			index++;
 			continue;
 		}
 		if (character === "\\") {
 			index += index + 1 < body.length ? 2 : 1;
+			continue;
+		}
+		if (character === "#" && startsShellWord(body, index, start)) {
+			const newline = body.indexOf("\n", index + 1);
+			index = newline < 0 ? body.length : newline + 1;
+			continue;
+		}
+		if ((character === "<" && body[index + 1] === "<") || isCaseWord(body, index, start)) {
+			return lastParenthesizedSubstitutionEnd(body, start);
+		}
+		if (character === "$" && body[index + 1] === "{") {
+			const end = bracedExpansionEnd(body, index + 2);
+			if (end === null) return null;
+			index = end;
 			continue;
 		}
 		if (character === "'" || character === '"') {
@@ -228,6 +254,134 @@ function parenthesizedSubstitutionEnd(body: string, start: number): number | nul
 		index++;
 	}
 	return null;
+}
+
+function withoutShellComments(command: string): string {
+	let result = "";
+	let quote: "'" | '"' | null = null;
+	let index = 0;
+	while (index < command.length) {
+		const character = command[index]!;
+		if (quote !== null) {
+			result += character;
+			if (quote !== "'" && character === "\\" && index + 1 < command.length) {
+				result += command[index + 1]!;
+				index += 2;
+				continue;
+			}
+			if (character === quote) quote = null;
+			index++;
+			continue;
+		}
+		if (character === "\\") {
+			result += character;
+			if (index + 1 < command.length) result += command[index + 1]!;
+			index += index + 1 < command.length ? 2 : 1;
+			continue;
+		}
+		if (character === "#" && startsShellWord(command, index, 0)) {
+			const newline = command.indexOf("\n", index + 1);
+			if (newline < 0) break;
+			result += "\n";
+			index = newline + 1;
+			continue;
+		}
+		if (character === "'" || character === '"') quote = character;
+		result += character;
+		index++;
+	}
+	return result;
+}
+
+function bracedExpansionEnd(body: string, start: number): number | null {
+	let depth = 1;
+	let quote: "'" | '"' | null = null;
+	let index = start;
+	while (index < body.length) {
+		const character = body[index]!;
+		if (quote !== null) {
+			if (quote !== "'" && character === "\\") {
+				index += index + 1 < body.length ? 2 : 1;
+				continue;
+			}
+			if (quote === '"' && character === "$" && body[index + 1] === "(" && body[index + 2] !== "(") {
+				const end = parenthesizedSubstitutionEnd(body, index + 2);
+				if (end === null) return null;
+				index = end;
+				continue;
+			}
+			if (quote === '"' && character === "$" && body[index + 1] === "{") {
+				const end = bracedExpansionEnd(body, index + 2);
+				if (end === null) return null;
+				index = end;
+				continue;
+			}
+			if (quote === '"' && character === "`") {
+				const end = backtickSubstitutionEnd(body, index + 1);
+				if (end === null) return null;
+				index = end + 1;
+				continue;
+			}
+			if (character === quote) {
+				quote = null;
+				index++;
+				continue;
+			}
+			index++;
+			continue;
+		}
+		if (character === "\\") {
+			index += index + 1 < body.length ? 2 : 1;
+			continue;
+		}
+		if (character === "$" && body[index + 1] === "(" && body[index + 2] !== "(") {
+			const end = parenthesizedSubstitutionEnd(body, index + 2);
+			if (end === null) return null;
+			index = end;
+			continue;
+		}
+		if (character === "$" && body[index + 1] === "{") {
+			const end = bracedExpansionEnd(body, index + 2);
+			if (end === null) return null;
+			index = end;
+			continue;
+		}
+		if (character === "'" || character === '"') {
+			quote = character;
+			index++;
+			continue;
+		}
+		if (character === "`") {
+			const end = backtickSubstitutionEnd(body, index + 1);
+			if (end === null) return null;
+			index = end + 1;
+			continue;
+		}
+		if (character === "{") depth++;
+		if (character === "}") {
+			depth--;
+			if (depth === 0) return index + 1;
+		}
+		index++;
+	}
+	return null;
+}
+
+function startsShellWord(body: string, index: number, start: number): boolean {
+	if (index === start) return true;
+	const previous = body[index - 1]!;
+	return /\s/.test(previous) || ";|&<>()".includes(previous);
+}
+
+function isCaseWord(body: string, index: number, start: number): boolean {
+	return body.startsWith("case", index)
+		&& startsShellWord(body, index, start)
+		&& (index + 4 === body.length || /[\s;|&<>()]/.test(body[index + 4]!));
+}
+
+function lastParenthesizedSubstitutionEnd(body: string, start: number): number | null {
+	const end = body.lastIndexOf(")");
+	return end >= start ? end + 1 : null;
 }
 
 function backtickSubstitutionEnd(body: string, start: number): number | null {

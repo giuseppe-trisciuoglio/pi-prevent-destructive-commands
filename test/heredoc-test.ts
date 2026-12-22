@@ -101,6 +101,21 @@ EOF`,
 		note: "ordinary pull request prose remains data",
 	},
 	{
+		command: "cat > a.md <<EOF\n$(echo \"issue #5\")\nEOF",
+		expectBlocked: false,
+		note: "a hash inside quotes is not a comment",
+	},
+	{
+		command: "cat > a.md <<EOF\n$(git log -1 --format=\"%h (%an)\")\nEOF",
+		expectBlocked: false,
+		note: "parentheses inside a quoted git format remain balanced",
+	},
+	{
+		command: "cat > a.md <<EOF\n$(echo a#b)\nEOF",
+		expectBlocked: false,
+		note: "a hash within a word is not a comment",
+	},
+	{
 		command: "cat > a.md <<EOF\n$(rm -rf /etc)\nEOF",
 		expectBlocked: true,
 		note: "a destructive dollar substitution in data is blocked",
@@ -124,6 +139,31 @@ EOF`,
 		command: "cat > a.md <<EOF\n'$(rm -rf /etc)'\nEOF",
 		expectBlocked: true,
 		note: "quotes in the data body do not suppress expansion",
+	},
+	{
+		command: "cat > a.md <<EOF\n$(# don't )\n  rm -rf /etc)\nEOF",
+		expectBlocked: true,
+		note: "quotes and parentheses in a comment do not end the substitution",
+	},
+	{
+		command: "cat > a.md <<EOF\n$(case x in x) rm -rf /etc;; esac)\nEOF",
+		expectBlocked: true,
+		note: "a case statement consumes through the final parenthesis",
+	},
+	{
+		command: "cat > a.md <<EOF\n$(echo \"$(echo \")\")\"; rm -rf /etc)\nEOF",
+		expectBlocked: true,
+		note: "a nested substitution has independent double quotes",
+	},
+	{
+		command: "cat > a.md <<EOF\n$(echo \"${X:-\")\"}\"; rm -rf /etc)\nEOF",
+		expectBlocked: true,
+		note: "a braced expansion has independent double quotes",
+	},
+	{
+		command: "cat > a.md <<OUTER\n$(cat <<INNER\n)\nINNER\nrm -rf /etc)\nOUTER",
+		expectBlocked: true,
+		note: "a nested heredoc consumes through the final parenthesis",
 	},
 	{
 		command: "cat <<A <<B\nplain text\nA\n$(rm -rf /etc)\nB",

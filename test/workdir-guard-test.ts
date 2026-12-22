@@ -791,6 +791,9 @@ case_("cat > a.md <<EOF\n$(rm -rf /etc\nEOF", false, "an unterminated dollar sub
 case_("cat > a.md <<EOF\n`rm -rf /etc\nEOF", false, "an unterminated backtick substitution keeps the previous verdict");
 case_("git commit -F - <<EOF\nOrdinary commit prose.\nEOF", false, "ordinary commit prose remains data");
 case_("gh pr create --body-file - <<EOF\nOrdinary pull request prose.\nEOF", false, "ordinary pull request prose remains data");
+case_("cat > a.md <<EOF\n$(echo \"issue #5\")\nEOF", false, "a hash inside quotes is not a comment");
+case_("cat > a.md <<EOF\n$(git log -1 --format=\"%h (%an)\")\nEOF", false, "parentheses inside a quoted git format remain balanced");
+case_("cat > a.md <<EOF\n$(echo a#b)\nEOF", false, "a hash within a word is not a comment");
 case_("cat > a.md <<EOF\n$(rm -rf /etc)\nEOF", true, "a destructive dollar substitution in data is blocked");
 case_("cat <<EOF\n`rm -rf /etc`\nEOF", true, "a destructive backtick substitution is blocked without an output file");
 case_("cat > a.md <<EOF\n${X:-$(rm -rf /etc)}\nEOF", true, "a substitution nested in parameter expansion is blocked");
@@ -798,6 +801,11 @@ case_("cat > a.md <<EOF\n$(cat \"/etc/passwd\")\nEOF", true, "an outside read in
 case_("cat > a.md <<EOF\n$(echo \")\"; rm -rf /etc)\nEOF", true, "a quoted parenthesis does not terminate the substitution");
 case_("cat > a.md <<EOF\n$((1 + $(cat /etc/passwd)))\nEOF", true, "a substitution nested in arithmetic expansion is blocked");
 case_("cat > a.md <<EOF\n'$(rm -rf /etc)'\nEOF", true, "quotes in the data body do not suppress expansion");
+case_("cat > a.md <<EOF\n$(# don't )\n  rm -rf /etc)\nEOF", true, "quotes and parentheses in a comment do not end the substitution");
+case_("cat > a.md <<EOF\n$(case x in x) rm -rf /etc;; esac)\nEOF", true, "a case statement consumes through the final parenthesis");
+case_("cat > a.md <<EOF\n$(echo \"$(echo \")\")\"; rm -rf /etc)\nEOF", true, "a nested substitution has independent double quotes");
+case_("cat > a.md <<EOF\n$(echo \"${X:-\")\"}\"; rm -rf /etc)\nEOF", true, "a braced expansion has independent double quotes");
+case_("cat > a.md <<OUTER\n$(cat <<INNER\n)\nINNER\nrm -rf /etc)\nOUTER", true, "a nested heredoc consumes through the final parenthesis");
 case_("cat <<A <<B\nplain text\nA\n$(rm -rf /etc)\nB", true, "a substitution in the second heredoc is blocked");
 case_("psql <<EOF\nSELECT 1; $(rm -rf /etc)\nEOF", true, "a substitution in a SQL heredoc remains checked");
 case_("python3 - <<EOF\nprint($(rm -rf /etc))\nEOF", true, "a substitution in an interpreter heredoc remains checked");
