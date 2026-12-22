@@ -1213,6 +1213,33 @@ function commandHeadAt(tokens: readonly string[], target: number, xargsDelegate 
 	return null;
 }
 
+const DD_READ_DEVICES: ReadonlySet<string> = new Set([
+	"/dev/zero",
+	"/dev/urandom",
+	"/dev/random",
+	"/dev/null",
+	"/dev/stdin",
+]);
+
+const COMMAND_SUBSTITUTION_START = /\$\(|`|[<>]\(/;
+
+function collectDdInputTargets(tokens: readonly string[], xargsDelegate: boolean): Map<number, { value: string; end: number }> {
+	const targets = new Map<number, { value: string; end: number }>();
+	for (let i = 0; i < tokens.length; i++) {
+		if (tokens[i] !== "dd") continue;
+		const head = commandHeadAt(tokens, i, xargsDelegate);
+		if (head?.index !== i || head.word !== "dd") continue;
+		for (let j = i + 1; j < head.end;) {
+			const operand = joinedWord(tokens, j);
+			if (operand.word.startsWith("if=")) {
+				targets.set(j, { value: operand.word.slice("if=".length), end: operand.end });
+			}
+			j = operand.end;
+		}
+	}
+	return targets;
+}
+
 const SHELL_BUILTIN_COMMANDS: ReadonlySet<string> = new Set([
 	"cd", "pushd", "popd", "dirs",
 	"echo", "printf",
@@ -1573,6 +1600,7 @@ function checkCommandTokens(
 	}
 
 	const { writeTargets, redirectTargets, outputOptionTargets, clusterOptionTargets } = collectWriteTargetIndices(tokens, xargsDelegate);
+	const ddInputTargets = collectDdInputTargets(tokens, xargsDelegate);
 	const gitMessageIndices = collectGitMessageIndices(tokens);
 	const { endpointIndices, atFilePaths } = collectApiEndpointIndices(tokens);
 	const depotSpecIndices = collectPerforceDepotSpecIndices(tokens);
@@ -1715,6 +1743,23 @@ function checkCommandTokens(
 
 		if (CDPATH_ASSIGNMENT.test(token) || (token === "CDPATH" && tokens[i - 1] !== "unset")) {
 			return block(`the command sets CDPATH, which makes "cd" resolve relative targets outside the working directory`);
+		}
+
+		const ddInput = ddInputTargets.get(i);
+		if (ddInput !== undefined) {
+			const value = expandLiteralAssignments(ddInput.value, literalAssignments);
+			const substitution = value.search(COMMAND_SUBSTITUTION_START);
+			const needsCheck = substitution < 0
+				? attachedValueNeedsCheck(value)
+				: attachedValueIsPathLike(value.slice(0, substitution));
+			if (!DD_READ_DEVICES.has(value) && needsCheck) {
+				const r = checkPath(value, "read");
+				if (r.dangerous) return r;
+			}
+			if (substitution < 0) {
+				cursor.skipTo(ddInput.end);
+				continue;
+			}
 		}
 
 		// `.'.'` is the single shell word `..`: check a word written as adjacent segments as a whole.
