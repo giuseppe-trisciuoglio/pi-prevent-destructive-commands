@@ -74,7 +74,7 @@ The written file must have a data extension (`.md`, `.txt`, `.json`, `.yml`,
 the only executors are echo-like arguments or the matching interpreter. If that
 interpreter runs the file just written, the body receives the literal scan and
 shell fallback described above. A shell may run only a different static script.
-Written and executed paths are compared after normalisation. Another mention
+Written and executed paths are normalised and compared case-insensitively. Another mention
 of the written file, `cd`, `mv`, `cp`, `ln`, `chmod`, a pipe, grouping, control
 flow, a function, substitution, backtick, `eval`, `source`, `.`, `exec`, alias,
 background execution, a dynamic or quote-glued path, or multiple heredocs keeps

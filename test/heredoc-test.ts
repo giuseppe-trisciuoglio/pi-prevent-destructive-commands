@@ -270,6 +270,14 @@ ${executor}`,
 		expectBlocked: true,
 		note: `a shell script written by the heredoc stays shell-analyzed: ${executor}`,
 	})),
+	...["bash x.md", "bash ./X.MD"].map((executor) => ({
+		command: `cat > X.md <<'EOF'
+rm -rf /etc
+EOF
+${executor}`,
+		expectBlocked: true,
+		note: `written and executed paths compare case-insensitively: ${executor}`,
+	})),
 	{
 		command: `cat > config.sh <<'EOF'
 rm -rf /etc

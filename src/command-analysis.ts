@@ -182,12 +182,12 @@ function plainDataHeredoc(tokens: readonly string[], body: string, expands: bool
 				if (script === null) return null;
 				scriptIndex = script.index;
 				if (SHELL_COMMANDS.has(name)) {
-					if (script.path === writtenFile) return null;
+					if (samePath(script.path, writtenFile)) return null;
 					executorKinds.push("shell");
 				} else {
 					const kind = name === "node" ? "node" : "python";
 					executorKinds.push(kind);
-					if (script.path === writtenFile) language = kind === "node" ? "js" : "python";
+					if (samePath(script.path, writtenFile)) language = kind === "node" ? "js" : "python";
 				}
 			} else {
 				return null;
@@ -226,10 +226,14 @@ function staticPath(token: string | undefined): string | null {
 	return normalize(token);
 }
 
+function samePath(left: string | null, right: string): boolean {
+	return left?.toLowerCase() === right.toLowerCase();
+}
+
 function mentionsPath(token: string, writtenFile: string): boolean {
-	if (staticPath(token) === writtenFile) return true;
+	if (samePath(staticPath(token), writtenFile)) return true;
 	const equals = token.indexOf("=");
-	return equals > 0 && staticPath(token.slice(equals + 1)) === writtenFile;
+	return equals > 0 && samePath(staticPath(token.slice(equals + 1)), writtenFile);
 }
 
 function heredocOperandEnd(command: readonly string[], index: number): number {
