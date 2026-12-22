@@ -519,6 +519,20 @@ case_("p4 submit -d text", false, "subcommand -d is a description, not a global 
 case_("p4 -c cl -x //etc/passwd files", true, "global -x value after another global option stays checked");
 case_("p4 -u bob -d //etc add x", true, "global -d value after another global option stays checked");
 case_("p4 -p host:1666 -c cl sync //depot/main/...", false, "depot spec after several global options");
+case_("p4 edit `date` `rm -rf //etc `", true, "second backtick substitution after a harmless one");
+case_("p4 edit `date` `cat //etc/passwd `", true, "second backtick substitution reading outside");
+case_("p4 submit -d '`' `cat //etc/passwd `", true, "quoted backtick does not pair with a later substitution");
+case_("p4 -c `cat //etc/passwd ` files", true, "substitution as a global option value");
+case_("p4 -u `rm //etc/passwd ` info", true, "substitution as a global user value");
+case_('p4""`cat //etc/passwd `', true, "glued quoted segment on the p4 word");
+case_("A=`rm p4 //etc/passwd `", true, "p4 inside a substitution in an assignment");
+case_("eval p4 edit '//depot/$(rm -rf /etc)'", true, "eval with a single-quoted substitution");
+case_("eval p4 sync '//depot/$(cat ~/.ssh/id_rsa)'", true, "eval sync with a single-quoted substitution");
+case_("p4 print -qo //etc/x //depot/x.c", true, "grouped output option value stays checked");
+case_("p4 -Gx //etc/passwd files", true, "unknown grouped global option");
+case_("p4 -F %x% -x //etc/passwd files", true, "unknown global option before -x");
+case_('p4 -"x" //etc/passwd files', true, "glued quoted global option");
+case_('p4 print -"o" //etc/x //depot/x.c', true, "glued quoted output option");
 
 const READ_PASSWD = `require("fs").readFileSync("/etc/passwd")`;
 case_(`node --eval='${READ_PASSWD}'`, true, "node --eval= split program is scanned");

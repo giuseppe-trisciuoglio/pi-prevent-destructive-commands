@@ -36,10 +36,12 @@ Local path operands of `p4` are still checked: `p4 add /etc/x` and
 `p4 edit ../x.c` stay blocked. A `//...` operand of any other command is
 still a filesystem path: `cat //etc/passwd` stays blocked. A `//...` value
 written after an output option or a redirection in a `p4` command is a local
-file destination, not a depot spec, and stays checked. The same applies to
-the values of the global options `-x` and `-d`, which name local files
-(`p4 -x //etc/passwd files` stays blocked); `-d` after the subcommand is a
-different option (`p4 submit -d "text"` stays allowed).
+file destination, not a depot spec, and stays checked, also in grouped
+form (`-qo`). The same applies to the values of the global options `-x` and
+`-d`, which name local files (`p4 -x //etc/passwd files` stays blocked,
+also after other global options: `p4 -c cl -x //etc/passwd files`); `-d`
+after the subcommand is a different option (`p4 submit -d "text"` stays
+allowed).
 
 ## Consequences
 

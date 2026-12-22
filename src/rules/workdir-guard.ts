@@ -408,19 +408,22 @@ const PERFORCE_GLOBAL_VALUE_OPTIONS: ReadonlySet<string> = new Set([
 	"-z",
 ]);
 
+const PERFORCE_GLOBAL_BOOLEAN_OPTIONS: ReadonlySet<string> = new Set(["-G", "-V", "-s", "-t", "-a", "-h"]);
+
 export function collectPerforceDepotSpecIndices(tokens: string[]): Set<number> {
 	const indices = new Set<number>();
+	if (tokens.some((token) => token.includes("`") || token.includes("$(") || token === "eval")) return indices;
 	let inPerforce = false;
 	let inGlobalOptions = false;
 	let skipNext = false;
-	let openSubstitution = false;
+	let plain = true;
 	for (let i = 0; i < tokens.length; i++) {
 		const token = tokens[i]!;
 		if (SHELL_OPERATORS.has(token)) {
 			inPerforce = false;
 			inGlobalOptions = false;
-			openSubstitution = false;
 			skipNext = WRITE_REDIRECT_OPERATORS.has(token) || token === "<";
+			if (plain && !inPerforce) indices.clear();
 			continue;
 		}
 		if (skipNext) {
@@ -434,7 +437,23 @@ export function collectPerforceDepotSpecIndices(tokens: string[]): Set<number> {
 			}
 			continue;
 		}
-		if (isGluedToPrevious(tokens, i)) continue;
+		if (isGluedToPrevious(tokens, i)) {
+			plain = false;
+			continue;
+		}
+		const attachedGlobalValue =
+			inGlobalOptions &&
+			token.length > 2 &&
+			!token.startsWith("--") &&
+			PERFORCE_GLOBAL_VALUE_OPTIONS.has(token.slice(0, 2));
+		if (attachedGlobalValue) continue;
+		if (token.startsWith("-") && !token.startsWith("--") && token.length > 2 && !token.includes("=")) {
+			const cluster = token.slice(1);
+			if (cluster.includes("o") || cluster.includes("O")) skipNext = true;
+			if (cluster.includes("o") || cluster.includes("O")) {
+				continue;
+			}
+		}
 		if (OUTPUT_OPTION_FLAGS.has(token)) {
 			skipNext = true;
 			continue;
@@ -443,19 +462,19 @@ export function collectPerforceDepotSpecIndices(tokens: string[]): Set<number> {
 			skipNext = true;
 			continue;
 		}
+		if (inGlobalOptions && !token.startsWith("-")) {
+			inGlobalOptions = false;
+			continue;
+		}
+		if (inGlobalOptions && token.startsWith("-") && !PERFORCE_GLOBAL_BOOLEAN_OPTIONS.has(token) && !token.startsWith("--")) {
+			plain = false;
+		}
 		const { word, end } = joinedWord(tokens, i);
-		const wordCarriesSubstitution = Array.from({ length: end - i }, (_, k) => i + k).some(
-			(k) =>
-				isExpandableToken(tokens[k]!) &&
-				(tokens[k]!.includes("$(") || tokens[k]!.includes("`")),
-		);
-		const hasBacktick = word.includes("`") || openSubstitution;
-		if (word.startsWith("//") && !wordCarriesSubstitution && !hasBacktick) {
+		if (!inGlobalOptions && plain && word.startsWith("//")) {
 			for (let k = i; k < end; k++) indices.add(k);
 		}
-		if (word.includes("`")) openSubstitution = !openSubstitution;
-		if (inGlobalOptions && !token.startsWith("-")) inGlobalOptions = false;
 	}
+	if (!plain) indices.clear();
 	return indices;
 }
 
