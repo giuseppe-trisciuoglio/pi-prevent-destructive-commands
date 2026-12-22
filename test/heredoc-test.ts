@@ -263,6 +263,65 @@ EOF`,
 		expectBlocked: false,
 		note: "an executor in another pipeline cannot receive the body",
 	},
+	...["python3", "python3 -"].flatMap((interpreter) => [
+		{
+			command: `cat > r.sh <<'A'; ${interpreter} <<'B'; bash r.sh
+rm -rf /etc
+A
+print(1)
+B`,
+			expectBlocked: true,
+			note: `another heredoc receiver keeps the shell verdict on the same line: ${interpreter}`,
+		},
+		{
+			command: `cat > r.sh <<'A'
+rm -rf /etc
+A
+${interpreter} <<'B'
+print(1)
+B
+bash r.sh`,
+			expectBlocked: true,
+			note: `another heredoc receiver keeps the shell verdict on separate lines: ${interpreter}`,
+		},
+		{
+			command: `${interpreter} <<'A'; ${interpreter} <<'B'
+print(1 / 2)
+A
+print(1 / 2)
+B`,
+			expectBlocked: false,
+			note: `two matching interpreter heredocs get the literal scan: ${interpreter}`,
+		},
+	]),
+	{
+		command: `tee r.sh <<'EOF' | python3; bash r.sh
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "tee receiving a heredoc next to an interpreter keeps the shell verdict",
+	},
+	{
+		command: `cat <<'EOF' | tee r.sh | python3 -; bash r.sh
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "cat receiving a heredoc through tee to an interpreter keeps the shell verdict",
+	},
+	{
+		command: `python3 <<'EOF' | tee r.sh; bash r.sh
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "interpreter output through a pipe counts as captured for a later executor",
+	},
+	{
+		command: `tee r.sh <<'EOF' | python3
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "tee receiving a heredoc piped to an interpreter keeps the shell verdict",
+	},
 	{
 		command: `bash -c 'bash <<EOF
 rm -rf ~

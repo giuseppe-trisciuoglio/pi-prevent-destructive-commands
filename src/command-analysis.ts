@@ -599,6 +599,7 @@ interface ParsedSimpleCommand {
 	hasHeredoc: boolean;
 	writesOutput: boolean;
 	inSubstitution: boolean;
+	outputPiped: boolean;
 	pipelineId: number;
 }
 
@@ -833,6 +834,7 @@ function parseSimpleCommands(tokens: readonly string[]): ParsedSimpleCommand[] {
 			hasHeredoc,
 			writesOutput,
 			inSubstitution: entries.some((entry) => inside.has(entry.index)),
+			outputPiped: false,
 			pipelineId,
 		});
 		entries = [];
@@ -840,8 +842,13 @@ function parseSimpleCommands(tokens: readonly string[]): ParsedSimpleCommand[] {
 	for (let i = 0; i < tokens.length; i++) {
 		const token = tokens[i]!;
 		if (isSimpleCommandSeparator(tokens, i)) {
+			const previousCount = commands.length;
 			flush();
-			if (token !== "|") pipelineId++;
+			if (token === "|") {
+				if (commands.length > previousCount) commands[commands.length - 1]!.outputPiped = true;
+			} else {
+				pipelineId++;
+			}
 			continue;
 		}
 		entries.push({ token, index: i });
@@ -864,53 +871,29 @@ function hasExecutorArgument(command: ParsedSimpleCommand): boolean {
 
 function scanStdinProgram(tokens: readonly string[]): "js" | "python" | null {
 	const commands = parseSimpleCommands(tokens);
-	const receiverPipelines = new Set<number>();
-	const pipelineCommands = new Map<number, ParsedSimpleCommand[]>();
-	for (const command of commands) {
-		const pipeline = pipelineCommands.get(command.pipelineId);
-		if (pipeline === undefined) pipelineCommands.set(command.pipelineId, [command]);
-		else pipeline.push(command);
-		if (command.hasHeredoc) receiverPipelines.add(command.pipelineId);
-	}
-	if (receiverPipelines.size === 0) return null;
 	const receivers = commands.filter((command) => command.hasHeredoc);
+	if (receivers.length === 0) return null;
 	const languages = new Set<"js" | "python">();
 	for (const receiver of receivers) {
-		if (receiver.word === null) return null;
 		const program = jsOrPythonProgram(receiver);
-		if (program !== null) {
-			if (program.input !== "stdin") return null;
-			languages.add(program.language);
-			continue;
-		}
-		if (HEREDOC_EXECUTOR_COMMANDS.has(receiver.word) || hasExecutorArgument(receiver)) return null;
-	}
-	for (const [pipelineId, pipeline] of pipelineCommands) {
-		if (!receiverPipelines.has(pipelineId)) continue;
-		for (const command of pipeline) {
-			if (command.word === null) {
-				if (command.argv.some((entry) => HEREDOC_EXECUTOR_COMMANDS.has(entry.token))) return null;
-				continue;
-			}
-			const program = jsOrPythonProgram(command);
-			if (program !== null) {
-				if (program.input === "stdin") {
-					languages.add(program.language);
-					continue;
-				}
-				return null;
-			}
-			if (HEREDOC_EXECUTOR_COMMANDS.has(command.word)) return null;
-			if (!HARMLESS_ARGUMENT_COMMANDS.has(command.word) && hasExecutorArgument(command)) return null;
-		}
+		if (program === null || program.input !== "stdin") return null;
+		languages.add(program.language);
 	}
 	if (languages.size !== 1) return null;
 	const targetLanguage = [...languages][0]!;
-	const captured = commands.some((command) =>
-		receiverPipelines.has(command.pipelineId) &&
-		jsOrPythonProgram(command)?.input === "stdin" &&
-		(command.writesOutput || command.inSubstitution),
-	);
+	const receiverPipelines = new Set(receivers.map((receiver) => receiver.pipelineId));
+	const captured = receivers.some((receiver) => receiver.writesOutput || receiver.inSubstitution || receiver.outputPiped);
+	for (const command of commands) {
+		if (!receiverPipelines.has(command.pipelineId)) continue;
+		if (command.hasHeredoc) continue;
+		if (command.word === null) {
+			if (command.argv.some((entry) => HEREDOC_EXECUTOR_COMMANDS.has(entry.token))) return null;
+			continue;
+		}
+		if (jsOrPythonProgram(command) !== null) return null;
+		if (HEREDOC_EXECUTOR_COMMANDS.has(command.word)) return null;
+		if (!HARMLESS_ARGUMENT_COMMANDS.has(command.word) && hasExecutorArgument(command)) return null;
+	}
 	for (const command of commands) {
 		if (receiverPipelines.has(command.pipelineId)) continue;
 		if (command.word === null) {

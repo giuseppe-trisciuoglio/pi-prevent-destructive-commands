@@ -1046,6 +1046,17 @@ case_(`python3 <<'EOF' | bash\nrm -rf /etc\nEOF`, true, "a shell in the same pip
 case_(`python3 <<'EOF' > r.sh; bash r.sh\nrm -rf /etc\nEOF`, true, "interpreter output written to a file and run by another executor");
 case_(`python3 - <<'EOF' > r.sh; bash r.sh\nrm -rf /etc\nEOF`, true, "interpreter output written to a file and run by another executor with the dash flag");
 case_(`cat <<'EOF' | python3 -\nprint(10 / 4)\nEOF`, false, "a pipeline receiver feeding a Python stdin program gets the literal scan");
+for (const interpreter of ["python3", "python3 -"]) {
+	case_(`cat > r.sh <<'A'; ${interpreter} <<'B'; bash r.sh\nrm -rf /etc\nA\nprint(1)\nB`, true, `another heredoc receiver keeps the shell verdict on the same line: ${interpreter}`);
+	case_(`cat > r.sh <<'A'\nrm -rf /etc\nA\n${interpreter} <<'B'\nprint(1)\nB\nbash r.sh`, true, `another heredoc receiver keeps the shell verdict on separate lines: ${interpreter}`);
+}
+case_(`tee r.sh <<'EOF' | python3; bash r.sh\nrm -rf /etc\nEOF`, true, "tee receiving a heredoc next to an interpreter keeps the shell verdict");
+case_(`cat <<'EOF' | tee r.sh | python3 -; bash r.sh\nrm -rf /etc\nEOF`, true, "cat receiving a heredoc through tee to an interpreter keeps the shell verdict");
+case_(`python3 <<'EOF' | tee r.sh; bash r.sh\nrm -rf /etc\nEOF`, true, "interpreter output through a pipe counts as captured for a later executor");
+case_(`tee r.sh <<'EOF' | python3\nrm -rf /etc\nEOF`, true, "tee receiving a heredoc piped to an interpreter keeps the shell verdict");
+for (const interpreter of ["python3", "python3 -"]) {
+	case_(`${interpreter} <<'A'; ${interpreter} <<'B'\nprint(1 / 2)\nA\nprint(1 / 2)\nB`, false, `two matching interpreter heredocs get the literal scan: ${interpreter}`);
+}
 case_("python3 -c \"print('%d / %m')\"", false, "a lone slash between words in an inline Python literal is text");
 case_("node -e \"console.log('rows / cols')\"", false, "a lone slash between words in an inline Node literal is text");
 case_("python3 -c \"os.system('ls / x')\"", true, "a literal starting with a known command keeps the shell analysis");

@@ -35,10 +35,15 @@ A body is simple when all of these hold:
   keeps the present verdict. With `-c`, `-e`, `-m` or a script file
   (`python3 a.py <<EOF`), the body is data for the program and keeps the
   present verdict.
+- Every heredoc on the command line is received directly by such an interpreter
+  of the same language. When any other command receives a heredoc
+  (`cat > r.sh <<A`, `tee r.sh <<EOF | python3`), the whole line keeps the
+  previous verdict.
 - Another executor on the line disables the scan only when it can receive the
   body: it is in the same pipeline, it is the receiver of the heredoc, or the
-  output of the interpreter goes to a file or a substitution. An unrelated
-  executor (`python3 - <<EOF && sed -n 1p a.txt`) does not disable it.
+  output of the interpreter goes to a file, a substitution or a pipe. An
+  unrelated executor (`python3 - <<EOF && sed -n 1p a.txt`) does not disable
+  it.
 - With an unquoted delimiter, the body has no `$`, backtick or backslash, which
   the shell would expand before the interpreter reads it.
 - It has no process-running construct: a word containing `subprocess`, `system`,
@@ -108,6 +113,10 @@ edge`) are allowed by `checkCommand` and `checkCommandWorkdir`.
 The accepted cost: a Ruby or Perl body, and a Python or Node body that matches
 any condition above, keeps the false positives of the shell analysis. `s.split('/')`
 stays blocked, and so does a Node script that calls `re.exec(s)` and divides.
+When another command receives a heredoc, the whole line keeps the previous
+verdict: `cat > r.sh <<A; python3 <<B; bash r.sh` and
+`python3 <<EOF | tee r.sh; bash r.sh` stay blocked, because the shell script
+body written next to a Python program would not be scanned.
 Data-file commands outside the allowlist also keep those false positives; for
 example, interpreter options and quote-glued static-looking paths are not
 accepted. The exception can only allow a command: every fallback uses the same
@@ -143,8 +152,9 @@ nothing; the literal scan only allows it.
 `npm run test:heredoc` and `npm run test:workdir-guard` cover the reproductions,
 the outside-path blocks, the fallbacks and the existing `python3 <<'PY'`
 expectation. They cover every interpreter heredoc form with options and
-wrappers, blocked literal bodies, unrelated and receiving executors, output
-written to a file and run by a shell, lone slash text inside program literals,
+wrappers, blocked literal bodies, unrelated and receiving executors, multiple
+heredocs with another receiver, output written to a file or through a pipe and
+run by a shell, two matching interpreter heredocs, lone slash text inside program literals,
 `-c`, `-e`, `-m`, script-file and unknown-option data bodies, and data files
 followed by Node on a newline, `&&` or `;`, harmless executor arguments,
 unrelated shell scripts, matching interpreter literal scans, normalised and
