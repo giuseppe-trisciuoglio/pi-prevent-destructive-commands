@@ -6,7 +6,8 @@
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { checkCommand } from "../src/checker";
-import { classifySql } from "../src/rules/data-store";
+import { classifySql, stripSqlBlockComments } from "../src/rules/data-store";
+import { checkCommandWorkdir } from "../src/rules/workdir-guard";
 import { check, finishTest, makeProject } from "./helpers";
 
 const NO_NETWORK_GUARD = { gitGuardsEnabled: true, networkGuardEnabled: false };
@@ -76,6 +77,18 @@ const classifierAllowed = [
 	"SELECT TRUNCATE(1.55, 1)",
 ];
 for (const sql of classifierAllowed) check(`classifier allows: ${sql}`, classifySql(sql), null);
+
+check("block comment is stripped", stripSqlBlockComments("/* x */ SELECT 1", false, true) !== "/* x */ SELECT 1", true);
+check("path after a string-held opener stays visible", stripSqlBlockComments("SELECT '/*'; COPY t FROM '/etc/passwd' /* c */", false, true).includes("/etc/passwd"), true);
+check("MySQL conditional comment content stays visible", stripSqlBlockComments("/*! SELECT 1 INTO OUTFILE '/etc/x' */", true, false).includes("/etc/x"), true);
+check("PostgreSQL conditional comment is stripped", stripSqlBlockComments("/*! SELECT 1 */", false, true).includes("SELECT"), false);
+check("unterminated block comment is kept", stripSqlBlockComments("/* open '/etc/passwd'", false, true).includes("/*"), true);
+check("non-nesting comment ends at the first closer", stripSqlBlockComments("/* outer /* inner */ '/etc/passwd' */", false, false).includes("/etc/passwd"), true);
+check("nesting comment keeps a path inside the outer comment hidden", stripSqlBlockComments("/* outer /* inner */ '/etc/passwd' */", false, true).includes("/etc/passwd"), false);
+check("workdir allows a block comment", checkCommandWorkdir('psql -c "/* x */ SELECT 1"', project).dangerous, false);
+check("workdir blocks MySQL conditional comment path", checkCommandWorkdir('mysql -e "/*! SELECT 1 INTO OUTFILE \'/etc/x\' */"', project).dangerous, true);
+check("workdir blocks path after a string-held opener", checkCommandWorkdir('psql -c "SELECT \'/*\'; COPY t FROM \'/etc/passwd\' /* c */"', project).dangerous, true);
+check("destructive statement after a block comment stays blocked", blocked('psql -c "/* x */ DROP TABLE t"'), true);
 
 // ─── redis-cli ───────────────────────────────────────────────────────────────
 

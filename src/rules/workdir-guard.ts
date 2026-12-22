@@ -10,6 +10,7 @@ import {
 	FIND_EXEC_FLAGS,
 	MAX_NESTING_DEPTH,
 	PATH_SENSITIVE_COMMANDS,
+	SQL_CLIENTS,
 	QUOTED_COMMAND_WRAPPERS,
 	SHELL_COMMANDS,
 	SHELL_OPERATORS,
@@ -26,6 +27,8 @@ import {
 import { hasBraceList, hasGlobMagic, hasShellVariable } from "./glob";
 import { isExpandableToken, isGluedToPrevious, joinedWord, resetExpandableTokens, sliceTokens } from "../tokenizer";
 import { classifyProgramOperands, extractProgramLiterals, type ProgramLanguage } from "./program-operands";
+import { collectSqlInlineInputs, stripSqlBlockComments } from "./data-store";
+import { isRunAsCommand } from "../cwd-tracking";
 import { isAbsolute } from "node:path";
 import {
 	checkBraceExpansions,
@@ -703,6 +706,8 @@ function checkCommandTokens(
 	const nonFileScriptIndices = new Set<number>();
 	const patternIndices = new Set<number>();
 	const programIndices = new Map<number, ProgramLanguage>();
+	const sqlInlineIndices = new Map<number, { client: string; text: string }>();
+	const sqlInlineClients = new Set<number>();
 	const cursor = createCommandTokenCursor<CwdState<string>>(tokens, initialCwdState(cwd));
 	/** Every directory a `cd`/`pushd` of this command line may have moved to: where `popd` can return. */
 	let visited: readonly string[] = [cwd];
@@ -778,11 +783,27 @@ function checkCommandTokens(
 				for (const [index, language] of operands.programIndices) programIndices.set(index, language);
 			}
 		}
+		if (SQL_CLIENTS[token] !== undefined && isRunAsCommand(tokens, i) && !sqlInlineClients.has(i)) {
+			sqlInlineClients.add(i);
+			for (const input of collectSqlInlineInputs(tokens, i)) {
+				sqlInlineIndices.set(input.index, { client: token, text: input.text });
+			}
+		}
 
 		// The shell expands `$(...)`, backticks and `${...}` in unquoted or double-quoted operands
 		// before the program runs, so such an operand is not opaque program text: analyse it generically.
 		const expands = isExpandableToken(token);
 		if (patternIndices.has(i) && !expands) continue;
+
+		const sqlInline = sqlInlineIndices.get(i);
+		if (sqlInline !== undefined && !isExpandableToken(sqlInline.text)) {
+			const text = stripSqlBlockComments(sqlInline.text, sqlInline.client === "mysql", sqlInline.client === "psql");
+			const result = forEachCwd((candidate) =>
+				checkCommandWorkdir(text, candidate, depth + 1),
+			);
+			if (result.dangerous) return result;
+			continue;
+		}
 
 		const language = programIndices.get(i);
 		if (language !== undefined && !expands) {

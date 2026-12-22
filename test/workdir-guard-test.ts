@@ -615,6 +615,29 @@ case_("D=docs/style && unset D && ls $D/x", true, "unset invalidates the old lit
 case_("D=docs/style && eval 'D=/etc' && ls $D/x", true, "eval invalidates the old literal value");
 case_("D=docs/style ls $D/planes", true, "temporary environment assignment is not persistent expansion");
 
+case_('psql -c "/* x */ SELECT 1"', false, "SQL block comment is not a glob");
+case_('mysql -e "SELECT 1 /* note */"', false, "MySQL block comment is not a glob");
+case_('sqlite3 app.db "/* c */ SELECT 1"', false, "sqlite3 block comment is not a glob");
+case_('psql --command="/* x */ SELECT 1"', false, "attached SQL block comment is not a glob");
+case_('psql -Atc "/* x */ SELECT 1"', false, "cluster SQL block comment is not a glob");
+case_('mysql --execute="SELECT 1 /* note */"', false, "attached MySQL block comment is not a glob");
+case_('sqlite3 -cmd "/* c */ SELECT 1" app.db', false, "sqlite3 -cmd block comment is not a glob");
+case_('sudo psql -c "/* x */ SELECT 1"', false, "SQL block comment behind a wrapper is not a glob");
+case_('PGPASSWORD=x psql -c "/* x */ SELECT 1"', false, "SQL block comment after an assignment is not a glob");
+case_("bash -c 'psql -c \"/* x */ SELECT 1\"'", false, "SQL block comment in a nested shell is not a glob");
+case_('psql -c "COPY t FROM \'/etc/passwd\'"', true, "absolute path in SQL stays blocked");
+case_('psql -c "/* c */ COPY t TO \'/etc/x\'"', true, "absolute path after a block comment stays blocked");
+case_('sqlite3 app.db ".read /etc/x.sql"', true, "sqlite3 include path stays blocked");
+case_('mysql -e "/*! SELECT 1 INTO OUTFILE \'/etc/x\' */"', true, "MySQL conditional comment content stays visible");
+case_('mysql -e "/*!50000 SELECT 1 INTO OUTFILE \'/etc/x\' */"', true, "versioned MySQL conditional comment content stays visible");
+case_('psql -c "SELECT \'/*\'; COPY t FROM \'/etc/passwd\' /* c */"', true, "comment opener inside a string does not hide a path");
+case_('psql -c "/* unterminated SELECT \'/etc/passwd\'"', true, "unterminated block comment is not stripped");
+case_('psql -c "SELECT 1 /* comment with \'/etc/passwd\' */"', false, "path inside a block comment is not a target");
+case_('psql -c "SELECT 1 /* nested /* inner */ still comment \'/etc/passwd\' */"', false, "nested PostgreSQL block comment");
+case_('mysql -e "SELECT 1 /* nested /* inner */ \'/etc/passwd\'"', true, "non-nesting MySQL block comment");
+case_('sqlite3 app.db "SELECT 1 /* outer /* inner */ \'/etc/passwd\' */"', true, "non-nesting sqlite3 block comment");
+case_('psql -c "SELECT \'/etc/passwd\'"', true, "absolute path in a SQL string stays blocked");
+
 if (failed > 0) {
 	console.error(`\n${failed} test(s) failed`);
 	process.exit(1);
