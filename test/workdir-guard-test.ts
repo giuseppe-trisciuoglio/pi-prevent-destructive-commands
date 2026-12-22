@@ -205,6 +205,14 @@ case_("dd if=\"`ls -t ~/Downloads/*.iso | head -1`\" of=out", true, "dd input ba
 case_("dd if=\"`rm -rf /etc`\" of=out", true, "dd input backticks deleting outside");
 case_("dd if=\"$(ls -t build/*.img | head -1)\" of=out", false, "dd input substitution inside the workdir");
 case_("dd if=\"/etc/$(ls)\" of=out", true, "dd outside prefix before a substitution");
+case_("dd if=\"`cat /etc/hostname`\" of=out", true, "dd input backticks with an outside reader");
+case_("dd if=\"$(cd .. && mv a b)\" of=out", true, "dd input substitution moving files outside");
+case_("dd if=\"$(cd ..; git clean -fd)\" of=out", true, "dd input substitution cleaning outside");
+case_("dd if=\"$(ls src/*.img)\" of=out", false, "dd input substitution listing inside");
+case_("sudo dd if=\"$(ls out/*.iso)\" of=out", false, "dd input substitution behind sudo");
+case_("dd if=\"$(find ./out -name '*.img' | head -1)\" of=out", false, "dd input substitution with find inside");
+case_("dd if=\"`ls -t build/*.img | head -1`\" of=out", false, "dd input backticks inside the workdir");
+case_("dd if=\"`cat src/name`\" of=out", false, "dd input backticks reading inside");
 
 case_("curl -o/etc/x http://localhost/a", true, "attached -o of curl");
 case_("sort -o/etc/x a", true, "attached -o of sort");
