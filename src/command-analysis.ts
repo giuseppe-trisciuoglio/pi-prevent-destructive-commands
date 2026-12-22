@@ -98,9 +98,9 @@ export function analyzeHeredocCommand(
 	analyzeProgramLiterals: (literals: readonly string[]) => CheckResult = () => SAFE,
 	analyzeSubstitution?: (substitution: string) => CheckResult,
 ): CheckResult {
-	const analyzeSubstitutionsIn = (text: string): CheckResult => {
+	const analyzeSubstitutionsIn = (text: string, heredocBodiesRemoved: boolean): CheckResult => {
 		if (analyzeSubstitution === undefined) return SAFE;
-		for (const substitution of extractCommandSubstitutions(text)) {
+		for (const substitution of extractCommandSubstitutions(text, heredocBodiesRemoved)) {
 			const result = analyzeSubstitution(substitution);
 			if (result.dangerous) return result;
 		}
@@ -111,7 +111,7 @@ export function analyzeHeredocCommand(
 		const tokens = tokenize(command);
 		const result = analyzeTokens(tokens);
 		if (result.dangerous) return result;
-		const substitutionResult = analyzeSubstitutionsIn(command);
+		const substitutionResult = analyzeSubstitutionsIn(command, false);
 		if (substitutionResult.dangerous) return substitutionResult;
 		if (analyzeSqlBody === undefined) return result;
 		return tokens.includes("<<") && tokens.some((token) => SQL_CLIENT_COMMANDS.has(token))
@@ -122,7 +122,7 @@ export function analyzeHeredocCommand(
 	const lineTokens = tokenize(extraction.text);
 	const result = analyzeTokens(lineTokens);
 	if (result.dangerous) return result;
-	const lineSubstitutionResult = analyzeSubstitutionsIn(extraction.text);
+	const lineSubstitutionResult = analyzeSubstitutionsIn(extraction.text, true);
 	if (lineSubstitutionResult.dangerous) return lineSubstitutionResult;
 
 	const dataHeredoc = extraction.bodies.length === 1
@@ -200,7 +200,7 @@ function heredocSubstitutions(body: string): string[] {
 	return substitutions;
 }
 
-export function extractCommandSubstitutions(source: string): string[] {
+export function extractCommandSubstitutions(source: string, heredocBodiesRemoved = false): string[] {
 	parenthesizedScans.clear();
 	const substitutions: string[] = [];
 	const heredocs: { delimiter: string; stripTabs: boolean }[] = [];
@@ -232,7 +232,7 @@ export function extractCommandSubstitutions(source: string): string[] {
 			substitutions.push(scanned.text);
 			return scanned.end;
 		}
-		if (source.startsWith("<(", at) || source.startsWith(">(", at)) {
+		if (!inDoubleQuotes && (source.startsWith("<(", at) || source.startsWith(">(", at))) {
 			const scanned = scanParenthesized(source, at + 2);
 			if (scanned === null) return null;
 			substitutions.push(scanned.text);
@@ -270,6 +270,7 @@ export function extractCommandSubstitutions(source: string): string[] {
 			continue;
 		}
 		if (character === '"') {
+			const outerBraceDepth = braceDepth;
 			index++;
 			while (index < source.length && source[index] !== '"') {
 				if (source[index] === "\\") {
@@ -280,6 +281,7 @@ export function extractCommandSubstitutions(source: string): string[] {
 				if (nested === null) return substitutions;
 				index = nested ?? index + 1;
 			}
+			braceDepth = outerBraceDepth;
 			index++;
 			startsWord = false;
 			continue;
@@ -315,7 +317,7 @@ export function extractCommandSubstitutions(source: string): string[] {
 		if (source.startsWith("<<", index) && !source.startsWith("<<<", index)) {
 			const heredoc = /^<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([^\s;|&<>()'"`$\\]+))/.exec(source.slice(index, index + 200));
 			if (heredoc !== null) {
-				heredocs.push({ delimiter: heredoc[2] ?? heredoc[3] ?? heredoc[4]!, stripTabs: heredoc[1] === "-" });
+				if (!heredocBodiesRemoved) heredocs.push({ delimiter: heredoc[2] ?? heredoc[3] ?? heredoc[4]!, stripTabs: heredoc[1] === "-" });
 				index += heredoc[0].length;
 				startsWord = false;
 				continue;
@@ -397,13 +399,13 @@ export function stringExecutorScripts(tokens: readonly string[], index: number):
 
 const TRAP_KEPT_VARIABLES: ReadonlySet<string> = new Set(["HOME", "PWD", "OLDPWD"]);
 
-function trapVariableReferences(operand: string): { name: string; start: number; end: number; quoted: boolean }[] {
+function trapVariableReferences(operand: string, expandedBeforeTrap: boolean): { name: string; start: number; end: number; quoted: boolean }[] {
 	const references: { name: string; start: number; end: number; quoted: boolean }[] = [];
 	let index = 0;
 	let inDoubleQuotes = false;
 	while (index < operand.length) {
 		const character = operand[index]!;
-		if (character === "'" && !inDoubleQuotes) {
+		if (character === "'" && !inDoubleQuotes && !expandedBeforeTrap) {
 			index++;
 			while (index < operand.length && operand[index] !== "'") index++;
 			index++;
@@ -418,7 +420,7 @@ function trapVariableReferences(operand: string): { name: string; start: number;
 			index += 2;
 			continue;
 		}
-		const reference = /^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))/.exec(operand.slice(index));
+		const reference = /^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)(?::?-|:?\?[^}$`"'\\]*)?\}|([A-Za-z_][A-Za-z0-9_]*))/.exec(operand.slice(index));
 		if (reference !== null) {
 			references.push({ name: reference[1] ?? reference[2]!, start: index, end: index + reference[0].length, quoted: inDoubleQuotes });
 			index += reference[0].length;
@@ -429,10 +431,10 @@ function trapVariableReferences(operand: string): { name: string; start: number;
 	return references;
 }
 
-export function replaceTrapVariables(operand: string): string {
+export function replaceTrapVariables(operand: string, expandedBeforeTrap = false): string {
 	let result = "";
 	let cursor = 0;
-	for (const reference of trapVariableReferences(operand)) {
+	for (const reference of trapVariableReferences(operand, expandedBeforeTrap)) {
 		if (TRAP_KEPT_VARIABLES.has(reference.name)) continue;
 		result += operand.slice(cursor, reference.start);
 		result += reference.quoted ? '"x"' : "x";
@@ -445,9 +447,10 @@ export function analyzeTrapOperand(
 	operand: string,
 	analyze: (command: string) => CheckResult,
 ): CheckResult {
+	const expandedBeforeTrap = hasShellVariable(operand);
 	const first = analyze(operand);
 	if (!first.dangerous || first.kind !== "unresolved-variable") return first;
-	const second = analyze(replaceTrapVariables(operand));
+	const second = analyze(replaceTrapVariables(operand, expandedBeforeTrap));
 	if (!second.dangerous) return SAFE;
 	if (second.kind === "unresolved-variable") return first;
 	return second;
@@ -486,7 +489,6 @@ function scanCommand(source: string, start: number, parenthesized: boolean): Sca
 	let index = start;
 	let startsWord = true;
 	let startsCommand = true;
-	let gluedToSubstitution = false;
 	while (index < source.length) {
 		const character = source[index]!;
 		if (character === "\\") {
@@ -497,17 +499,13 @@ function scanCommand(source: string, start: number, parenthesized: boolean): Sca
 			continue;
 		}
 		if (character === "#" && startsWord) {
-			if (!gluedToSubstitution) {
-				while (index < source.length && source[index] !== "\n") index++;
-				continue;
-			}
+			while (index < source.length && source[index] !== "\n") index++;
+			continue;
 		}
 		const nested = scanNested(source, index, false);
 		if (nested === null) return null;
 		if (nested !== undefined) {
 			text += nested.text;
-			const nextCharacter = source[nested.end];
-			gluedToSubstitution = nested.text.startsWith("$(") && nextCharacter !== undefined && !/\s/.test(nextCharacter);
 			index = nested.end;
 			startsWord = startsCommand = false;
 			continue;

@@ -945,9 +945,9 @@ function checkProgramLiteral(literal: string, cwd: string, boundaryCwd: string, 
 	if (/\s/.test(literal) && literal.includes("/")) {
 		if (hasLoneSlashBetween(literal) && !startsWithKnownCommand(literal) && !LITERAL_FILE_COMMANDS.has(leadingWord(literal) ?? "") && !hasLoneSlashStructure(literal)) {
 			const filtered = literal.split(/\s+/).filter((part) => part !== "/").join(" ");
-			return checkCommandWorkdir(filtered, cwd, depth + 1);
+			return checkCommandWorkdir(filtered, cwd, depth + 1, false);
 		}
-		return checkCommandWorkdir(literal, cwd, depth + 1);
+		return checkCommandWorkdir(literal, cwd, depth + 1, false);
 	}
 	if (looksLikePath(literal)) return checkPathInsideWorkdir(literal, cwd, boundaryCwd, "read");
 	return SAFE;
@@ -1664,8 +1664,8 @@ function checkCommandTokens(
 			forEachCwd((candidate) =>
 				checkCommandPath(expandLiteralAssignments(p, literalAssignments), candidate, boundaryCwd, access),
 			);
-		const checkNested = (command: string): CheckResult =>
-			forEachCwd((candidate) => checkCommandWorkdir(command, candidate, depth + 1));
+		const checkNested = (command: string, runsSubstitutions = true): CheckResult =>
+			forEachCwd((candidate) => checkCommandWorkdir(command, candidate, depth + 1, runsSubstitutions));
 
 		if (token === "find") {
 			const { roots, placeholderIndices } = findPlaceholderCandidates(tokens, i);
@@ -2047,11 +2047,11 @@ function checkCommandTokens(
 			if (textArg) continue;
 			if (loneSlashText) {
 				const filtered = word.split(/\s+/).filter((part) => part !== "/").join(" ");
-				const r = checkNested(filtered);
+				const r = checkNested(filtered, false);
 				if (r.dangerous) return r;
 				continue;
 			}
-			const r = checkNested(token);
+			const r = checkNested(token, false);
 			if (r.dangerous) return r;
 			continue;
 		}
@@ -2097,13 +2097,13 @@ function checkCommandTokens(
 	return SAFE;
 }
 
-export function checkCommandWorkdir(command: string, cwd: string, depth = 0): CheckResult {
-	const present = analyzeCommandWorkdir(command, cwd, depth);
+export function checkCommandWorkdir(command: string, cwd: string, depth = 0, runsSubstitutions = true): CheckResult {
+	const present = analyzeCommandWorkdir(command, cwd, depth, runsSubstitutions);
 	if (depth > 0 || !present.dangerous) return present;
-	return resolveLoopValues(command, present, (candidate) => analyzeCommandWorkdir(candidate, cwd, depth));
+	return resolveLoopValues(command, present, (candidate) => analyzeCommandWorkdir(candidate, cwd, depth, runsSubstitutions));
 }
 
-function analyzeCommandWorkdir(command: string, cwd: string, depth: number): CheckResult {
+function analyzeCommandWorkdir(command: string, cwd: string, depth: number, runsSubstitutions: boolean): CheckResult {
 	if (depth === 0) {
 		resetExpandableTokens();
 		tmpdirMayChange = TMPDIR_MENTION.test(command);
@@ -2132,7 +2132,7 @@ function analyzeCommandWorkdir(command: string, cwd: string, depth: number): Che
 			}
 			return SAFE;
 		},
-		substitution,
+		runsSubstitutions ? substitution : undefined,
 	);
 }
 
