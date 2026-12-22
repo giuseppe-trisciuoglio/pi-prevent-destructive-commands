@@ -22,7 +22,7 @@ const DOCKER_LONG_VALUE_OPTIONS: ReadonlySet<string> = new Set([
 	"--tlscert",
 	"--tlskey",
 ]);
-const DOCKER_VALUELESS_OPTIONS: ReadonlySet<string> = new Set(["-D", "--tls", "--tlsverify"]);
+const DOCKER_VALUELESS_OPTIONS: ReadonlySet<string> = new Set(["-D", "--debug", "--tls", "--tlsverify"]);
 const COMPOSE_SHORT_VALUE_OPTIONS: readonly string[] = ["-f", "-p"];
 const COMPOSE_LONG_VALUE_OPTIONS: ReadonlySet<string> = new Set([
 	"--file",
@@ -34,7 +34,66 @@ const COMPOSE_LONG_VALUE_OPTIONS: ReadonlySet<string> = new Set([
 	"--progress",
 	"--parallel",
 ]);
-const NO_VALUELESS_OPTIONS: ReadonlySet<string> = new Set();
+const COMPOSE_VALUELESS_OPTIONS: ReadonlySet<string> = new Set([
+	"--all-resources",
+	"--compatibility",
+	"--dry-run",
+	"--verbose",
+]);
+const REDIRECTION_OPERATORS: ReadonlySet<string> = new Set([">", ">>", "<", "<<", "2>", "2>>"]);
+
+function groupEnd(tokens: string[], open: number): number {
+	let depth = 0;
+	for (let position = open; position < tokens.length; position++) {
+		if (tokens[position] === "(") depth++;
+		if (tokens[position] === ")" && --depth === 0) return position;
+	}
+	return tokens.length;
+}
+
+function hasUnpairedBacktick(token: string): boolean {
+	return token.split("`").length % 2 === 0;
+}
+
+/**
+ * Arguments from `start` to the end of the simple command: redirections are dropped and an
+ * unquoted substitution, which the tokenizer splits, becomes a single argument.
+ */
+function simpleCommandArgs(tokens: string[], start: number): string[] {
+	const args: string[] = [];
+	let position = start;
+	const readWord = (): string | null => {
+		let word = tokens[position];
+		if (word === undefined) return null;
+		const processSubstitution = (word === "<" || word === ">") && tokens[position + 1] === "(";
+		if (SHELL_OPERATORS.has(word) && !processSubstitution) return null;
+		position++;
+		if (hasUnpairedBacktick(word)) {
+			while (position < tokens.length && !hasUnpairedBacktick(tokens[position]!)) position++;
+			position++;
+			return word;
+		}
+		while ((processSubstitution || word.endsWith("$")) && tokens[position] === "(") {
+			position = groupEnd(tokens, position) + 1;
+			if (/^[/.]/.test(tokens[position] ?? "")) word += tokens[position++]!;
+		}
+		return processSubstitution ? "substitution" : word;
+	};
+	while (position < tokens.length) {
+		const word = readWord();
+		if (word !== null) {
+			args.push(word);
+			continue;
+		}
+		if (tokens[position] === "&" && REDIRECTION_OPERATORS.has(tokens[position + 1] ?? "")) position++;
+		if (!REDIRECTION_OPERATORS.has(tokens[position]!)) break;
+		position++;
+		if (["&", "|"].includes(tokens[position] ?? "")) position++;
+		if (tokens[position] === "<" && tokens[position + 1] !== "(") position++;
+		readWord();
+	}
+	return args;
+}
 
 /** Checks the arguments that follow `docker compose` / `docker-compose` (subcommand first). */
 function checkComposeArgs(tokens: string[], start: number, label: string): CheckResult {
@@ -44,7 +103,7 @@ function checkComposeArgs(tokens: string[], start: number, label: string): Check
 		COMPOSE_SUBCOMMANDS,
 		COMPOSE_SHORT_VALUE_OPTIONS,
 		COMPOSE_LONG_VALUE_OPTIONS,
-		NO_VALUELESS_OPTIONS,
+		COMPOSE_VALUELESS_OPTIONS,
 	);
 	if (subcommandIndex < 0) return SAFE;
 	const composeSub = tokens[subcommandIndex];
@@ -99,7 +158,6 @@ function findAfterGlobalOptions(
 function removesVolumes(tokens: string[], start: number): boolean {
 	for (let position = start; position < tokens.length; position++) {
 		const arg = tokens[position]!;
-		if (!arg || SHELL_OPERATORS.has(arg)) return false;
 		if (arg === "--volumes" || arg === "--volumes=true") return true;
 		if (arg === "--volumes=false" || !arg.startsWith("-") || arg.startsWith("--")) continue;
 		const cluster = arg.slice(1);
@@ -117,13 +175,14 @@ function removesVolumes(tokens: string[], start: number): boolean {
 
 /** Checks the legacy standalone `docker-compose` binary, an alias for `docker compose`. */
 export function checkDockerCompose(tokens: string[], i: number): CheckResult {
-	return checkComposeArgs(tokens, i + 1, "docker-compose");
+	return checkComposeArgs(simpleCommandArgs(tokens, i + 1), 0, "docker-compose");
 }
 
-export function checkDocker(tokens: string[], i: number): CheckResult {
+export function checkDocker(allTokens: string[], i: number): CheckResult {
+	const tokens = simpleCommandArgs(allTokens, i + 1);
 	const subcommandIndex = findAfterGlobalOptions(
 		tokens,
-		i + 1,
+		0,
 		DOCKER_SUBCOMMANDS,
 		DOCKER_SHORT_VALUE_OPTIONS,
 		DOCKER_LONG_VALUE_OPTIONS,
@@ -132,7 +191,6 @@ export function checkDocker(tokens: string[], i: number): CheckResult {
 	if (subcommandIndex < 0) return SAFE;
 	const sub1 = tokens[subcommandIndex]!;
 	const sub2 = tokens[subcommandIndex + 1];
-	const rest = tokens.slice(subcommandIndex + 1);
 
 	if (sub2 !== undefined) {
 		const compound = `${sub1} ${sub2}`;
@@ -150,7 +208,7 @@ export function checkDocker(tokens: string[], i: number): CheckResult {
 	if (sub1 === "context" && sub2 === "rm") {
 		return block("docker context rm removes Docker contexts");
 	}
-	if (sub1 === "swarm" && sub2 === "leave" && rest.includes("--force")) {
+	if (sub1 === "swarm" && sub2 === "leave" && allTokens.includes("--force", i + 1)) {
 		return block("docker swarm leave --force forcibly removes the node from the swarm");
 	}
 	return SAFE;
