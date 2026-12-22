@@ -47,11 +47,20 @@ For `sed`, operands are classified before the generic path check:
 - a script file supplied with `-f` or `--file` remains a path and is checked
   against the workdir boundary;
 - an inline script that uses the `e` command or the `e` flag, that does not
-  parse completely, or that contains a shell expansion (`$NAME`, `${…}`,
-  `$(…)`, backticks in unquoted or double-quoted form; a `$` used as an
-  address or regex anchor is not one) keeps the conservative analysis, so a
-  `/`-leading script of that kind is blocked because its effects cannot be
-  verified against the workdir boundary.
+  parse completely, or that contains a shell expansion (`$NAME`, `$1`, `$*`,
+  `$@` and the other special parameters, `${…}`, `$(…)`, backticks, in
+  unquoted or double-quoted form; a `$` used as an address or regex anchor is
+  not one) is not exempted and gets the result it had before substitutions
+  were recognized: only read-only addresses are exempt, and a `/`-leading
+  `-e` script of any other kind is blocked;
+- sed joins several scripts, so when one `-e` chunk does not parse on its own,
+  or a `-f` script file is present, no chunk is exempted by the new parser;
+- the same applies to shapes where the parser and sed could disagree: `[` as
+  a delimiter, `\c` escapes, `[.…]` and `[=…]` inside brackets, a newline
+  inside a bracket expression, a script followed by an adjacent quoted part,
+  an `-e` written after an operand, and a `/`-leading operand after `-i ''`
+  (GNU sed reads it as a file);
+- an empty script is still the script, so the next operand is a file.
 
 The recognition is deliberately conservative. It covers scripts whose
 commands only select and print, substitute or transliterate with a delimited
@@ -66,7 +75,9 @@ through the generic path check and was reported as an outside path. The
 parser now accepts `s` and `y` with any valid delimiter and returns the file
 names the script uses, which the workdir guard checks with write or read
 access. A script using `e`, failing to parse, or holding a shell expansion is
-not exempt and keeps the analysis above. See issue #113.
+not exempt and keeps the analysis above. The variable marking used for this is
+separate from the one used for `grep`, `rg`, `ag`, `awk` and `perl` operands,
+which are analyzed as before. See issue #113.
 
 ## Consequences
 

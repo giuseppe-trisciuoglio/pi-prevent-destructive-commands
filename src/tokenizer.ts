@@ -17,8 +17,17 @@ import { SHELL_OPERATORS } from "./config";
  */
 const expandableTokens = new Set<string>();
 
+const variableTokens = new Set<string>();
+
+const SHELL_VARIABLE = /\$[A-Za-z0-9_@*#?$!\-[]/;
+
 export function resetExpandableTokens(): void {
 	expandableTokens.clear();
+	variableTokens.clear();
+}
+
+export function hasShellVariable(text: string): boolean {
+	return variableTokens.has(text);
 }
 
 /** Whether a token with this text was seen unquoted or double-quoted with a shell expansion. */
@@ -101,7 +110,8 @@ export function tokenize(input: string): string[] {
 
 	function flush(): boolean {
 		if (current.length > 0) {
-			if (/`|\$[({]|\$[A-Za-z_]/.test(current)) expandableTokens.add(current);
+			if (/`|\$[({]/.test(current)) expandableTokens.add(current);
+			if (SHELL_VARIABLE.test(current)) variableTokens.add(current);
 			if (currentGlued) glued.add(tokens.length);
 			tokens.push(current);
 			current = "";
@@ -144,23 +154,25 @@ export function tokenize(input: string): string[] {
 	 * Reads one quoted segment starting at `input[i]` (a `'` or `"`) and moves past its closing quote.
 	 * Single quotes keep everything literally; double quotes honour `\` escapes and may expand.
 	 */
-	function readQuoted(): { text: string; expands: boolean } {
+	function readQuoted(): { text: string; expands: boolean; variable: boolean } {
 		const quote = input[i];
 		i++;
 		let text = "";
 		let expands = false;
+		let variable = false;
 		while (i < input.length && input[i] !== quote) {
 			if (quote === '"' && input[i] === "\\" && i + 1 < input.length) {
 				if (input[i + 1] !== "\n") text += input[i + 1];
 				i += 2;
 				continue;
 			}
-			if (quote === '"' && (input[i] === "`" || (input[i] === "$" && /[({]|^[A-Za-z_]/.test(input[i + 1] ?? "")))) expands = true;
+			if (quote === '"' && (input[i] === "`" || (input[i] === "$" && (input[i + 1] === "(" || input[i + 1] === "{")))) expands = true;
+			if (quote === '"' && SHELL_VARIABLE.test(input.slice(i, i + 2))) variable = true;
 			text += input[i];
 			i++;
 		}
 		if (i < input.length) i++; // skip closing quote
-		return { text, expands };
+		return { text, expands, variable };
 	}
 
 	while (i < input.length) {
@@ -180,6 +192,7 @@ export function tokenize(input: string): string[] {
 			let segment = readQuoted();
 			let value = segment.text;
 			let expands = segment.expands;
+			let variable = segment.variable;
 			// `"$TMPDIR"/*.pid` is one word: a quoted variable is the prefix of what follows, not a separate path.
 			const isQuotedVariable = ch === '"' && startsWord && QUOTED_VARIABLE.test(value);
 			if (isAttached || isQuotedVariable) {
@@ -190,17 +203,20 @@ export function tokenize(input: string): string[] {
 						segment = readQuoted();
 						value += segment.text;
 						expands ||= segment.expands;
+						variable ||= segment.variable;
 					} else if (input[i] === "\\" && i + 1 < input.length) {
 						value += input[i + 1];
 						i += 2;
 					} else {
-						if (input[i] === "`" || (input[i] === "$" && /[({]|^[A-Za-z_]/.test(input[i + 1] ?? ""))) expands = true;
+						if (input[i] === "`" || (input[i] === "$" && (input[i + 1] === "(" || input[i + 1] === "{"))) expands = true;
+						if (SHELL_VARIABLE.test(input.slice(i, i + 2))) variable = true;
 						value += input[i];
 						i++;
 					}
 				}
 			}
 			if (expands) expandableTokens.add(value);
+			if (variable) variableTokens.add(value);
 			if (adjacent) glued.add(tokens.length);
 			tokens.push(value);
 			adjacent = true;
