@@ -903,8 +903,10 @@ function checkCommandTokens(
 
 		if (token === "eval" && isCommandPosition(tokens, i)) {
 			const operands: string[] = [];
-			for (let j = i + 1; j < tokens.length && !SHELL_OPERATORS.has(tokens[j]!); j++) {
-				operands.push(tokens[j]!);
+			for (let j = i + 1; j < tokens.length && !SHELL_OPERATORS.has(tokens[j]!); ) {
+				const { word, end } = joinedWord(tokens, j);
+				operands.push(word);
+				j = end;
 			}
 			if (operands.length > 0) {
 				const result = checkNested(operands.join(" "));
@@ -918,7 +920,8 @@ function checkCommandTokens(
 				const operand = tokens[j]!;
 				if (operand === "--") continue;
 				if (operand.startsWith("-")) break;
-				const result = checkNested(operand);
+				const { word } = joinedWord(tokens, j);
+				const result = checkNested(word);
 				if (result.dangerous) return result;
 				break;
 			}
@@ -928,17 +931,30 @@ function checkCommandTokens(
 		if (token === "su" && isCommandPosition(tokens, i)) {
 			for (let j = i + 1; j < tokens.length && !SHELL_OPERATORS.has(tokens[j]!); j++) {
 				const argument = tokens[j]!;
-				if (argument === "-c" || argument === "--command") {
-					const script = tokens[j + 1];
-					if (script !== undefined && !SHELL_OPERATORS.has(script)) {
-						const result = checkNested(script);
-						if (result.dangerous) return result;
+				let script: string | undefined;
+				if (argument === "-c") {
+					const attached = joinedWord(tokens, j);
+					if (attached.end > j + 1) {
+						script = attached.word.slice("-c".length);
+						j = attached.end - 1;
+					} else if (j + 1 < tokens.length && !SHELL_OPERATORS.has(tokens[j + 1]!)) {
+						const operand = joinedWord(tokens, j + 1);
+						script = operand.word;
+						j = operand.end - 1;
 					}
-					j++;
-					continue;
+				} else if (argument === "--command") {
+					if (j + 1 < tokens.length && !SHELL_OPERATORS.has(tokens[j + 1]!)) {
+						const operand = joinedWord(tokens, j + 1);
+						script = operand.word;
+						j = operand.end - 1;
+					}
+				} else if (argument.startsWith("--command=")) {
+					const attached = joinedWord(tokens, j);
+					script = attached.word.slice("--command=".length);
+					j = attached.end - 1;
 				}
-				if (argument.startsWith("--command=")) {
-					const result = checkNested(argument.slice("--command=".length));
+				if (script !== undefined && script.length > 0) {
+					const result = checkNested(script);
 					if (result.dangerous) return result;
 				}
 			}

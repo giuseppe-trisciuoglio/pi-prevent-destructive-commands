@@ -107,6 +107,10 @@ case_("eval \"\\/etc\\/x.sh\"", true, "eval absolute path with escaped slashes s
 case_("trap \"\\/etc\\/x.sh\" EXIT", true, "trap absolute path with escaped slashes stays blocked");
 case_("su -c \"\\/etc\\/x.sh\"", true, "su -c absolute path with escaped slashes stays blocked");
 case_("su --command \"\\/etc\\/x.sh\"", true, "su --command absolute path with escaped slashes stays blocked");
+case_("su --command=\"\\/etc\\/x.sh\"", true, "su --command attached absolute path with escaped slashes stays blocked");
+case_("su --command=\"\\cd .. && rm x\"", true, "su --command attached escaped cd stays blocked");
+case_("su -c\"\\cd .. && rm x\"", true, "su -c attached escaped cd stays blocked");
+case_("eval \"c\"\"d .. && rm x\"", true, "eval glued quoted segments form cd and stay blocked");
 case_("parallel \"\\/etc\\/x.sh\"", true, "parallel absolute path with escaped slashes stays blocked");
 case_("eval '\\cd .. && rm -rf project'", true, "single-quoted eval string with an escaped cd stays blocked");
 case_("eval \"ls src\"", false, "eval with a simple inside command stays allowed");
