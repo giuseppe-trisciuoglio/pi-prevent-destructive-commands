@@ -62,6 +62,21 @@ const invalidClassCases: CheckCase[] = [
 runCheckCases(invalidClassCases, (command) => checkCommandWorkdir(command, CWD));
 runCheckCases(invalidClassCases, (command) => checkCommand(command, CWD, 0, CWD));
 
+const shellClassCases: CheckCase[] = [
+	{ command: "rm -rf .[[:alpha:]]*", expectBlocked: true },
+	{ command: "rm -rf .g[[:alpha:]]t", expectBlocked: true },
+	{ command: "rm -rf .g[!]z-a]t", expectBlocked: true },
+	{ command: "rm -rf .[[:lower:]]it/x", expectBlocked: true },
+	{ command: "rm dist/*.[[:digit:]]", expectBlocked: false },
+	{ command: "rm .env.[[:digit:]]", expectBlocked: false },
+	{ command: "rm 'app/[post-id]/page.tsx'", expectBlocked: false },
+	{ command: "rm 'app/[[...slug]]/page.tsx'", expectBlocked: false },
+	{ command: "rm 'x[]a]'", expectBlocked: false },
+];
+
+runCheckCases(shellClassCases, (command) => checkCommandWorkdir(command, CWD));
+runCheckCases(shellClassCases, (command) => checkCommand(command, CWD, 0, CWD));
+
 check(
 	"reversed range: workdir guard blocks with a reason",
 	checkCommandWorkdir("rm -rf src/a[9-0] /etc", CWD).reason.length > 0,

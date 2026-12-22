@@ -119,6 +119,20 @@ function isVcsMetadataName(segment: string): boolean {
 	return VCS_METADATA_DIRECTORIES.includes(lower);
 }
 
+function globClassEnd(segment: string, open: number): number {
+	let i = open + 1;
+	if (segment[i] === "!" || segment[i] === "^") i++;
+	if (segment[i] === "]") i++;
+	for (; i < segment.length; i++) {
+		if (segment[i] === "]") return i;
+		if (segment[i] === "[" && segment[i + 1] === ":") {
+			const end = segment.indexOf(":]", i + 2);
+			if (end !== -1) i = end + 1;
+		}
+	}
+	return -1;
+}
+
 /** Converts one shell glob segment into an anchored regular expression. */
 function globSegmentToRegExp(segment: string): RegExp {
 	let source = "";
@@ -127,7 +141,7 @@ function globSegmentToRegExp(segment: string): RegExp {
 		if (c === "*") source += ".*";
 		else if (c === "?") source += ".";
 		else if (c === "[") {
-			const close = segment.indexOf("]", i + 2);
+			const close = globClassEnd(segment, i);
 			if (close === -1) {
 				source += "\\[";
 				continue;
@@ -138,7 +152,7 @@ function globSegmentToRegExp(segment: string): RegExp {
 			const classSource = `[${negated ? "^" : ""}${body.replace(/[\\\]^]/g, "\\$&")}]`;
 			try {
 				new RegExp(classSource);
-				source += classSource;
+				source += body.includes("[:") ? "." : classSource;
 			} catch {
 				source += ".";
 			}

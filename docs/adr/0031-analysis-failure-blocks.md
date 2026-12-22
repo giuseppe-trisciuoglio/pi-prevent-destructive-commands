@@ -28,6 +28,11 @@ meaning, and a negated class follows the same rule. Thus `app/[post-id]`,
 `app/[...post-id]` and `x[z-a]` cannot be `.git`, while `.g[z-a]t` and
 `.[z-a]it` can.
 
+The end of a class is found as the shell finds it: a leading `]` and a POSIX
+class such as `[:alpha:]` do not close the containing class. A class containing
+`[:name:]` stands for any one character, so `.[[:alpha:]]*` can expand to
+`.git` and is blocked.
+
 When the whole expression cannot be built or run, as with a huge glob, the
 segment is treated as one that may match. The engine can report "Regular
 expression too large" only on the first use, so building and running the
@@ -56,5 +61,9 @@ still surfaces as a failing test instead of being turned into a block.
 - An internal error in the analysis now produces a block with a reason instead
   of an unhandled exception, and the reason stays free of internal details.
 
-Known limit: the slow repeated inputs identified in the functional review (N3)
-are not addressed by this change.
+Known limits:
+
+- The slow repeated inputs identified in the functional review (N3) are not
+  addressed by this change.
+- Negated ranges such as `[!--a]` are compared ignoring case, which can differ
+  from the shell.
