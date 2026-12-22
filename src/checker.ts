@@ -12,7 +12,9 @@ import {
 	analyzeHeredocCommand,
 	checkQuotedCommandWrapper,
 	createCommandTokenCursor,
+	hereStringScript,
 	shellCommandScript,
+	stringExecutorScripts,
 } from "./command-analysis";
 import {
 	type CwdState,
@@ -104,11 +106,19 @@ function analyzeCommand(
 		);
 	}
 
+	const substitution = (substitution: string): CheckResult => {
+		const result = checkCommand(substitution, cwd, depth + 1, boundaryCwd, options);
+		if (!result.dangerous) return result;
+		if (result.reason.includes("in a command substitution")) return result;
+		return block(`${result.reason} — in a command substitution`);
+	};
 	return analyzeHeredocCommand(
 		command,
 		(tokens) => checkTokens(tokens, cwd, depth, false, boundaryCwd, options),
 		(body) => checkCommand(body, cwd, depth + 1, boundaryCwd, options),
 		(body) => checkSqlHeredocBody(body, cwd),
+		undefined,
+		substitution,
 	);
 }
 
@@ -266,6 +276,20 @@ export function checkTokens(
 		if (SHELL_COMMANDS.has(token)) {
 			const script = shellCommandScript(tokens, i);
 			if (script !== undefined) {
+				const result = forEachCwd((candidate) => checkCommand(script, candidate, depth + 1, boundaryCwd, options));
+				if (result.dangerous) return result;
+			}
+			const hereString = hereStringScript(tokens, i);
+			if (hereString !== undefined) {
+				const result = forEachCwd((candidate) => checkCommand(hereString, candidate, depth + 1, boundaryCwd, options));
+				if (result.dangerous) return result;
+			}
+			continue;
+		}
+
+		const stringScripts = stringExecutorScripts(tokens, i);
+		if (stringScripts.length > 0) {
+			for (const script of stringScripts) {
 				const result = forEachCwd((candidate) => checkCommand(script, candidate, depth + 1, boundaryCwd, options));
 				if (result.dangerous) return result;
 			}

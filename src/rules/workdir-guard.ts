@@ -3,7 +3,9 @@ import {
 	checkQuotedCommandWrapper,
 	classifySedOperands,
 	createCommandTokenCursor,
+	hereStringScript,
 	shellCommandScript,
+	stringExecutorScripts,
 } from "../command-analysis";
 import {
 	DELEGATION_COMMANDS,
@@ -1799,6 +1801,11 @@ function checkCommandTokens(
 				const result = checkNested(script);
 				if (result.dangerous) return result;
 			}
+			const hereString = hereStringScript(tokens, i);
+			if (hereString !== undefined) {
+				const result = checkNested(hereString);
+				if (result.dangerous) return result;
+			}
 			continue;
 		}
 
@@ -2060,6 +2067,12 @@ function analyzeCommandWorkdir(command: string, cwd: string, depth: number): Che
 		);
 	}
 
+	const substitution = (substitution: string): CheckResult => {
+		const result = checkCommandWorkdir(substitution, cwd, depth + 1);
+		if (!result.dangerous) return result;
+		if (result.reason.includes("in a command substitution")) return result;
+		return block(`${result.reason} — in a command substitution`);
+	};
 	return analyzeHeredocCommand(
 		command,
 		(tokens) => checkCommandTokens(tokens, cwd, depth, cwd),
@@ -2072,6 +2085,7 @@ function analyzeCommandWorkdir(command: string, cwd: string, depth: number): Che
 			}
 			return SAFE;
 		},
+		substitution,
 	);
 }
 

@@ -5,7 +5,8 @@ import { forEachPositionalArg } from "./rules/args";
 import { interpreterLanguage, interpreterProgramInput, simpleProgramLiterals } from "./rules/program-operands";
 import { COMMAND_SEPARATORS } from "./token-segments";
 import { type CheckResult, SAFE } from "./rules/types";
-import { hasShellVariable, hasUncertainOperators, isAttachedValue, isExpandableToken, isGluedToPrevious, isShellOperator, tokenize } from "./tokenizer";
+import { hasShellVariable, hasUncertainOperators, isAttachedValue, isExpandableToken, isGluedToPrevious, isShellOperator, joinedWord, tokenize } from "./tokenizer";
+import { isRunAsCommand } from "./cwd-tracking";
 
 export interface CommandToken<T> {
 	token: string;
@@ -95,12 +96,24 @@ export function analyzeHeredocCommand(
 	analyzeBody: (body: string) => CheckResult,
 	analyzeSqlBody?: (body: string | null) => CheckResult,
 	analyzeProgramLiterals: (literals: readonly string[]) => CheckResult = () => SAFE,
+	analyzeSubstitution?: (substitution: string) => CheckResult,
 ): CheckResult {
+	const analyzeSubstitutionsIn = (text: string): CheckResult => {
+		if (analyzeSubstitution === undefined) return SAFE;
+		for (const substitution of extractCommandSubstitutions(text)) {
+			const result = analyzeSubstitution(substitution);
+			if (result.dangerous) return result;
+		}
+		return SAFE;
+	};
 	const extraction = extractHeredocs(command);
 	if (extraction === null) {
 		const tokens = tokenize(command);
 		const result = analyzeTokens(tokens);
-		if (result.dangerous || analyzeSqlBody === undefined) return result;
+		if (result.dangerous) return result;
+		const substitutionResult = analyzeSubstitutionsIn(command);
+		if (substitutionResult.dangerous) return substitutionResult;
+		if (analyzeSqlBody === undefined) return result;
 		return tokens.includes("<<") && tokens.some((token) => SQL_CLIENT_COMMANDS.has(token))
 			? analyzeSqlBody(null)
 			: result;
@@ -109,6 +122,8 @@ export function analyzeHeredocCommand(
 	const lineTokens = tokenize(extraction.text);
 	const result = analyzeTokens(lineTokens);
 	if (result.dangerous) return result;
+	const lineSubstitutionResult = analyzeSubstitutionsIn(extraction.text);
+	if (lineSubstitutionResult.dangerous) return lineSubstitutionResult;
 
 	const dataHeredoc = extraction.bodies.length === 1
 		? plainDataHeredoc(lineTokens, extraction.bodies[0]!, extraction.expands[0]!)
@@ -185,6 +200,212 @@ function heredocSubstitutions(body: string): string[] {
 	return substitutions;
 }
 
+export function extractCommandSubstitutions(source: string): string[] {
+	parenthesizedScans.clear();
+	const substitutions: string[] = [];
+	const heredocs: { delimiter: string; stripTabs: boolean }[] = [];
+	let braceDepth = 0;
+	let index = 0;
+	let startsWord = true;
+	const substitutionAt = (at: number, inDoubleQuotes: boolean): number | null | undefined => {
+		if (source.startsWith("$((", at)) {
+			const arithmetic = scanArithmetic(source, at + 3);
+			if (arithmetic !== null) return arithmetic.end;
+		}
+		if (source.startsWith("$(", at)) {
+			const scanned = scanParenthesized(source, at + 2);
+			if (scanned === null) return null;
+			substitutions.push(scanned.text);
+			return scanned.end;
+		}
+		if (source.startsWith("${", at)) {
+			braceDepth++;
+			return at + 2;
+		}
+		if (source[at] === "`") {
+			const scanned = scanBackticks(source, at + 1);
+			if (scanned === null) return null;
+			substitutions.push(scanned.text);
+			return scanned.end;
+		}
+		if (source.startsWith("<(", at) || source.startsWith(">(", at)) {
+			const scanned = scanParenthesized(source, at + 2);
+			if (scanned === null) return null;
+			substitutions.push(scanned.text);
+			return scanned.end;
+		}
+		return undefined;
+	};
+	while (index < source.length) {
+		const character = source[index]!;
+		if (character === "\\") {
+			index += 2;
+			startsWord = false;
+			continue;
+		}
+		if (character === "#" && startsWord && braceDepth === 0) {
+			const tokenBefore = source.slice(0, index).match(/(\S+)$/)?.[1] ?? "";
+			const gluedToSubstitution = tokenBefore.endsWith(")") && !/[\s;|&]/.test(tokenBefore.slice(0, -1));
+			if (!gluedToSubstitution) {
+				while (index < source.length && source[index] !== "\n") index++;
+				continue;
+			}
+		}
+		if (character === "'") {
+			index++;
+			while (index < source.length && source[index] !== "'") index++;
+			index++;
+			startsWord = false;
+			continue;
+		}
+		if (source.startsWith("$'", index)) {
+			index += 2;
+			while (index < source.length && source[index] !== "'") index += source[index] === "\\" ? 2 : 1;
+			index++;
+			startsWord = false;
+			continue;
+		}
+		if (character === '"') {
+			index++;
+			while (index < source.length && source[index] !== '"') {
+				if (source[index] === "\\") {
+					index += 2;
+					continue;
+				}
+				const nested = substitutionAt(index, true);
+				if (nested === null) return substitutions;
+				index = nested ?? index + 1;
+			}
+			index++;
+			startsWord = false;
+			continue;
+		}
+		const nested = substitutionAt(index, false);
+		if (nested === null) break;
+		if (nested !== undefined) {
+			index = nested;
+			startsWord = false;
+			continue;
+		}
+		if (character === "}") {
+			braceDepth = Math.max(0, braceDepth - 1);
+			index++;
+			startsWord = false;
+			continue;
+		}
+		if (character === "\n") {
+			index++;
+			let failed = false;
+			for (const heredoc of heredocs.splice(0)) {
+				const end = nestedHeredocEnd(source, index, heredoc);
+				if (end === null) {
+					failed = true;
+					break;
+				}
+				index = end;
+			}
+			if (failed) break;
+			startsWord = true;
+			continue;
+		}
+		if (source.startsWith("<<", index) && !source.startsWith("<<<", index)) {
+			const heredoc = /^<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([^\s;|&<>()'"`$\\]+))/.exec(source.slice(index, index + 200));
+			if (heredoc !== null) {
+				heredocs.push({ delimiter: heredoc[2] ?? heredoc[3] ?? heredoc[4]!, stripTabs: heredoc[1] === "-" });
+				index += heredoc[0].length;
+				startsWord = false;
+				continue;
+			}
+		}
+		index++;
+		startsWord = /[\s;|&<>()]/.test(character);
+	}
+	return substitutions;
+}
+
+export function stringExecutorScripts(tokens: readonly string[], index: number): string[] {
+	if (!isRunAsCommand(tokens, index)) return [];
+	const token = tokens[index]!;
+	const scripts: string[] = [];
+	if (token === "eval") {
+		const operands: string[] = [];
+		for (let j = index + 1; j < tokens.length && !SHELL_OPERATORS.has(tokens[j]!);) {
+			const { word, end } = joinedWord(tokens, j);
+			operands.push(word);
+			j = end;
+		}
+		if (operands.length > 0) scripts.push(operands.join(" "));
+		return scripts;
+	}
+	if (token === "trap") {
+		for (let j = index + 1; j < tokens.length && !SHELL_OPERATORS.has(tokens[j]!); j++) {
+			const operand = tokens[j]!;
+			if (operand === "--") continue;
+			if (operand.startsWith("-")) break;
+			scripts.push(joinedWord(tokens, j).word);
+			break;
+		}
+		return scripts;
+	}
+	if (token === "su" || token === "npx") {
+		for (let j = index + 1; j < tokens.length && !SHELL_OPERATORS.has(tokens[j]!); j++) {
+			const argument = tokens[j]!;
+			let script: string | undefined;
+			if (/^-[A-Za-z]*c[A-Za-z]*$/.test(argument)) {
+				const attached = joinedWord(tokens, j);
+				if (attached.end > j + 1) {
+					script = attached.word.slice(argument.length);
+					j = attached.end - 1;
+				} else if (j + 1 < tokens.length && !SHELL_OPERATORS.has(tokens[j + 1]!)) {
+					const operand = joinedWord(tokens, j + 1);
+					script = operand.word;
+					j = operand.end - 1;
+				}
+			} else if (argument === "--command" || argument === "--session-command") {
+				if (j + 1 < tokens.length && !SHELL_OPERATORS.has(tokens[j + 1]!)) {
+					const operand = joinedWord(tokens, j + 1);
+					script = operand.word;
+					j = operand.end - 1;
+				}
+			} else if (argument.startsWith("--command=") || argument.startsWith("--session-command=")) {
+				const prefix = argument.startsWith("--command=") ? "--command=" : "--session-command=";
+				const attached = joinedWord(tokens, j);
+				script = attached.word.slice(prefix.length);
+				j = attached.end - 1;
+			}
+			if (script !== undefined && script.length > 0) scripts.push(script);
+		}
+		return scripts;
+	}
+	if (token === "parallel") {
+		for (let j = index + 1; j < tokens.length && !SHELL_OPERATORS.has(tokens[j]!); j++) {
+			const argument = tokens[j]!;
+			if (argument === ":::") break;
+			if (/\s/.test(argument)) {
+				scripts.push(argument);
+				break;
+			}
+			if (argument.includes("\\")) scripts.push(argument);
+		}
+	}
+	return scripts;
+}
+
+export function hereStringScript(tokens: readonly string[], index: number): string | undefined {
+	if (!SHELL_COMMANDS.has(tokens[index]!)) return undefined;
+	if (shellCommandScript(tokens, index) !== undefined) return undefined;
+	for (let j = index + 1; j < tokens.length; j++) {
+		const token = tokens[j]!;
+		if (token === "<<" && tokens[j + 1] === "<") {
+			const operandIndex = j + 2;
+			if (operandIndex >= tokens.length || SHELL_OPERATORS.has(tokens[operandIndex]!)) return undefined;
+			return joinedWord(tokens, operandIndex).word;
+		}
+		if (!token.startsWith("-")) break;
+	}
+	return undefined;
+}
+
 function scanParenthesized(source: string, start: number): ScannedText | null {
 	const scans = parenthesizedScans.get(source) ?? new Map<number, ScannedText | null>();
 	parenthesizedScans.set(source, scans);
@@ -203,6 +424,8 @@ function scanCommand(source: string, start: number, parenthesized: boolean): Sca
 	let index = start;
 	let startsWord = true;
 	let startsCommand = true;
+	let braceDepth = 0;
+	let gluedToSubstitution = false;
 	while (index < source.length) {
 		const character = source[index]!;
 		if (character === "\\") {
@@ -213,17 +436,24 @@ function scanCommand(source: string, start: number, parenthesized: boolean): Sca
 			continue;
 		}
 		if (character === "#" && startsWord) {
-			while (index < source.length && source[index] !== "\n") index++;
-			continue;
+			const isComment = braceDepth === 0 && !gluedToSubstitution;
+			if (isComment) {
+				while (index < source.length && source[index] !== "\n") index++;
+				continue;
+			}
 		}
 		const nested = scanNested(source, index, false);
 		if (nested === null) return null;
 		if (nested !== undefined) {
 			text += nested.text;
+			const nextCharacter = source[nested.end];
+			gluedToSubstitution = (nested.text.startsWith("$(") || nested.text.startsWith('"')) && nextCharacter !== undefined && !/\s/.test(nextCharacter);
+			if (nested.text.startsWith("${")) braceDepth++;
 			index = nested.end;
 			startsWord = startsCommand = false;
 			continue;
 		}
+		if (character === "}") braceDepth = Math.max(0, braceDepth - 1);
 		if (character === "\n") {
 			text += character;
 			index++;

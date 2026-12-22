@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Both command guards now analyse command substitutions and strings run by a command wherever the shell runs them: `$(...)` and backticks also inside double quotes (`echo "$(git reset --hard)"`, ``echo `git reset --hard` ``, ``x=`terraform destroy` ``), substitutions inside `${...}` (`echo "${X:-$(git reset --hard)}"`), process substitutions (`cat <(git reset --hard)`), `eval` words joined with spaces (`eval git "reset --hard"`), `trap` (`trap "git reset --hard" EXIT`), `su -c`/`--command`/`--session-command`, `npx -c`, `parallel "git reset --hard"` and a here-string given to a shell (`bash <<< "git reset --hard"`). Each substitution is analysed once per text, one nesting level deeper, and a block raised inside one says it was found in a command substitution. Backticks inside single quotes, escaped substitutions, arithmetic expansion, substitutions in comments and harmless substitutions (`echo `date``, `VERSION="$(git describe --tags)"`, `eval "$(direnv hook bash)"`) keep their previous verdict, as do `eval "$CMD"` and `eval "$(ssh-agent -s)"` (unknown text, analysed substitution). `echo "text" | bash` stays out of scope. See issue #97 and `docs/adr/0032-command-substitutions.md`.
+
 ## [1.8.0] - 2026-12-22
 
 ### Fixed

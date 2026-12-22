@@ -125,6 +125,8 @@ export function tokenize(input: string): string[] {
 	escapedOrQuotedOperators.set(tokens, escapedOrQuoted);
 	let current = "";
 	let i = 0;
+	let braceDepth = 0;
+	let inComment = false;
 	/** Whether the last pushed token ends exactly at `input[i]`. */
 	let adjacent = false;
 	let currentGlued = false;
@@ -193,6 +195,44 @@ export function tokenize(input: string): string[] {
 		let expands = false;
 		let variable = false;
 		while (i < input.length && input[i] !== quote) {
+			if (quote === '"' && input[i] === "$" && input[i + 1] === "(") {
+				let depth = 1;
+				i += 2;
+				text += "$(";
+				while (i < input.length && depth > 0) {
+					const inner = input[i]!;
+					if (inner === '"' || inner === "'") {
+						const innerQuote = inner;
+						text += inner;
+						i++;
+						while (i < input.length && input[i] !== innerQuote) {
+							if (innerQuote === '"' && input[i] === "\\" && i + 1 < input.length) {
+								text += input.slice(i, i + 2);
+								i += 2;
+								continue;
+							}
+							text += input[i];
+							i++;
+						}
+						if (i < input.length) {
+							text += input[i];
+							i++;
+						}
+						continue;
+					}
+					if (inner === "\\") {
+						text += input.slice(i, i + 2);
+						i += 2;
+						continue;
+					}
+					if (inner === "(") depth++;
+					else if (inner === ")") depth--;
+					text += inner;
+					i++;
+				}
+				expands = true;
+				continue;
+			}
 			if (quote === '"' && input[i] === "\\" && i + 1 < input.length) {
 				const next = input[i + 1];
 				if (next === "\n") {
@@ -216,6 +256,25 @@ export function tokenize(input: string): string[] {
 
 	while (i < input.length) {
 		const ch = input[i];
+
+		if (inComment) {
+			if (ch === "\n") inComment = false;
+			else {
+				i++;
+				continue;
+			}
+		}
+		if (ch === "#" && current === "" && braceDepth === 0) {
+			const previous = tokens[tokens.length - 1] ?? "";
+			const gluedAfterSubstitution = previous === ")" && i > 0 && !/\s/.test(input[i - 1]!);
+			if (!gluedAfterSubstitution) {
+				inComment = true;
+				i++;
+				continue;
+			}
+		}
+		if (ch === "{" && braceDepth >= 0 && current.endsWith("$")) braceDepth++;
+		if (ch === "}" && braceDepth > 0) braceDepth--;
 
 		// Shell operators are always separate tokens
 		if (readOperator()) {

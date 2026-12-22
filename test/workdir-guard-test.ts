@@ -1689,6 +1689,20 @@ case_("cat > a.md <<EOF\nv$(cut -d. -f1 <<< \"$V\")\n\nEdit /etc/app.conf (optio
 case_("cat > a.md <<EOF\n$(echo $((1 << 4)))\nsee /etc/hosts (y)\nEOF", false, "prose after a shift stays data");
 case_("cat > a.md <<EOF\n$(case \"$E\" in prod) echo p;; *) echo d;; esac)\n\nEdit /etc/app.conf (optional)\nEOF", false, "prose after a case statement stays data");
 case_("cat > a.md <<EOF\n$(cat <<'X'\nhello (x)\nX\n)\nsee /etc/hosts (y)\nEOF", false, "prose after a nested heredoc stays data");
+case_('echo "$(cat /etc/passwd)"', true, "double-quoted substitution reading outside is blocked");
+case_('echo `cat /etc/passwd`', true, "backtick substitution reading outside is blocked");
+case_('cat <(cat /etc/passwd)', true, "process substitution reading outside is blocked");
+case_('echo "${X:-$(cat /etc/passwd)}"', true, "substitution inside a parameter expansion reading outside is blocked");
+case_('bash <<< "cat /etc/passwd"', true, "here-string given to a shell reading outside is blocked");
+case_('echo `date`', false, "harmless backtick substitution stays allowed");
+case_('echo "$(date)"', false, "harmless double-quoted substitution stays allowed");
+case_('eval "$(ssh-agent -s)"', false, "eval of a substitution output keeps its verdict");
+case_('eval "$(direnv hook bash)"', false, "eval of a harmless substitution output stays allowed");
+case_('echo "$(ls -la | wc -l) files"', false, "harmless substitution in a report stays allowed");
+case_('# use $(cat /etc/passwd)', false, "substitution in a comment stays allowed");
+case_('echo `date`\ncat src/a.ts', false, "harmless substitution on the first line, inside path on the next");
+case_('echo ok\nbash <<< "cat /etc/passwd"', true, "here-string to a shell on the second line is blocked");
+case_('echo "text" | bash', false, "piped text to a shell stays out of scope");
 
 if (failed > 0) {
 	console.error(`\n${failed} test(s) failed`);

@@ -6,7 +6,7 @@
  */
 
 import { isEscapedOrQuotedOperator, isShellOperator, sliceTokens, tokenize } from "../src/tokenizer";
-import { checkTokens } from "../src/checker";
+import { checkCommand, checkTokens } from "../src/checker";
 import { type CheckCase, check, finishTest, runCheckCases } from "./helpers";
 
 const CWD = "/home/user/projects/demo";
@@ -462,6 +462,60 @@ const cases: CheckCase[] = [
 ];
 
 runCheckCases(cases, (command) => checkTokens(tokenize(command), CWD));
+
+const substitutionCases: CheckCase[] = [
+	{ command: 'echo `git reset --hard`', expectBlocked: true },
+	{ command: 'echo "$(git reset --hard)"', expectBlocked: true },
+	{ command: 'echo "`git reset --hard`"', expectBlocked: true },
+	{ command: 'x=`terraform destroy`', expectBlocked: true },
+	{ command: 'x=`docker system prune -af`', expectBlocked: true },
+	{ command: 'echo "${X:-$(git reset --hard)}"', expectBlocked: true },
+	{ command: 'cat <(git reset --hard)', expectBlocked: true },
+	{ command: 'echo "$(echo "$(git reset --hard)")"', expectBlocked: true },
+	{ command: 'eval "git reset --hard"', expectBlocked: true },
+	{ command: "eval 'terraform destroy'", expectBlocked: true },
+	{ command: 'eval "rm -rf /etc/x"', expectBlocked: true },
+	{ command: 'eval git "reset --hard"', expectBlocked: true },
+	{ command: 'trap "git reset --hard" EXIT', expectBlocked: true },
+	{ command: 'su -c "git reset --hard"', expectBlocked: true },
+	{ command: 'npx -c "git reset --hard"', expectBlocked: true },
+	{ command: 'parallel "git reset --hard"', expectBlocked: true },
+	{ command: 'bash <<< "git reset --hard"', expectBlocked: true },
+	{ command: 'echo `date`', expectBlocked: false },
+	{ command: 'echo `git status`', expectBlocked: false },
+	{ command: 'eval "ls -la"', expectBlocked: false },
+	{ command: 'eval "$(ssh-agent -s)"', expectBlocked: false },
+	{ command: 'eval "$CMD"', expectBlocked: false },
+	{ command: "echo 'run `git reset --hard` to undo'", expectBlocked: false },
+	{ command: 'echo "\\$(git reset --hard)"', expectBlocked: false },
+	{ command: 'echo "$((1 + 2))"', expectBlocked: false },
+	{ command: 'VERSION="$(git describe --tags)"', expectBlocked: false },
+	{ command: 'eval "$(direnv hook bash)"', expectBlocked: false },
+	{ command: 'echo "$(ls -la | wc -l) files"', expectBlocked: false },
+	{ command: '# use $(git reset --hard)', expectBlocked: false },
+	{ command: 'echo "text" | bash', expectBlocked: false },
+	{ command: 'echo `date`\nls -la', expectBlocked: false },
+	{ command: 'echo ok\neval "git reset --hard"', expectBlocked: true },
+	{ command: '`git reset --hard`\nls -la', expectBlocked: true },
+];
+
+runCheckCases(substitutionCases, (command) => checkCommand(command, CWD));
+
+check(
+	'cd with a harmless substitution keeps its verdict',
+	checkCommand('cd "$(git rev-parse --show-toplevel)/src"', CWD).dangerous,
+	false,
+);
+check(
+	'trap text gets the verdict of the text alone',
+	checkCommand("trap 'rm -f \"$tmp\"' EXIT", CWD).dangerous,
+	checkCommand('rm -f "$tmp"', CWD).dangerous,
+);
+check(
+	'substitution reason names where it was found',
+	checkCommand('echo `git reset --hard`', CWD).reason.includes('in a command substitution'),
+	true,
+);
 
 check('double-quoted backslash before slash is kept', tokenize('echo "a\\/b"'), ["echo", "a\\/b"]);
 check('double-quoted backslash before dot is kept', tokenize('echo "a\\.b"'), ["echo", "a\\.b"]);

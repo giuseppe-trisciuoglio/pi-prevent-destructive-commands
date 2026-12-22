@@ -61,7 +61,9 @@ All rules are defined in [`src/config.ts`](src/config.ts) and can be customized.
 The analyzer traverses common command wrappers and nested structures so a destructive command can't hide:
 
 - **Wrappers**: `sudo`, `env`, `timeout`, `nice`, `nohup`, `ionice`, `time`
-- **Shell invocations**: `bash -c "..."`, `sh -c "..."`, `zsh -c "..."`
+- **Shell invocations**: `bash -c "..."`, `sh -c "..."`, `zsh -c "..."`, `bash <<< "..."`
+- **Command substitutions**: `$(...)`, backticks, `<(...)` and `>(...)`, also inside double quotes and `${...}` — each is analysed as a nested command, one level deeper
+- **String executors**: `eval <words>`, `trap <command> <signal>`, `su -c`/`--command`/`--session-command`, `npx -c`, `parallel "<command>"`
 - **Execution delegation**: `find -exec`, `xargs`, `parallel`
 - **Quoted wrappers**: `watch "rm foo"`, `strace "..."`
 - **Pipelines & chains**: `|`, `&&`, `||`, `;`
