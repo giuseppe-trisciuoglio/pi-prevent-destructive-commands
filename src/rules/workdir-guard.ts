@@ -411,6 +411,27 @@ const PERFORCE_GLOBAL_VALUE_OPTIONS: ReadonlySet<string> = new Set([
 
 const PERFORCE_GLOBAL_BOOLEAN_OPTIONS: ReadonlySet<string> = new Set(["-G", "-V", "-s", "-t", "-a", "-h", "-I"]);
 
+const PERFORCE_REDIRECT_OPERATORS: ReadonlySet<string> = new Set([
+	">",
+	">>",
+	"2>",
+	"2>>",
+	"&>",
+	"&>>",
+	"<",
+	"<<",
+]);
+
+function isPerforceCommandAt(tokens: readonly string[], index: number): boolean {
+	if (tokens[index] !== "p4" || isGluedToPrevious(tokens, index) || isGluedToPrevious(tokens, index + 1)) return false;
+	if (!isCommandPosition(tokens, index)) return false;
+	const before = tokens[index - 1];
+	if (before !== undefined && PERFORCE_REDIRECT_OPERATORS.has(before)) return false;
+	if (before === "|" && index >= 2 && PERFORCE_REDIRECT_OPERATORS.has(tokens[index - 2]!)) return false;
+	if (before === "&" && index >= 2 && PERFORCE_REDIRECT_OPERATORS.has(tokens[index - 2]!)) return false;
+	return true;
+}
+
 const PERFORCE_DEPOT_SPEC = /^\/\/[A-Za-z0-9 _./@#,%*+=:~-]*$/;
 
 export function collectPerforceDepotSpecIndices(tokens: string[]): Set<number> {
@@ -435,19 +456,18 @@ export function collectPerforceDepotSpecIndices(tokens: string[]): Set<number> {
 			skipNext = WRITE_REDIRECT_OPERATORS.has(token) || token === "<";
 			continue;
 		}
-		if (skipNext) {
-			skipNext = false;
-			continue;
-		}
 		if (!inPerforce) {
-			if (token === "p4" && isCommandPosition(tokens, i)) {
+			if (isPerforceCommandAt(tokens, i)) {
 				commitCurrent();
 				inPerforce = true;
 				inGlobalOptions = true;
 			}
 			continue;
 		}
-		if (isGluedToPrevious(tokens, i)) continue;
+		if (isGluedToPrevious(tokens, i)) {
+			if (token.includes("$") || token.includes("{") || token.includes("`")) plain = false;
+			continue;
+		}
 		const { word, end } = joinedWord(tokens, i);
 		const wordHasGlue = end > i + 1;
 		const wordHasSubstitution = Array.from({ length: end - i }, (_, k) => tokens[i + k]!).some(
@@ -455,6 +475,10 @@ export function collectPerforceDepotSpecIndices(tokens: string[]): Set<number> {
 		);
 		if (wordHasSubstitution) {
 			plain = false;
+			continue;
+		}
+		if (skipNext) {
+			skipNext = false;
 			continue;
 		}
 		if (wordHasGlue && word.startsWith("-")) {

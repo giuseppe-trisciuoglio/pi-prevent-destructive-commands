@@ -21,9 +21,11 @@ have their own guard.
 `collectPerforceDepotSpecIndices` in `src/rules/workdir-guard.ts` marks the
 operands of `p4` whose whole shell word matches a depot-spec allowlist as
 non-file operands, with the same mechanism as the endpoint operands of API
-clients. `p4` counts only in command position (behind wrappers such as
-`sudo`/`env`, after shell operators, or inside `bash -c`), and the exemption
-lasts until the next shell operator.
+clients. `p4` counts only as a whole shell word in command position
+(behind wrappers such as `sudo`/`env`, after shell operators, or inside
+`bash -c`), never glued to a neighbour and never as a redirect target
+(`>|`, `>&`, `<&`, `<<` included, as the tokenizer splits them), and the
+exemption lasts until the next shell operator.
 
 The allowlist is `//` followed by letters, digits, spaces and
 `_ . - / @ # , % * + = : ~`. Any other character (`$`, backtick, `{`, `(`,
@@ -50,9 +52,10 @@ options are concerned:
 - every global option before the subcommand is a known one (value options
   `-b -c -C -d -H -L -M -p -P -Q -r -u -v -x -z`, or the boolean `-G -V -s -t -a -h -I`);
   an unknown one (`-F`, `-Gx`) makes that command's specs non-exempt.
-- no word of the `p4` command contains `$`, `{` or a backtick, so a variable
-  or brace expansion cannot hide an option (`p4 print $O ...`,
-  `p4 print {-q,-o} ...` stay blocked).
+- no word of the `p4` command contains `$`, `{` or a backtick, tested
+  before any option-value skip, so a variable or brace expansion cannot
+  hide an option (`p4 print $O ...`, `p4 print {-q,-o} ...`,
+  `p4 print -o $OUT //depot/a.c`, `p4 -c $CL sync //depot/...` stay blocked).
 
 Accepted cost: a depot spec next to a harmless substitution stays blocked,
 as on `main`. Likewise `p4 edit -c $CL //depot/x.c` and
@@ -68,6 +71,15 @@ form (`-qo`). The same applies to the values of the global options `-x` and
 also after other global options: `p4 -c cl -x //etc/passwd files`); `-d`
 after the subcommand is a different option (`p4 submit -d "text"` stays
 allowed).
+
+## Known limits
+
+The word test is static, so a few spellings that only a deliberate author
+writes can still slip through, and `main` already allows equivalent routes
+(`alias gh=cat; gh api /etc/passwd`): array literals (`p4 files ${arr[@]}`),
+`$_`, wildcards that expand to an option (`p4 $-* ...`), and nested `eval`
+writing the command as data. The exemption protects against mistakes, not
+against a deliberate evasion.
 
 ## Consequences
 
