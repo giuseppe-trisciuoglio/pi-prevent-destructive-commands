@@ -1165,7 +1165,7 @@ case_("gh pr create -b\"Closes #9 / see notes\"", false, "gh short attached body
 case_("notify-cli send agent-1 \"done / see notes\"", false, "only a lone slash between words is text");
 case_("echo \"done / see /etc/hosts\"; echo done", false, "prose stays allowed beside another echo");
 case_("echo \"done / see /etc/hosts\" && echo done", false, "prose stays allowed in an && chain of text commands");
-case_("x=$(echo \"done / y\")", false, "prose inside a substitution is a text operand");
+case_("x=$(echo \"done / y\")", true, "captured prose is not exempt");
 case_("echo \"a b\"c/d", false, "a glued word is judged as a whole");
 
 case_("bash -c \"cat /etc/passwd\"", true, "shell string argument is executed");
@@ -1200,6 +1200,22 @@ case_("foo \"tar / x\"", true, "a string starting with tar is not prose");
 case_("foo \"make / x\"", true, "a string starting with make is not prose");
 case_("foo \"du / x\"", true, "a string starting with du is not prose");
 case_("gh pr create --all \"/ x\"", true, "an option sharing only the first letter is not a text option");
+
+case_("cat $(echo \"/etc/passwd /etc/hosts\")", true, "captured operands become paths");
+case_("for f in $(echo \"/etc/a /etc/b\"); do rm -rf \"$f\"; done", true, "captured operands become paths");
+case_("$(echo \"cat /etc/passwd\")", true, "captured output is executed");
+case_("bash -c \"$(echo 'cat /etc/passwd')\"", true, "captured output is executed by the outer shell");
+case_("bash -c 'echo \"cat /etc/passwd\"' | bash", true, "the outer pipe feeds a shell");
+case_("python3 <(echo \"open('/etc/passwd') / x\")", true, "process substitution is captured");
+case_("echo \"$(cat /etc/passwd)\"'b c'", true, "an expansion in a glued word disqualifies prose");
+case_("gh release create v1 -d \"/etc/my file\"", true, "-d is the boolean draft flag of gh release");
+case_("nix-shell --run \"NODE_ENV=x rm -rf / build\"", true, "an assignment does not hide a known command");
+case_("nix-shell --run \"! rm -rf / x\"", true, "a negation does not hide a known command");
+case_("MODE=\"echo\" foo \"cat /etc/passwd\"", true, "a quoted assignment value is not the command");
+case_(". ./x; echo \"cat /etc/passwd\"", true, "a sourced file disqualifies prose");
+case_("ls . && echo \"done / see notes\"", false, "a dot operand is not the source builtin");
+case_("A=1 B=2 echo \"a / b\"", false, "several assignments before echo");
+case_("(echo \"a / b\")", false, "a plain subshell does not capture output");
 
 if (failed > 0) {
 	console.error(`\n${failed} test(s) failed`);

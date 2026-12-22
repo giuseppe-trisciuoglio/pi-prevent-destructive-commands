@@ -892,8 +892,7 @@ function commandWordOf(tokens: readonly string[], start: number, end: number): n
 	while (j < end) {
 		const word = tokens[j]!;
 		if (ASSIGNMENT_PREFIX.test(word)) {
-			if (word.endsWith("=") && j + 1 < end) j += 2;
-			else j++;
+			j = joinedWord(tokens, j).end;
 			continue;
 		}
 		if (COMMAND_WORD_PREFIXES.has(word) || WRAPPER_COMMANDS.has(word)) {
@@ -947,7 +946,12 @@ function isKnownCommandWord(word: string): boolean {
 }
 
 function hasLineShell(tokens: readonly string[]): boolean {
-	return tokens.some((token) => SHELL_COMMANDS.has(token) || token === "eval" || token === "source" || token === ".");
+	return tokens.some((token, k) => {
+		if (SHELL_COMMANDS.has(token) || token === "eval" || token === "source") return true;
+		if (token !== ".") return false;
+		const start = simpleCommandStart(tokens, k);
+		return commandWordOf(tokens, start, tokens.length) === k;
+	});
 }
 
 const LINE_CONTROL_WORDS: ReadonlySet<string> = new Set(["alias", "unalias", "function"]);
@@ -982,11 +986,27 @@ function simpleCommandWord(tokens: readonly string[], start: number, end: number
 	return { word: tokens[wordIndex]!, index: wordIndex };
 }
 
-function precedingTextOption(tokens: readonly string[], start: number, end: number, index: number): boolean {
-	const head = simpleCommandWord(tokens, start, end);
-	if (head === null || head.word !== "gh") return false;
-	if (!(head.index + 1 < end && GH_SUBCOMMANDS.has(tokens[head.index + 1]!))) return false;
+function skipAssignments(tokens: readonly string[], start: number, end: number): number {
+	let j = start;
+	while (j < end && ASSIGNMENT_PREFIX.test(tokens[j]!)) j = joinedWord(tokens, j).end;
+	return j;
+}
+
+function isInsideSubstitution(tokens: readonly string[], index: number): boolean {
+	const captures: boolean[] = [];
+	for (let k = 0; k < index; k++) {
+		if (tokens[k] === "(") captures.push(/[$<>]$/.test(tokens[k - 1] ?? ""));
+		else if (tokens[k] === ")") captures.pop();
+	}
+	return captures.includes(true);
+}
+
+function precedingTextOption(tokens: readonly string[], headIndex: number, end: number, index: number): boolean {
+	if (tokens[headIndex] !== "gh") return false;
+	const subcommand = tokens[headIndex + 1];
+	if (headIndex + 1 >= end || !GH_SUBCOMMANDS.has(subcommand!)) return false;
 	const previous = tokens[index - 1] ?? "";
+	if (subcommand === "release" && previous === "-d") return false;
 	if (TEXT_OPTION_FLAGS.has(previous) && !SHELL_OPERATORS.has(previous)) return true;
 	for (const flag of TEXT_OPTION_FLAGS) {
 		if (previous === `${flag}=`) return true;
@@ -996,11 +1016,10 @@ function precedingTextOption(tokens: readonly string[], start: number, end: numb
 }
 
 function isTextArgument(tokens: readonly string[], start: number, end: number, index: number): boolean {
-	const head = tokens[start];
-	const headIndex = head !== undefined && ASSIGNMENT_PREFIX.test(head) ? start + 1 : start;
+	const headIndex = skipAssignments(tokens, start, end);
 	const headWord = tokens[headIndex];
 	if (headWord !== undefined && TEXT_COMMANDS.has(headWord)) return true;
-	return precedingTextOption(tokens, start, end, index);
+	return precedingTextOption(tokens, headIndex, end, index);
 }
 
 function hasLoneSlashBetween(token: string): boolean {
@@ -1012,7 +1031,10 @@ function hasLoneSlashBetween(token: string): boolean {
 }
 
 function startsWithKnownCommand(token: string): boolean {
-	const first = token.split(/\s+/).filter((word) => word.length > 0)[0];
+	const first = token
+		.split(/\s+/)
+		.map((word) => word.replace(/["'\\]/g, ""))
+		.find((word) => word.length > 0 && word !== "!" && !ASSIGNMENT_PREFIX.test(word));
 	if (first === undefined) return false;
 	return isKnownCommandWord(first);
 }
@@ -1412,7 +1434,7 @@ function checkCommandTokens(
 			const hasExpansion = isExpandableToken(word) || word.includes("`") || /\$[A-Za-z_]/.test(word);
 			const piped = tokens.slice(to).some((item) => item === "|") || tokens.slice(from, i).some((item) => item === "|");
 			const redirectedOut = tokens.slice(from).some((item) => WRITE_REDIRECT_OPERATORS.has(item));
-			const outputSubs = tokens.some((item, k) => k < i && (word.includes("$(") || isExpandableToken(item)));
+			const outputSubs = depth > 0 || word.includes("$(") || word.includes("${") || isInsideSubstitution(tokens, i) || tokens.some((item, k) => k < i && isExpandableToken(item));
 			const executorHere = simpleCommandHasExecutor(tokens, from, to);
 			const lineShell = hasLineShell(tokens);
 			const lineControl = hasLineControlWord(tokens) || hasFunctionDefinition(tokens);
