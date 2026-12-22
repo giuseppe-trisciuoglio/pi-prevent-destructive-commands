@@ -77,6 +77,8 @@ const classifierAllowed = [
 ];
 for (const sql of classifierAllowed) check(`classifier allows: ${sql}`, classifySql(sql), null);
 
+check("destructive statement after a block comment stays blocked", blocked('psql -c "/* x */ DROP TABLE t"'), true);
+
 // ─── redis-cli ───────────────────────────────────────────────────────────────
 
 const redisBlocked = [

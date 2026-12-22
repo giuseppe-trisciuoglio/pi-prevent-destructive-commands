@@ -229,13 +229,18 @@ function isPipedInto(tokens: readonly string[], i: number): boolean {
 	return false;
 }
 
+export interface SqlInlineInput {
+	index: number;
+	text: string;
+}
+
 /** SQL sources found on the command line of one SQL client. */
 interface SqlInputs {
-	inline: string[];
+	inline: SqlInlineInput[];
 	files: string[];
 	heredoc: boolean;
 	informational: boolean;
-	positionals: string[];
+	positionals: number[];
 }
 
 /** Whether option `name` is, or abbreviates, one of `candidates` (getopt_long accepts unique prefixes). */
@@ -249,29 +254,30 @@ function recordOption(
 	attached: string | undefined,
 	next: string | undefined,
 	inputs: SqlInputs,
+	inlineIndex = -1,
 ): boolean {
 	const value = attached ?? next;
-	if (kind === "inline" && value !== undefined) inputs.inline.push(value);
+	if (kind === "inline" && value !== undefined) inputs.inline.push({ index: attached === undefined ? inlineIndex + 1 : inlineIndex, text: value });
 	if (kind === "file") inputs.files.push(value ?? "");
 	return attached === undefined && next !== undefined;
 }
 
 /** Parses a long option (`--command=SQL`, `--file f`, sqlite3 `-cmd SQL`); returns whether it consumed `next`. */
-function parseLongOption(token: string, next: string | undefined, spec: SqlClientSpec, inputs: SqlInputs): boolean {
+function parseLongOption(token: string, next: string | undefined, spec: SqlClientSpec, inputs: SqlInputs, index = -1): boolean {
 	const body = token.replace(/^--?/, "");
 	const eq = body.indexOf("=");
 	const name = eq < 0 ? body : body.slice(0, eq);
 	// The tokenizer splits `--opt="text"` into `--opt=` and the quoted text: an empty attached value takes the next token.
 	const attached = eq < 0 || eq === body.length - 1 ? undefined : body.slice(eq + 1);
 	const abbreviations = !spec.singleDashLong;
-	if (matchesOption(name, spec.inlineLong, abbreviations)) return recordOption("inline", attached, next, inputs);
+	if (matchesOption(name, spec.inlineLong, abbreviations)) return recordOption("inline", attached, next, inputs, index);
 	if (matchesOption(name, spec.fileLong, abbreviations)) return recordOption("file", attached, next, inputs);
 	if (spec.valueLong.has(name)) return recordOption("value", attached, next, inputs);
 	return false;
 }
 
 /** Parses a short-option cluster (`-Atc SQL`, `-cSQL`, `-uroot`); returns whether it consumed `next`. */
-function parseShortCluster(token: string, next: string | undefined, spec: SqlClientSpec, inputs: SqlInputs): boolean {
+function parseShortCluster(token: string, next: string | undefined, spec: SqlClientSpec, inputs: SqlInputs, index = -1): boolean {
 	for (let k = 1; k < token.length; k++) {
 		const letter = token[k]!;
 		if (spec.attachedOnlyShort.includes(letter)) return false;
@@ -284,7 +290,7 @@ function parseShortCluster(token: string, next: string | undefined, spec: SqlCli
 					: null;
 		if (kind === null) continue;
 		const rest = token.slice(k + 1);
-		return recordOption(kind, rest === "" ? undefined : rest, next, inputs);
+		return recordOption(kind, rest === "" ? undefined : rest, next, inputs, index);
 	}
 	return false;
 }
@@ -301,30 +307,39 @@ function parseSqlInputs(tokens: readonly string[], start: number, end: number, s
 		} else if (token === "<<") {
 			// `<<< text` tokenizes as `<<` `<` text: a here-string is inline SQL.
 			if (tokens[j + 1] === "<") {
-				inputs.inline.push(tokens[j + 2] ?? "");
+				inputs.inline.push({ index: j + 2, text: tokens[j + 2] ?? "" });
 				j += 2;
 			} else {
 				inputs.heredoc = true;
 				j++;
 			}
 		} else if (token === "--") {
-			inputs.positionals.push(...tokens.slice(j + 1, end));
+			for (let k = j + 1; k < end; k++) inputs.positionals.push(k);
 			break;
 		} else if (!token.startsWith("-") || token === "-") {
-			inputs.positionals.push(token);
+			inputs.positionals.push(j);
 		} else {
 			if (spec.infoFlags.has(token)) inputs.informational = true;
 			const next = j + 1 < end ? tokens[j + 1] : undefined;
 			const long = token.startsWith("--") || spec.singleDashLong;
-			const consumed = long ? parseLongOption(token, next, spec, inputs) : parseShortCluster(token, next, spec, inputs);
+			const consumed = long ? parseLongOption(token, next, spec, inputs, j) : parseShortCluster(token, next, spec, inputs, j);
 			if (consumed) j++;
 		}
 	}
-	if (spec.positionalSql) inputs.inline.push(...inputs.positionals.slice(1));
+	if (spec.positionalSql) {
+		for (const index of inputs.positionals.slice(1)) inputs.inline.push({ index, text: tokens[index] ?? "" });
+	}
 	return inputs;
 }
 
 // ─── Handlers ────────────────────────────────────────────────────────────────
+
+export function collectSqlInlineInputs(tokens: readonly string[], i: number): SqlInlineInput[] {
+	const client = tokens[i]!;
+	const spec = SQL_CLIENTS[client];
+	if (spec === undefined) return [];
+	return parseSqlInputs(tokens, i + 1, clientEnd(tokens, i + 1), spec).inline;
+}
 
 /**
  * Checks one `psql` / `mysql` / `sqlite3` invocation.
@@ -339,7 +354,7 @@ export function checkSqlClient(tokens: readonly string[], i: number, cwd: string
 	const inputs = parseSqlInputs(tokens, i + 1, clientEnd(tokens, i + 1), spec);
 
 	for (const sql of inputs.inline) {
-		const r = inspectInlineSql(client, sql, cwd);
+		const r = inspectInlineSql(client, sql.text, cwd);
 		if (r.dangerous) return r;
 	}
 	for (const file of inputs.files) {

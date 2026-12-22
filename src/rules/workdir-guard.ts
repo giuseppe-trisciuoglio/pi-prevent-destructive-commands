@@ -10,6 +10,7 @@ import {
 	FIND_EXEC_FLAGS,
 	MAX_NESTING_DEPTH,
 	PATH_SENSITIVE_COMMANDS,
+	SQL_CLIENTS,
 	QUOTED_COMMAND_WRAPPERS,
 	SHELL_COMMANDS,
 	SHELL_OPERATORS,
@@ -21,11 +22,13 @@ import {
 	atCommandStart,
 	initialCwdState,
 	isCommandPosition,
+	isRunAsCommand,
 	parseCdOperands,
 } from "../cwd-tracking";
 import { hasBraceList, hasGlobMagic, hasShellVariable } from "./glob";
 import { isExpandableToken, isGluedToPrevious, joinedWord, resetExpandableTokens, sliceTokens } from "../tokenizer";
 import { classifyProgramOperands, extractProgramLiterals, RUNS_CD, type ProgramLanguage } from "./program-operands";
+import { collectSqlInlineInputs } from "./data-store";
 import { isAbsolute } from "node:path";
 import {
 	checkBraceExpansions,
@@ -810,6 +813,26 @@ const UNCERTAIN_CD_HINT =
 /** `CDPATH=…` or `CDPATH+=…`, alone or after `export`/`declare`. */
 const CDPATH_ASSIGNMENT = /^CDPATH\+?=/;
 
+const SQL_COMMENT_MARKERS = /\/\*|\*\//g;
+const GLUED_SQL_OPTION = /^--?[A-Za-z][\w-]*=?$/;
+
+function blankSqlCommentMarkers(sql: string, client: string): string {
+	const keepMarkers =
+		!/\s/.test(sql) ||
+		sql.lastIndexOf("*/") <= sql.lastIndexOf("/*") + 1 ||
+		sql.includes("\\") ||
+		(client === "psql" && /\bprogram\b/i.test(sql)) ||
+		(client === "sqlite3" && /^\s*\.|\bedit\b/im.test(sql)) ||
+		(client === "mysql" && /\b(?:system|source|tee|pager|edit|delimiter)\b/i.test(sql));
+	return keepMarkers ? sql : sql.replace(SQL_COMMENT_MARKERS, " ");
+}
+
+function isWholeSqlWord(tokens: string[], i: number): boolean {
+	if (isGluedToPrevious(tokens, i + 1)) return false;
+	const previous = tokens[i - 1] ?? "";
+	return !isGluedToPrevious(tokens, i) || GLUED_SQL_OPTION.test(previous) || previous === "<";
+}
+
 function checkCommandTokens(
 	tokens: string[],
 	cwd: string,
@@ -830,6 +853,8 @@ function checkCommandTokens(
 	const nonFileScriptIndices = new Set<number>();
 	const patternIndices = new Set<number>();
 	const programIndices = new Map<number, ProgramLanguage>();
+	const sqlInlineIndices = new Map<number, { client: string; text: string }>();
+	const sqlInlineClients = new Set<number>();
 	const cursor = createCommandTokenCursor<CwdState<string>>(tokens, initialCwdState(cwd));
 	/** Every directory a `cd`/`pushd` of this command line may have moved to: where `popd` can return. */
 	let visited: readonly string[] = [cwd];
@@ -905,11 +930,26 @@ function checkCommandTokens(
 				for (const [index, language] of operands.programIndices) programIndices.set(index, language);
 			}
 		}
+		if (SQL_CLIENTS[token] !== undefined && isRunAsCommand(tokens, i) && !sqlInlineClients.has(i)) {
+			sqlInlineClients.add(i);
+			for (const input of collectSqlInlineInputs(tokens, i)) {
+				sqlInlineIndices.set(input.index, { client: token, text: input.text });
+			}
+		}
 
 		// The shell expands `$(...)`, backticks and `${...}` in unquoted or double-quoted operands
 		// before the program runs, so such an operand is not opaque program text: analyse it generically.
 		const expands = isExpandableToken(token);
 		if (patternIndices.has(i) && !expands) continue;
+
+		const sqlInline = sqlInlineIndices.get(i);
+		if (sqlInline !== undefined && !isExpandableToken(sqlInline.text) && isWholeSqlWord(tokens, i)) {
+			const text = blankSqlCommentMarkers(sqlInline.text, sqlInline.client);
+			if (text !== sqlInline.text) {
+				const result = forEachCwd((candidate) => checkCommandWorkdir(text, candidate, depth + 1));
+				if (!result.dangerous) continue;
+			}
+		}
 
 		const language = programIndices.get(i);
 		if (language !== undefined && !expands) {
