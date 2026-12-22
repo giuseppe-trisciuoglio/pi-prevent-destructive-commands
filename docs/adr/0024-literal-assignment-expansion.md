@@ -51,8 +51,13 @@ reason and the value is named.
 The binding is refused, and the previous verdict kept, when the body or any
 text run from it may change the loop variable or the directory: an assignment
 to the loop variable, `read`, `eval`, `unset`, `export`, `local`, `declare`,
-`printf -v`, `mapfile`, `source`, `.`, an arithmetic command, a function
-definition, another loop with the same name, `cd`, `pushd` or `popd`. It is
+`printf -v`, `mapfile`, `source`, `.`, `getopts`, `select`, `wait -p`, an
+arithmetic command, a function definition, another loop with the same name,
+`cd`, `pushd` or `popd`. A function definition (`NAME ()` or `function NAME`),
+`alias`, `trap`, `eval` or `enable` at a command position anywhere on the
+command line also refuses the binding, since text defined before the loop can
+change the variable when the loop body runs it; `source` and `.` refuse it on
+the loop's own command line and are unaffected on their own lines. It is
 also refused for a word list that is not literal, a body reference the
 resolver does not handle (`${NAME%.*}` and other expansions with modifiers),
 a loop header inside quotes or comments, command substitution, backticks,

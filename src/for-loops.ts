@@ -28,7 +28,12 @@ const MUTATING_WORDS: ReadonlySet<string> = new Set([
 	"pushd",
 	"popd",
 	"function",
+	"getopts",
+	"select",
 ]);
+
+const LINE_DEFINITION_WORDS: ReadonlySet<string> = new Set(["function", "alias", "trap", "eval", "enable"]);
+const LINE_SOURCING_WORDS: ReadonlySet<string> = new Set(["source", "."]);
 
 const UNSUPPORTED_STRUCTURE_WORDS: ReadonlySet<string> = new Set(["case", "esac", "select"]);
 const COMMAND_PREFIX_WORDS: ReadonlySet<string> = new Set(["do", "then", "else", "elif", "!", "{"]);
@@ -54,6 +59,7 @@ interface Loop {
 	values: string[];
 	bodyStart: number;
 	bodyEnd: number;
+	tokenStart: number;
 }
 
 interface Binding {
@@ -262,13 +268,7 @@ function bodyIsSound(
 ): boolean {
 	const words = flattenedWords(bodyTokens);
 	for (let index = 0; index < bodyTokens.length; index++) {
-		const token = bodyTokens[index]!;
-		if (
-			token.kind === "word" &&
-			IDENTIFIER.test(token.text) &&
-			bodyTokens[index + 1]?.kind === "operator" && bodyTokens[index + 1]?.text === "(" &&
-			bodyTokens[index + 2]?.kind === "operator" && bodyTokens[index + 2]?.text === ")"
-		) return false;
+		if (definesFunctionAt(bodyTokens, index)) return false;
 	}
 	for (let index = 0; index < words.length; index++) {
 		const word = words[index]!;
@@ -277,6 +277,7 @@ function bodyIsSound(
 		if (FUNCTION_DEFINITION.test(word)) return false;
 		if (ASSIGNMENT_TARGET.exec(word)?.[1] === name) return false;
 		if (word === "printf" && words.slice(index + 1).some((other) => PRINTF_ASSIGNMENT_FLAG.test(other))) return false;
+		if (word === "wait" && words.slice(index + 1).some((other) => /^-[A-Za-z]*p$/.test(other))) return false;
 		if (word === "for" && words[index + 1] === name) return false;
 	}
 
@@ -362,6 +363,7 @@ function collectLoops(
 			values,
 			bodyStart: doToken.end,
 			bodyEnd: doneToken.start,
+			tokenStart: index,
 		});
 		if (!collectLoops(command, scan, cursor + 1, doneIndex, [nameToken.text, ...enclosing], loops)) return false;
 		index = doneIndex + 1;
@@ -412,12 +414,47 @@ function render(command: string, scan: Scan, loops: readonly Loop[], choice: rea
 	return output;
 }
 
+function commandPositionWordIs(tokens: readonly ScanToken[], index: number, from: number, words: ReadonlySet<string>): boolean {
+	const token = tokens[index]!;
+	return token.kind === "word" && token.plain && isCommandPosition(tokens, index, from) && words.has(token.text);
+}
+
+function definesFunctionAt(tokens: readonly ScanToken[], index: number): boolean {
+	const token = tokens[index]!;
+	return (
+		token.kind === "word" &&
+		IDENTIFIER.test(token.text) &&
+		tokens[index + 1]?.kind === "operator" && tokens[index + 1]?.text === "(" &&
+		tokens[index + 2]?.kind === "operator" && tokens[index + 2]?.text === ")"
+	);
+}
+
+function rangeIsSound(tokens: readonly ScanToken[], from: number, to: number, words: ReadonlySet<string>): boolean {
+	for (let index = from; index < to; index++) {
+		if (commandPositionWordIs(tokens, index, from, words)) return false;
+		if (definesFunctionAt(tokens, index)) return false;
+	}
+	return true;
+}
+
 export function literalForLoopExpansions(command: string): LoopValueExpansion[] | null {
 	const scan = scanShell(command);
 	if (!scan.sound) return null;
+	const tokens = scan.tokens;
+	if (!rangeIsSound(tokens, 0, tokens.length, LINE_DEFINITION_WORDS)) return null;
 	const loops: Loop[] = [];
-	if (!collectLoops(command, scan, 0, scan.tokens.length, [], loops)) return null;
+	if (!collectLoops(command, scan, 0, tokens.length, [], loops)) return null;
 	if (loops.length === 0) return null;
+
+	let segmentStart = 0;
+	for (let index = 0; index <= tokens.length; index++) {
+		const segmentEnds = index === tokens.length || (tokens[index]!.kind === "operator" && tokens[index]!.text === "\n");
+		if (!segmentEnds) continue;
+		if (loops.some((loop) => loop.tokenStart >= segmentStart && loop.tokenStart < index)) {
+			if (!rangeIsSound(tokens, segmentStart, index, LINE_SOURCING_WORDS)) return null;
+		}
+		segmentStart = index + 1;
+	}
 
 	let combinations = 1;
 	for (const loop of loops) {

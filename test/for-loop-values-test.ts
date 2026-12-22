@@ -59,6 +59,14 @@ const workdirBlocked: CheckCase[] = [
 	{ command: "for f in a b; do popd; cat docs/$f/x; done", expectBlocked: true },
 	{ command: "for f in a b; do let f=1; cat docs/$f/x; done", expectBlocked: true },
 	{ command: "for f in a b c; do bash -c 'cd /; cat docs/$f/x'; done", expectBlocked: true },
+	{ command: "g() { f=../..; }; for f in a b; do g; cat docs/$f/x; done", expectBlocked: true },
+	{ command: "function g { f=../..; }; for f in a b; do g; cat docs/$f/x; done", expectBlocked: true },
+	{ command: "alias g='f=../..'; for f in a b; do g; cat docs/$f/x; done", expectBlocked: true },
+	{ command: "trap 'f=../..' EXIT; for f in a b; do cat docs/$f/x; done", expectBlocked: true },
+	{ command: "for f in a b; do getopts x f; cat docs/$f/x; done", expectBlocked: true },
+	{ command: "for f in a b; do wait -p f; cat docs/$f/x; done", expectBlocked: true },
+	{ command: "for f in a b; do select x in a b; do :; done; cat docs/$f/x; done", expectBlocked: true },
+	{ command: "g() { f=../..; }\nfor f in a b; do g; cat docs/$f/x; done", expectBlocked: true },
 ];
 
 const destructiveAllowed: CheckCase[] = [
@@ -106,6 +114,26 @@ check(
 	"a loop inside a nested shell is analysed per value",
 	checkCommandWorkdir("bash -c 'for f in a b; do cat docs/$f.png; done'", CWD).dangerous,
 	false,
+);
+check(
+	"source in another command line does not affect the loop",
+	checkCommandWorkdir("source ./env.sh\nfor f in a b; do cat docs/$f; done", CWD).dangerous,
+	false,
+);
+check(
+	"a dot as an operand is not the builtin",
+	checkCommandWorkdir("for f in a b; do cat docs/$f; done; ls .", CWD).dangerous,
+	false,
+);
+check(
+	"sourcing on its own line stays allowed",
+	checkCommandWorkdir("source ./env.sh", CWD).dangerous,
+	false,
+);
+check(
+	"sourcing on the loop's own line keeps the verdict",
+	checkCommandWorkdir("source ./env.sh; for f in a b; do cat docs/$f/x; done", CWD).dangerous,
+	true,
 );
 
 finishTest("for loop values");
