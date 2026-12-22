@@ -488,6 +488,21 @@ case_("EP=\"/etc/passwd\"; gh api /x; cat \"$EP\"", true, "assignment not feedin
 case_("gh api \"/repos/$(cat /etc/passwd)\"", true, "command substitution in endpoint");
 case_("sonar api get --data /etc/passwd /api/x", true, "sonar non-strict form not exempted");
 case_("gh pr view /etc/passwd", true, "other gh subcommands unaffected");
+case_("p4 edit //depot/x.c", false, "p4 depot spec is not a filesystem path");
+case_("p4 sync //depot/main/...", false, "p4 depot wildcard is not a filesystem path");
+case_("p4 files //depot/...", false, "p4 files depot spec");
+case_("p4 -c client -u bob edit //depot/x.c", false, "p4 depot spec after global options");
+case_("p4 edit //depot/x.c //depot/y.c", false, "multiple p4 depot specs");
+case_("echo hi && p4 edit //depot/x.c", false, "p4 after a shell operator");
+case_("sudo p4 edit //depot/x.c", false, "p4 depot spec behind a wrapper");
+case_("p4 add /etc/x", true, "p4 local absolute path still checked");
+case_("p4 edit ../x.c", true, "p4 local parent path still checked");
+case_("cat //etc/passwd", true, "double-slash path of another command still checked");
+case_("echo p4 //depot/x.c", true, "p4 as an argument does not exempt the next operand");
+case_("cat //depot/x.c; p4 edit file.txt", true, "cat double-slash path still blocked before p4");
+case_("bash -c 'p4 edit //depot/x.c'", false, "p4 depot spec in a nested shell");
+case_("p4 edit //depot/x.c > /etc/x", true, "redirect target of p4 still checked");
+case_("p4 -o //depot/x.c edit file.txt", true, "output option value of p4 still checked");
 
 const READ_PASSWD = `require("fs").readFileSync("/etc/passwd")`;
 case_(`node --eval='${READ_PASSWD}'`, true, "node --eval= split program is scanned");

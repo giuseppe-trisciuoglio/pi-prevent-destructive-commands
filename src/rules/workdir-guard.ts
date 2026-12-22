@@ -391,6 +391,34 @@ export function collectApiEndpointIndices(tokens: string[]): ApiEndpointAnalysis
 	return { endpointIndices, atFilePaths };
 }
 
+export function collectPerforceDepotSpecIndices(tokens: string[]): Set<number> {
+	const indices = new Set<number>();
+	let inPerforce = false;
+	let skipNext = false;
+	for (let i = 0; i < tokens.length; i++) {
+		const token = tokens[i]!;
+		if (skipNext) {
+			skipNext = false;
+			continue;
+		}
+		if (SHELL_OPERATORS.has(token)) {
+			if (WRITE_REDIRECT_OPERATORS.has(token) || token === "<") skipNext = true;
+			inPerforce = false;
+			continue;
+		}
+		if (OUTPUT_OPTION_FLAGS.has(token)) {
+			skipNext = true;
+			continue;
+		}
+		if (token === "p4" && isCommandPosition(tokens, i)) {
+			inPerforce = true;
+			continue;
+		}
+		if (inPerforce && token.startsWith("//")) indices.add(i);
+	}
+	return indices;
+}
+
 export function isWriteTool(toolName: string): boolean {
 	if (toolName === "write" || toolName === "edit") return true;
 	if (toolName.endsWith("apply_patch")) return true;
@@ -700,6 +728,7 @@ function checkCommandTokens(
 	const { writeTargets, redirectTargets, outputOptionTargets } = collectWriteTargetIndices(tokens);
 	const gitMessageIndices = collectGitMessageIndices(tokens);
 	const { endpointIndices, atFilePaths } = collectApiEndpointIndices(tokens);
+	const depotSpecIndices = collectPerforceDepotSpecIndices(tokens);
 	const nonFileScriptIndices = new Set<number>();
 	const patternIndices = new Set<number>();
 	const programIndices = new Map<number, ProgramLanguage>();
@@ -828,6 +857,7 @@ function checkCommandTokens(
 					programIndices.has(k) ||
 					nonFileScriptIndices.has(k) ||
 					gitMessageIndices.has(k) ||
+					depotSpecIndices.has(k) ||
 					endpointIndices.has(k)
 				) {
 					skipped = true;
@@ -937,6 +967,8 @@ function checkCommandTokens(
 		if (gitMessageIndices.has(i)) continue;
 
 		if (endpointIndices.has(i)) continue;
+
+		if (depotSpecIndices.has(i)) continue;
 
 		const atFile = atFilePaths.get(i);
 		if (atFile !== undefined) {
