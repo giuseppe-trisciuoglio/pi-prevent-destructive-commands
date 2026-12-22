@@ -1,4 +1,10 @@
-import { isToolCallEventType, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import {
+	isToolCallEventType,
+	type ExtensionAPI,
+	type ExtensionContext,
+	type ToolCallEvent,
+	type ToolCallEventResult,
+} from "@earendil-works/pi-coding-agent";
 import { relative } from "node:path";
 import { checkCommand } from "./checker";
 import { findNewSourceComments, sourceCommentBlockReason } from "./comment-guard";
@@ -55,6 +61,9 @@ function commandReferencesMigrationPath(command: string, cwd: string, migrationD
 	);
 }
 
+const ANALYSIS_FAILURE_BLOCK_REASON =
+	"[prevent-destructive-commands] Blocked: the prevent-destructive-commands extension could not analyze this tool call because of an internal error. Please report this command to the maintainers.";
+
 export default function (pi: ExtensionAPI) {
 	registerGitGuardsCommand(pi);
 	registerReadOnlyCommand(pi);
@@ -62,7 +71,10 @@ export default function (pi: ExtensionAPI) {
 	registerNetworkGuardCommand(pi);
 	registerMcpGuardCommand(pi);
 
-	pi.on("tool_call", async (event, ctx) => {
+	async function analyzeToolCall(
+		event: ToolCallEvent,
+		ctx: ExtensionContext,
+	): Promise<ToolCallEventResult | undefined> {
 		const projectConfig = ctx.cwd
 			? loadProjectConfig(ctx.cwd)
 			: DEFAULT_PROJECT_CONFIG;
@@ -189,5 +201,13 @@ export default function (pi: ExtensionAPI) {
 			block: true,
 			reason: `[prevent-destructive-commands] Blocked: ${reason}`,
 		};
+	}
+
+	pi.on("tool_call", async (event, ctx) => {
+		try {
+			return await analyzeToolCall(event, ctx);
+		} catch {
+			return { block: true, reason: ANALYSIS_FAILURE_BLOCK_REASON };
+		}
 	});
 }

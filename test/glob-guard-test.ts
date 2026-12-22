@@ -41,6 +41,53 @@ const destructiveCases: CheckCase[] = [
 
 runCheckCases(destructiveCases, (command) => checkCommand(command, CWD, 0, CWD));
 
+const invalidClassCases: CheckCase[] = [
+	{ command: "rm 'app/[post-id]/page.tsx'", expectBlocked: false },
+	{
+		command: "cat > 'app/[post-id]/page.tsx' <<'EOF'\nexport default function Page() {\n\treturn null;\n}\nEOF",
+		expectBlocked: false,
+	},
+	{ command: "mv 'app/[id]' 'app/[post-id]'", expectBlocked: false },
+	{ command: "cp a.tsx 'app/[order-id]/page.tsx'", expectBlocked: false },
+	{ command: "rm 'app/[...post-id]/page.tsx'", expectBlocked: false },
+	{ command: "rm 'app/x[post-id].tsx'", expectBlocked: false },
+	{ command: "rm dist/*[_-.]tmp", expectBlocked: false },
+	{ command: "rm -rf x[z-a]", expectBlocked: false },
+	{ command: "rm -rf .g[z-a]t", expectBlocked: true },
+	{ command: "rm -rf .[z-a]it/x", expectBlocked: true },
+	{ command: "rm -rf .gi[!z-a]", expectBlocked: true },
+	{ command: "rm -rf src/a[9-0] /etc", expectBlocked: true },
+];
+
+runCheckCases(invalidClassCases, (command) => checkCommandWorkdir(command, CWD));
+runCheckCases(invalidClassCases, (command) => checkCommand(command, CWD, 0, CWD));
+
+const shellClassCases: CheckCase[] = [
+	{ command: "rm -rf .[[:alpha:]]*", expectBlocked: true },
+	{ command: "rm -rf .g[[:alpha:]]t", expectBlocked: true },
+	{ command: "rm -rf .g[!]z-a]t", expectBlocked: true },
+	{ command: "rm -rf .[[:lower:]]it/x", expectBlocked: true },
+	{ command: "rm dist/*.[[:digit:]]", expectBlocked: false },
+	{ command: "rm .env.[[:digit:]]", expectBlocked: false },
+	{ command: "rm 'app/[post-id]/page.tsx'", expectBlocked: false },
+	{ command: "rm 'app/[[...slug]]/page.tsx'", expectBlocked: false },
+	{ command: "rm 'x[]a]'", expectBlocked: false },
+];
+
+runCheckCases(shellClassCases, (command) => checkCommandWorkdir(command, CWD));
+runCheckCases(shellClassCases, (command) => checkCommand(command, CWD, 0, CWD));
+
+check(
+	"reversed range: workdir guard blocks with a reason",
+	checkCommandWorkdir("rm -rf src/a[9-0] /etc", CWD).reason.length > 0,
+	true,
+);
+check(
+	"reversed range: destructive guard blocks with a reason",
+	checkCommand("rm -rf src/a[9-0] /etc", CWD, 0, CWD).reason.length > 0,
+	true,
+);
+
 check(
 	"write inside cwd with a glob",
 	checkToolInputWorkdir("write", { path: "docs/*.md" }, () => [], CWD).dangerous,
@@ -64,6 +111,44 @@ check(
 check(
 	"write a skill with a glob",
 	checkToolInputWorkdir("write", { path: "~/.agents/skills/*/SKILL.md" }, () => [], CWD).dangerous,
+	true,
+);
+
+check(
+	"write a Next.js route with an invalid class",
+	checkToolInputWorkdir("write", { path: "app/[post-id]/page.tsx" }, () => [], CWD).dangerous,
+	false,
+);
+check(
+	"write a catch-all Next.js route with an invalid class",
+	checkToolInputWorkdir("write", { path: "app/[...post-id]/page.tsx" }, () => [], CWD).dangerous,
+	false,
+);
+check(
+	"write VCS metadata through a reversed range",
+	checkToolInputWorkdir("write", { path: ".g[z-a]t/config" }, () => [], CWD).dangerous,
+	true,
+);
+
+const hugeGlobCommand = `rm x${"*".repeat(20000)}`;
+
+function doesNotThrow(run: () => unknown): boolean {
+	try {
+		run();
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+check(
+	"huge glob does not throw in the workdir guard",
+	doesNotThrow(() => checkCommandWorkdir(hugeGlobCommand, CWD)),
+	true,
+);
+check(
+	"huge glob does not throw in the destructive guard",
+	doesNotThrow(() => checkCommand(hugeGlobCommand, CWD, 0, CWD)),
 	true,
 );
 
