@@ -5,7 +5,8 @@
  */
 
 import { checkCommand } from "../src/checker";
-import { type CheckCase, runCheckCases } from "./helpers";
+import { checkCommandWorkdir } from "../src/rules/workdir-guard";
+import { type CheckCase, check, finishTest, runCheckCases } from "./helpers";
 
 const CWD = "/home/user/projects/demo";
 
@@ -591,3 +592,31 @@ runCheckCases(
 	(command) => checkCommand(command, CWD, 0, CWD, { gitGuardsEnabled: false }),
 	(command) => command.split("\n")[0],
 );
+
+const HINT = "the shell runs this substitution in the heredoc body; quote the delimiter (<<'EOF') to write it as text";
+const guards = [
+	["command guard", (command: string) => checkCommand(command, CWD)],
+	["workdir guard", (command: string) => checkCommandWorkdir(command, CWD)],
+] as const;
+const hintCases: { note: string; command: string; plain: string }[] = [
+	{ note: "$(...)", command: "cat > a.md <<EOF\n$(rm -rf /etc)\nEOF", plain: "rm -rf /etc" },
+	{ note: "Markdown backtick", command: "cat > a.md <<EOF\nRun `rm -rf /etc` to reset.\nEOF", plain: "rm -rf /etc" },
+	{ note: "nested heredoc", command: "cat > a.md <<EOF\n$(cat <<X\n$(rm -rf /etc)\nX\n)\nEOF", plain: "rm -rf /etc" },
+];
+const unhintedCommands = [
+	"rm -rf /etc",
+	"echo $(rm -rf /etc)",
+	"bash <<'EOF'\nrm -rf /etc\nEOF",
+	"cat <<EOF; rm -rf /etc\nbuilt on $(date)\nEOF",
+];
+
+for (const [guard, run] of guards) {
+	for (const { note, command, plain } of hintCases) {
+		check(`${guard}: ${note} keeps the reason and appends the hint once`, run(command).reason, `${run(plain).reason} — ${HINT}`);
+	}
+	for (const command of unhintedCommands) {
+		const result = run(command);
+		check(`${guard}: no hint for ${JSON.stringify(command)}`, [result.dangerous, result.reason.includes(HINT)], [true, false]);
+	}
+}
+finishTest("heredoc substitution hint");

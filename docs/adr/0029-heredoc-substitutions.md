@@ -32,68 +32,56 @@ The scanner recognizes `$(...)` and backticks, including those nested inside
 a command substitution, but command substitutions inside it are still
 extracted. Backslash-escaped `$(` and backticks are literal.
 
-A parenthesized substitution ends at its balanced closing parenthesis.
-Parentheses inside single or double quotes do not affect the balance, and
-backslash-escaped characters are skipped. Outside quotes, a `#` at the start
-of a word begins a comment extending through the end of the line; its quotes
-and parentheses are ignored. Comments are removed before recursive command
-analysis so an apostrophe or other quote in a comment cannot hide a later
-command. A hash inside quotes or within a word is not a comment.
-
-A nested `$()` inside double quotes is scanned recursively with its own quote
-state. A `${...}` expansion inside double quotes is likewise scanned with
-independent quotes, including nested command and parameter expansions. Quotes
+The scanner follows the shell syntax inside a substitution to find its end:
+nested quotes (including `$'...'`), `$(...)`, `${...}`, arithmetic, backticks,
+comments, escaped characters, here-strings, shifts, `case ... esac` and nested
+heredocs. Comments are removed from the text passed to command analysis. Quotes
 elsewhere in the heredoc body have no syntactic meaning and do not hide a
-substitution. Backtick substitutions end at the next unescaped backtick.
+substitution. There is no fallback to the last `)` of the body.
 
-When an unquoted `case` word or `<<` occurs inside a parenthesized
-substitution, the scanner does not attempt to parse that shell structure. The
-substitution extends through the final `)` of the heredoc body, ensuring that
-case-item parentheses or a nested heredoc cannot leave a later command outside
-the analysed text.
+An unterminated substitution produces no new substitution analysis, so the
+previous verdict is retained. When heredoc extraction itself fails, its
+existing whole-command fallback is unchanged.
 
-An unterminated substitution produces no new substitution analysis: the shell
-reports a syntax error and runs nothing, so the previous verdict is retained.
-When heredoc extraction itself fails, its existing whole-command fallback is
-unchanged.
+The substitutions are checked also when the body itself is analysed as shell, a
+program or SQL, because the outer shell runs them before the receiver starts,
+whatever quotes surround them in the body.
 
-A body already analysed as shell because an executor receives it is not scanned
-again for substitutions. SQL analysis and Python or Node literal analysis keep
-their existing behavior. Text outside complete substitutions is never sent to
-command analysis by this change.
+When a substitution found by this scan causes the block, the reason ends with
+advice to quote the delimiter (`<<'EOF'`) to write the text literally. A block
+raised by the analysis of the body itself keeps its reason unchanged.
 
 ## Consequences
 
-- Unquoted data bodies containing `$(rm -rf /etc)`, `` `rm -rf /etc` ``,
+- Unquoted bodies containing `$(rm -rf /etc)`, `` `rm -rf /etc` ``,
   `${X:-$(rm -rf /etc)}` or a command substitution inside arithmetic expansion
-  are checked by both guards.
-- A quoted parenthesis, a comment containing quotes or parentheses, a nested
-  substitution or parameter expansion with independent quotes, a `case`
-  statement, and a nested heredoc cannot truncate a substitution and hide a
-  following destructive command.
-- `$(echo "issue #5")`, `$(git log -1 --format="%h (%an)")` and
-  `$(echo a#b)` remain allowed.
-- Multiple heredoc bodies are inspected in their extracted order, including a
-  substitution in the second body.
+  are checked by both guards, also when fed to Python, SQL, Node or a shell.
 - Harmless substitutions such as `$(date)`, `$(git rev-parse HEAD)` and
   `` `npm test` `` remain allowed.
 - Quoted delimiters, escaped substitutions, plain variables, arithmetic without
   a nested command substitution, and prose containing paths remain data.
-- Ordinary prose supplied to `git commit -F -` or `gh pr create --body-file -`
-  receives no new heredoc block. Independent git, SQL, sensitive-file and
-  workdir rules retain their existing configuration and responsibilities.
+- **Cost:** unescaped Markdown backticks in an unquoted body are now blocked
+  when their content is, for example `` `/etc/nginx/nginx.conf` `` or
+  `` `git push --force` ``, and so is a code fence with a blocked command.
+  Agents write these often. The shell really runs this text and removes it from
+  the file. Quoting the delimiter or escaping the backticks avoids the block.
+- `git commit -F -` and `gh pr create --body-file -` prose without
+  substitutions receives no new heredoc block. Independent git, SQL,
+  sensitive-file and workdir rules keep their configuration.
 
-The accepted limit is that this is a shell-expansion scanner, not a complete
-shell parser. Its delimiter rules intentionally cover parentheses, quotes,
-backslashes and backticks; unsupported whole-heredoc forms continue to use the
-conservative fallback already provided by extraction.
+## Known limits
+
+This is a shell-expansion scanner, not a complete shell parser. A substitution
+nested in escaped backticks is not analysed, so this body is allowed:
+
+```sh
+`echo \`docker system prune -af\``
+```
 
 ## Verification
 
 `npm run test:heredoc` and `npm run test:workdir-guard` cover dangerous and
-harmless dollar and backtick substitutions, parameter and arithmetic nesting,
-quoted parentheses, comments and literal hashes, recursive quote state,
-`case` statements, nested heredocs, escaped forms, quoted delimiters,
-unterminated substitutions, plain variables and paths, multiple heredocs, SQL
-and interpreter bodies, and ordinary commit and pull-request prose. The full
-`npm test` and `npm run typecheck` guard against changes to existing verdicts.
+harmless substitutions, the syntax listed above, prose that must stay data after
+it, and interpreter and SQL bodies. `test:heredoc` also checks the text of the
+block reason. The full `npm test` and `npm run typecheck` guard against changes
+to existing verdicts.

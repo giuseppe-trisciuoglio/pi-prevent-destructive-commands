@@ -80,6 +80,9 @@ export function createCommandTokenCursor<T>(
 	};
 }
 
+const HEREDOC_SUBSTITUTION_HINT =
+	"the shell runs this substitution in the heredoc body; quote the delimiter (<<'EOF') to write it as text";
+
 /**
  * @param analyzeSqlBody Inspects a heredoc body as SQL when the command line carries a
  *   SQL client (`psql <<EOF`). Called with `null` when the heredoc could not be parsed
@@ -139,7 +142,9 @@ export function analyzeHeredocCommand(
 		if (!extraction.expands[index]) continue;
 		for (const substitution of heredocSubstitutions(extraction.bodies[index]!)) {
 			const substitutionResult = analyzeBody(substitution);
-			if (substitutionResult.dangerous) return substitutionResult;
+			if (!substitutionResult.dangerous) continue;
+			if (substitutionResult.reason.endsWith(HEREDOC_SUBSTITUTION_HINT)) return substitutionResult;
+			return { ...substitutionResult, reason: `${substitutionResult.reason} — ${HEREDOC_SUBSTITUTION_HINT}` };
 		}
 	}
 
