@@ -1,0 +1,195 @@
+/**
+ * Tests for shell comments (issue #160): `src/comments.ts` and the two command guards.
+ */
+
+import { checkCommand } from "../src/checker";
+import { removeCertainComments, removeComments } from "../src/comments";
+import { checkCommandWorkdir } from "../src/rules/workdir-guard";
+import type { CheckResult } from "../src/rules/types";
+import { type CheckCase, check, finishTest, isBlocked, runCheckCases } from "./helpers";
+
+const CWD = "/home/user/projects/demo";
+
+function either(command: string): CheckResult {
+	const result = checkCommand(command, CWD);
+	return result.dangerous ? result : checkCommandWorkdir(command, CWD);
+}
+
+const commentCases: CheckCase[] = [
+	{ command: "# don't do this\ngit reset --hard", expectBlocked: true },
+	{ command: "# don't worry\ndocker compose down -v\n# it's done", expectBlocked: true },
+	{ command: "ls # it's fine\ngit reset --hard", expectBlocked: true },
+	{ command: "# don't \"worry\"\ngit reset --hard", expectBlocked: true },
+	{ command: "# don't `worry`\ngit reset --hard", expectBlocked: true },
+	{ command: "#!/bin/bash\nset -e\n# don't do this\ngit reset --hard", expectBlocked: true },
+	{ command: "# setup\necho start\n# don't do this\nif true; then\n  git reset --hard\nfi", expectBlocked: true },
+	{ command: "# don't do this\nfor f in a b c; do\n  git reset --hard\ndone", expectBlocked: true },
+	{ command: "cat <<EOF\n# don't do this\nEOF\ngit reset --hard", expectBlocked: true },
+	{ command: "cat <<EOF\nhello\nEOF\n# don't blink\ngit reset --hard", expectBlocked: true },
+	{ command: "bash -c '# don\'t do this\ngit reset --hard'", expectBlocked: true },
+	{ command: "bash -c \"# don't do this\ngit reset --hard\"", expectBlocked: true },
+	{ command: "x=1 # don't worry\ndocker compose down -v", expectBlocked: true },
+	{ command: "true && # don't worry\ngit reset --hard", expectBlocked: true },
+	{ command: "true || # don't worry\nrm -rf /etc", expectBlocked: true },
+	{ command: "echo | # don't worry\nrm -rf /etc", expectBlocked: true },
+	{ command: "(echo sub) # don't worry\nrm -rf /etc", expectBlocked: true },
+	{ command: "{ echo a; } # don't worry\nrm -rf /etc", expectBlocked: true },
+	{ command: 'echo ""#x; rm -rf /etc', expectBlocked: true },
+	{ command: 'echo "a"#b; git reset --hard', expectBlocked: true },
+	{ command: "echo a#b; git reset --hard", expectBlocked: true },
+	{ command: "echo $(ls)#x; rm -rf /etc", expectBlocked: true },
+	{ command: "echo \\ #x; rm -rf /etc", expectBlocked: true },
+	{ command: "echo ${x#y}; rm -rf /etc", expectBlocked: true },
+	{ command: "echo ${#x}; rm -rf /etc", expectBlocked: true },
+	{ command: "echo $((16#ff)); rm -rf /etc", expectBlocked: true },
+	{ command: "echo '#'; rm -rf /etc", expectBlocked: true },
+	{ command: "curl http://localhost/#a; rm -rf /etc", expectBlocked: true },
+	{ command: 'echo "$(git log --format="%h # %s")"; rm -rf /etc', expectBlocked: true, note: "a hash inside nested double quotes is not a comment" },
+	{ command: "git commit -m \"fix #12\"", expectBlocked: true, note: "the quoted hash keeps the git commit guard verdict" },
+	{ command: "echo \\;#x; git reset --hard", expectBlocked: true, note: "a hash after an escaped operator is part of the word" },
+	{ command: "echo \\&# git reset --hard", expectBlocked: true },
+	{ command: "echo \\(#x; git reset --hard", expectBlocked: true },
+	{ command: "echo \\>#x; git reset --hard", expectBlocked: true },
+	{ command: "echo `ls # list`; git reset --hard", expectBlocked: true, note: "a comment inside backticks ends at the closing backtick" },
+	{ command: "x=`ls #`; git reset --hard", expectBlocked: true },
+	{ command: "# a ` tick\ngit reset --hard", expectBlocked: true },
+	{ command: "x=`echo a # it's`\ngit reset --hard", expectBlocked: true },
+	{ command: "x=(a b)#c; git reset --hard", expectBlocked: true, note: "a hash right after a closing parenthesis is never a comment" },
+	{ command: "echo >(cat)#x; git reset --hard", expectBlocked: true },
+	{ command: "echo $(echo \\))#x; git reset --hard", expectBlocked: true },
+	{ command: "[[ a =~ (a)#x ]]; git reset --hard", expectBlocked: true },
+	{ command: "cat <<EOF\nit's\nEOF\n# <<EOF\ngit reset --hard", expectBlocked: true, note: "a << inside a comment does not open a heredoc" },
+	{ command: "(ls)# it's\ngit reset --hard", expectBlocked: true },
+	{ command: "[[ $line =~ ^//|# ]] && git reset --hard", expectBlocked: true, note: "a hash after | in a regex is not a comment" },
+	{ command: "if [[ $msg =~ issue|#[0-9]+ ]]; then git push --force; fi", expectBlocked: true },
+	{ command: "declare -A m; m[issue #5]=done; git reset --hard", expectBlocked: true, note: "a hash in an array subscript is not a comment" },
+	{ command: "# use git reset --hard to undo", expectBlocked: false },
+	{ command: "ls # see /etc/hosts", expectBlocked: false },
+	{ command: "echo \"#5 don't\"", expectBlocked: false },
+	{ command: "grep '#' a", expectBlocked: false },
+	{ command: "echo a #comment; echo tail", expectBlocked: false, note: "a comment runs to the end of the line" },
+	{ command: "echo \\ ;#x; echo tail", expectBlocked: false },
+	{ command: "echo \\\n#ok\necho tail", expectBlocked: false, note: "a hash after a line continuation is part of the word" },
+];
+
+runCheckCases(commentCases, either);
+
+const DESTRUCTIVE = ["git reset --hard", "docker compose down -v", "rm -rf /etc"];
+
+const reviewForms: ((destructive: string) => string)[] = [
+	(d) => `gh pr create --title x --body "$(cat <<'EOF'\n1) Fix "issue #12 thing"\nEOF\n)" && ${d}`,
+	(d) => `gh pr create --title x --body "$(cat <<'EOF'\nDone :) "see #12 now"\nEOF\n)" && ${d}`,
+	(d) => `gh pr create --title x --body "$(cat <<'EOF'\nDon't (it's odd) use "issue #12 thing"\nEOF\n)" && ${d}`,
+	(d) => `#usage="\\\n#Usage: x"\n${d}`,
+	(d) => `# run it\\\n# don't\n${d}`,
+	(d) => `echo "$HOME"\`echo x # list\`; ${d}`,
+	(d) => `ls --opt="a"\`echo x # list\`; ${d}`,
+	(d) => `echo --opt="a"\${y:- #z}; ${d}`,
+	(d) => `x="$(case x in a) echo "b # c";; x) echo "d";; esac)"; ${d}`,
+	(d) => `cat > f <<\\EOF\n# don't\nit's\nEOF\n${d}`,
+	(d) => `# don't\nx="$(echo "it's")"\n${d}`,
+	(d) => `# <<EOF\n#!/bin/bash\necho "a"#b\ncat <<\\EOF\n# don't\nEOF\ntrue; ${d}`,
+];
+
+const reviewCases: CheckCase[] = reviewForms.flatMap((form) => [
+	...DESTRUCTIVE.map((destructive) => ({ command: form(destructive), expectBlocked: true })),
+]);
+
+const nestedQuoteForms = [
+	"gh pr comment 5 --body $'It doesn\\'t work\\n\\nCloses #12' && rm -rf /etc",
+	"echo \"$(echo \"it's #1\")\"; rm -rf /etc",
+	"msg=\"$(printf \"it's #%s\" 5)\"; rm -rf /etc",
+	"gh pr create --title x --body \"$(cat <<'EOF'\n1) Fix \"issue #12 thing\"\nEOF\n)\" && git push --force",
+	"gh pr comment 5 --body $'It doesn\\'t work\\n\\nCloses #12' && rm -rf ../x",
+	'msg="$(printf "it\'s #%s" 5)"; rm -rf ../x',
+];
+
+runCheckCases(
+	[...reviewCases, ...nestedQuoteForms.map((command) => ({ command, expectBlocked: true }))],
+	either,
+);
+
+const tableAndLoopCases: CheckCase[] = [
+	{ command: "# don't do this\ngit reset --hard", expectBlocked: true },
+	{ command: "# don't worry\ndocker compose down -v\n# it's done", expectBlocked: true },
+	{ command: "ls # it's fine\ngit reset --hard", expectBlocked: true },
+	{ command: "# ok\ngit reset --hard", expectBlocked: true },
+	{ command: "x=\"$(# don't\ngit reset --hard)\"", expectBlocked: true },
+	{ command: "bash <<'EOF'\n# don't\ngit reset --hard\nEOF", expectBlocked: true },
+	{ command: "eval \"# don't\ngit reset --hard\"", expectBlocked: true },
+	{ command: "for f in a b; do rm \"$f\"; done", expectBlocked: false },
+	{ command: "# the files\nfor f in a b; do rm \"$f\"; done", expectBlocked: false },
+	{ command: "# don't keep them\nfor f in a b; do rm \"$f\"; done", expectBlocked: false },
+	{ command: "# don't keep them\nfor f in a /etc/x; do rm \"$f\"; done", expectBlocked: true },
+	{ command: "ls # \"all\"\nfor f in a b; do rm \"$f\"; done", expectBlocked: false },
+	{ command: "# use git reset --hard to undo", expectBlocked: false },
+	{ command: "# don't use rm -rf /etc", expectBlocked: false },
+	{ command: "ls # see /etc/hosts", expectBlocked: false },
+	{ command: "echo \"#5 don't\"", expectBlocked: false },
+	{ command: "grep '#' a", expectBlocked: false },
+	{ command: "echo \"$x\"\n# use git reset --hard", expectBlocked: true, note: "known limit: prose after an uncertain construct keeps its verdict" },
+];
+
+runCheckCases(tableAndLoopCases, either);
+
+check('git commit -m "fix #12" has the git guard verdict', isBlocked('git commit -m "fix #12"', CWD, true), true);
+check('git commit -m "fix #12" is allowed without the git guards', isBlocked('git commit -m "fix #12"', CWD, false), false);
+check('git commit -m "fix #12" passes the workdir guard', checkCommandWorkdir('git commit -m "fix #12"', CWD).dangerous, false);
+
+check(
+	"a loop value block is reported",
+	checkCommandWorkdir("# don't\nfor f in /etc/x; do rm \"$f\"; done", CWD).reason?.includes('for loop value f="/etc/x"'),
+	true,
+);
+
+for (const [name, open, close] of [
+	["quoted substitutions", 'echo "$( # c\n', ')"'],
+	["unquoted substitutions", "echo $( # c\n", ")"],
+] as const) {
+	const nested = `${open.repeat(9)}ls${close.repeat(9)}`;
+	const started = Date.now();
+	either(nested);
+	check(`nested ${name} are analysed quickly`, Date.now() - started < 5000, true);
+}
+
+const certain: [string, string, string][] = [
+	["a heredoc redirect of a comment is kept", "# see <<EOF here\nls", "<<EOF\nls"],
+	["a trailing comment", "ls # see /etc", "ls "],
+	["quotes of a comment are kept", "# don't \"x\" `y`\nls", "'\"\"``\nls"],
+	["an escaped quote of a comment keeps its backslash", "# a \\\" b\\\nls", "\\\"\nls"],
+	["after separators", "a;#x\nb&#x\nc|#x\n\t#x", "a;\nb&\nc|\n\t"],
+	["after quotes and variables", "echo 'a' \"b\" $HOME # x", "echo 'a' \"b\" $HOME "],
+	["inside a word", "echo a#x ''#y", "echo a#x ''#y"],
+	...["\\", "`", "(", ")", "<<", "$(x)", "${x}", "$1", "$'a'", '"$x"', "'", '"', "=~", "m["].map(
+		(stop): [string, string, string] => [`stops at ${stop}`, `echo ${stop} # x`, `echo ${stop} # x`],
+	),
+];
+
+for (const [name, input, expected] of certain) {
+	check(`removeCertainComments: ${name}`, removeCertainComments(input), expected);
+}
+
+const all: [string, string, string][] = [
+	["keeps the newline", "ls # a\nls", "ls \nls"],
+	["quoted hashes", "echo '#a' \"#b\" $'\\'#c'", "echo '#a' \"#b\" $'\\'#c'"],
+	["substitution", 'echo "$(ls # a\n)" `ls # b`', 'echo "$(ls \n)" `ls `'],
+	["process substitution", "cat <(ls # a\n)", "cat <(ls \n)"],
+	["parameters and arithmetic", "echo ${x:- #y} $((16#ff)) ${#x} $#", "echo ${x:- #y} $((16#ff)) ${#x} $#"],
+	["arithmetic command", "for ((i=16#f; i; i--)); do :; done # a", "for ((i=16#f; i; i--)); do :; done "],
+	["heredoc body", "cat <<\\EOF # a\n# b\nEOF\n# c", "cat <<\\EOF \n# b\nEOF\n"],
+	["two heredocs", "cat <<A <<-B\n# a\nA\n\t# b\n\tB\n# c", "cat <<A <<-B\n# a\nA\n\t# b\n\tB\n"],
+	["after a subshell", "(ls)# a", "(ls)"],
+	["after a substitution", "echo $(ls)#a", "echo $(ls)#a"],
+	["escaped blank and operator", "echo \\ #a \\;#b", "echo \\ #a \\;#b"],
+	["continuation after a blank", "ls \\\n# a", "ls \\\n"],
+	["continuation inside a word", "ls a\\\n#b", "ls a\\\n#b"],
+	["unclosed quote", "# a\necho ' # b", "\necho ' # b"],
+	["unclosed substitution", "echo $(ls # a", "echo $(ls "],
+	["unterminated heredoc", "cat <<EOF\n# a", "cat <<EOF\n# a"],
+];
+
+for (const [name, input, expected] of all) {
+	check(`removeComments: ${name}`, removeComments(input), expected);
+}
+
+finishTest("comments");

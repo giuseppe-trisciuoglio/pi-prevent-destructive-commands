@@ -34,7 +34,7 @@ import {
 	isRunAsCommand,
 	parseCdOperands,
 } from "../cwd-tracking";
-import { resolveLoopValues } from "../for-loops";
+import { NestedVerdicts, checkReadings } from "../comments";
 import { hasBraceList, hasGlobMagic, hasShellVariable } from "./glob";
 import { hasUncertainOperators, isExpandableToken, isGluedToPrevious, isShellOperator, joinedWord, resetExpandableTokens, sliceTokens } from "../tokenizer";
 import { classifyProgramOperands, extractProgramLiterals, isClassifiedToolCommand, interpreterLanguage, RUNS_CD, type ProgramLanguage } from "./program-operands";
@@ -2097,15 +2097,18 @@ function checkCommandTokens(
 	return SAFE;
 }
 
+const nestedVerdicts = new NestedVerdicts();
+
 export function checkCommandWorkdir(command: string, cwd: string, depth = 0, runsSubstitutions = true): CheckResult {
-	const present = analyzeCommandWorkdir(command, cwd, depth, runsSubstitutions);
-	if (depth > 0 || !present.dangerous) return present;
-	return resolveLoopValues(command, present, (candidate) => analyzeCommandWorkdir(candidate, cwd, depth, runsSubstitutions));
+	return nestedVerdicts.get(depth, `${cwd}\0${runsSubstitutions}\0${command}`, () =>
+		checkReadings(command, depth, (text) => analyzeCommandWorkdir(text, cwd, depth, runsSubstitutions)),
+	);
 }
 
 function analyzeCommandWorkdir(command: string, cwd: string, depth: number, runsSubstitutions: boolean): CheckResult {
 	if (depth === 0) {
 		resetExpandableTokens();
+		nestedVerdicts.reset();
 		tmpdirMayChange = TMPDIR_MENTION.test(command);
 	}
 	if (depth > MAX_NESTING_DEPTH) {

@@ -25,7 +25,7 @@ import {
 	isCommandPosition,
 	parseCdOperands,
 } from "./cwd-tracking";
-import { resolveLoopValues } from "./for-loops";
+import { NestedVerdicts, checkReadings } from "./comments";
 import {
 	DELEGATION_COMMANDS,
 	FILE_READING_COMMANDS,
@@ -70,6 +70,8 @@ export interface CheckerOptions {
 
 const DEFAULT_CHECKER_OPTIONS: CheckerOptions = { gitGuardsEnabled: true, networkGuardEnabled: true };
 
+const nestedVerdicts = new NestedVerdicts();
+
 /**
  * Heredoc-aware entry point for analyzing a raw command string.
  *
@@ -89,9 +91,9 @@ export function checkCommand(
 	boundaryCwd: string = cwd,
 	options: CheckerOptions = DEFAULT_CHECKER_OPTIONS,
 ): CheckResult {
-	const present = analyzeCommand(command, cwd, depth, boundaryCwd, options);
-	if (depth > 0 || !present.dangerous) return present;
-	return resolveLoopValues(command, present, (candidate) => analyzeCommand(candidate, cwd, depth, boundaryCwd, options));
+	return nestedVerdicts.get(depth, `${cwd}\0${boundaryCwd}\0${command}`, () =>
+		checkReadings(command, depth, (text) => analyzeCommand(text, cwd, depth, boundaryCwd, options)),
+	);
 }
 
 function analyzeCommand(

@@ -67,6 +67,7 @@ The analyzer traverses common command wrappers and nested structures so a destru
 - **Execution delegation**: `find -exec`, `xargs`, `parallel`
 - **Quoted wrappers**: `watch "rm foo"`, `strace "..."`
 - **Pipelines & chains**: `|`, `&&`, `||`, `;`
+- **Shell comments**: a command is also read without its comments, so `# don't do this` no longer hides a `git reset --hard` on the next line. Comments before any complex construct are not treated as commands (`ls # see /etc/hosts` is allowed). Known limits are in [ADR 0033](docs/adr/0033-shell-comments.md)
 - **Executed heredoc bodies**: `bash <<'EOF' ... EOF`, `cat <<EOF | python3`, `ssh host <<EOF` — the body is stdin data, so it is only analyzed as commands when the command line contains an executor (shell, interpreter, `ssh`, `xargs`, ...) that would actually run it
 
 ### Heredoc Handling

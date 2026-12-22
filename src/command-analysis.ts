@@ -646,7 +646,7 @@ function scanArithmetic(source: string, start: number): ScannedText | null {
 	return null;
 }
 
-function nestedHeredocEnd(source: string, start: number, heredoc: { delimiter: string; stripTabs: boolean }): number | null {
+export function nestedHeredocEnd(source: string, start: number, heredoc: { delimiter: string; stripTabs: boolean }): number | null {
 	let index = start;
 	while (index < source.length) {
 		const newline = source.indexOf("\n", index);

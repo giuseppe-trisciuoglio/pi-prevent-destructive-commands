@@ -36,10 +36,11 @@
     "node": ">=18.0.0"
   },
   "scripts": {
-    "test": "npm run test:smoke && npm run test:package-contents && npm run test:heredoc && npm run test:migration-guard && npm run test:nx-guard && npm run test:project-config && npm run test:find-start-path && npm run test:git-guards-command && npm run test:read-only-command && npm run test:gh-guard && npm run test:comment-guard && npm run test:workdir-guard && npm run test:workdir-guard-command && npm run test:network-guard && npm run test:network-guard-command && npm run test:mcp-guard-command && npm run test:glob-guard && npm run test:for-loop-values && npm run test:vcs-metadata && npm run test:data-store-guard && npm run test:cloud-guard && npm run test:e2e",
+    "test": "npm run test:smoke && npm run test:package-contents && npm run test:heredoc && npm run test:comments && npm run test:migration-guard && npm run test:nx-guard && npm run test:project-config && npm run test:find-start-path && npm run test:git-guards-command && npm run test:read-only-command && npm run test:gh-guard && npm run test:comment-guard && npm run test:workdir-guard && npm run test:workdir-guard-command && npm run test:network-guard && npm run test:network-guard-command && npm run test:mcp-guard-command && npm run test:glob-guard && npm run test:for-loop-values && npm run test:vcs-metadata && npm run test:data-store-guard && npm run test:cloud-guard && npm run test:e2e",
     "test:smoke": "npx tsx test/smoke-test.ts",
     "test:package-contents": "npx tsx test/package-contents-test.ts",
     "test:heredoc": "npx tsx test/heredoc-test.ts",
+    "test:comments": "npx tsx test/comments-test.ts",
     "test:e2e": "npx tsx test/e2e-install-test.ts",
     "test:migration-guard": "npx tsx test/migration-guard-test.ts",
     "test:nx-guard": "npx tsx test/nx-guard-test.ts",
