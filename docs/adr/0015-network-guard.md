@@ -34,7 +34,10 @@ also covers `bash -c`, `xargs`, `find -exec` and heredoc-executed scripts.
   options (`-x`/`--proxy`, `--preproxy`, `--proxy1.0`, `--socks*`), the
   destination of `--connect-to`, the addresses of `--resolve`, `--doh-url`
   and wget `-B`/`--base`. Option values are skipped using per-client tables of
-  value-taking options, so `-H "Host: example.com"` is not a target.
+  value-taking options, so `-H "Host: example.com"` is not a target. Shell
+  output redirection operators and their destinations are removed before target
+  parsing, so `2>/dev/null`, `1> out.txt` and `2>&1` cannot become phantom hosts.
+  The workdir guard still validates redirection destinations independently.
 - **Hosts are normalized** through the WHATWG URL parser (`http://<host>`), so
   decimal/hex IPv4 forms (`2130706433`, `0x7f.1`), case and trailing dots do
   not bypass the loopback check. `userinfo@` is stripped

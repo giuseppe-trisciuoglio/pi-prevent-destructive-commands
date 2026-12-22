@@ -280,6 +280,23 @@ export function isCommandPosition(tokens: readonly string[], i: number): boolean
 	return true;
 }
 
+const OUTPUT_REDIRECTIONS: ReadonlySet<string> = new Set([">", ">>", "2>", "2>>"]);
+
+function withoutOutputRedirections(args: readonly string[]): string[] {
+	const result: string[] = [];
+	for (let k = 0; k < args.length; k++) {
+		const arg = args[k]!;
+		if (arg === "1" && args[k + 1] === ">") continue;
+		if (OUTPUT_REDIRECTIONS.has(arg)) {
+			const destination = args[k + 1];
+			if (destination !== undefined && !SHELL_OPERATORS.has(destination)) k++;
+			continue;
+		}
+		result.push(arg);
+	}
+	return result;
+}
+
 /** Block reason suffix shared by every network guard result. */
 const AUTHORIZE_HINT = "network access to external hosts is not authorized for this project — the user can allow it with /network-guard off";
 
@@ -292,7 +309,7 @@ const AUTHORIZE_HINT = "network access to external hosts is not authorized for t
 export function checkNetworkAccess(tokens: string[], i: number): CheckResult {
 	if (!isCommandPosition(tokens, i)) return SAFE;
 	const client = tokens[i]!;
-	const args = tokens.slice(i + 1, segmentEnd(tokens, i + 1));
+	const args = withoutOutputRedirections(tokens.slice(i + 1, segmentEnd(tokens, i + 1)));
 	const parser = TARGET_PARSERS.get(client);
 	if (parser === undefined) return SAFE;
 	const { hosts, opaque } = parser(args);
