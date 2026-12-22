@@ -4,7 +4,7 @@
 - Date: 2026-12-22
 - Author: Giuseppe Trisciuoglio
 - Issue: [#125](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/125)
-- Related: [ADR 0005](0005-command-operand-classification.md), [ADR 0028](0028-quoted-prose-workdir-guard.md)
+- Related: [ADR 0005](0005-command-operand-classification.md), [ADR 0028](0028-quoted-prose-workdir-guard.md), [#142](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/142)
 
 ## Context
 
@@ -49,6 +49,15 @@ that letter is a table option, the rest of the token is its value
 `gcc -Idemo/include` is not cut in the middle. Compilers, `go build` and `awk`
 have no such list, so their option must be the first letter.
 
+When the table option is the last letter of the cluster and nothing follows it,
+the next word is its value: the word gets exactly the access of the attached
+form, so `curl -so /dev/null` behaves like `-so/dev/null` (`curl -so /dev/null
+URL`, `wget -qO /dev/null URL`, `tar -cf /dev/null src`, `sort -uo /dev/null
+a` and `curl -sSLo /dev/null -w '%{http_code}' URL` are allowed, while `curl
+-so /etc/x URL`, `tar -cf /etc/x.tar src` and `tar -xf /etc/x.tar` stay
+blocked). The new reading can only allow a command: when it reports a problem,
+the verdict the command had before stays.
+
 A value is checked when it starts with `/`, `~` or `..`, contains a `..`
 segment, or holds a shell variable or substitution together with a `/`, or
 starts with `$HOME`. `curl -o$DIR/x` is blocked, while `make -f$MK` and
@@ -83,18 +92,20 @@ covers the `-C` value whatever follows it.
 - The lists of valueless letters and of wrapper options must be kept up to
   date: a missing letter leaves the attached value unchecked.
 - `cp -t$HOME a` is blocked, although `cp -t $HOME a` is allowed.
-- `mv -t/tmp a` is allowed, as on 1.7.0, although the form with a space is
-  blocked.
+- `mv -t/tmp a`, `mv -t /tmp a` and `mv -ft /tmp a` are allowed: the temp root
+  is inside the allowed area both for the attached value and for a separate
+  target directory of `mv`.
 
 Known limits:
 
 - brace lists (`-o{a,/etc/x}`) and `` -o`pwd`/x ``;
 - relative VCS metadata as a value (`mv -t.git x`, `curl -o.git/x`);
 - `grep -- -f/etc/x a` stays allowed, as `-f` is not an option there;
+- `mv -- -ft /tmp a` (a file named `-ft`) and `mv -S -t /tmp a` are read as a
+  target directory of `mv`;
 - a redirection before the option (`2>/dev/null curl -o/etc/x`,
   `curl URL 2>&1 -o/etc/x`);
 - `go -C dir build -o=...` and `go test -o=...` are outside the table.
 
 Follow-up work, not covered here: wrappers the guard does not list (`setsid`,
-`stdbuf`, `doas`, `watch`, `flock`, `caffeinate`, `command -p`), and the block
-of `curl -so /dev/null URL`, already present on 1.7.0.
+`stdbuf`, `doas`, `watch`, `flock`, `caffeinate`, `command -p`).
