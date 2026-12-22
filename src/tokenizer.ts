@@ -150,6 +150,12 @@ export function tokenize(input: string): string[] {
 		return SHELL_OPERATORS.has(input.slice(i, i + 2)) || SHELL_OPERATORS.has(input[i]!);
 	}
 
+	function characterAfter(index: number): string {
+		let next = index + 1;
+		while (input.startsWith("\\\n", next)) next += 2;
+		return input[next] ?? "";
+	}
+
 	/**
 	 * Reads one quoted segment starting at `input[i]` (a `'` or `"`) and moves past its closing quote.
 	 * Single quotes keep everything literally; double quotes honour `\` escapes and may expand.
@@ -162,12 +168,19 @@ export function tokenize(input: string): string[] {
 		let variable = false;
 		while (i < input.length && input[i] !== quote) {
 			if (quote === '"' && input[i] === "\\" && i + 1 < input.length) {
-				if (input[i + 1] !== "\n") text += input[i + 1];
-				i += 2;
-				continue;
+				const next = input[i + 1];
+				if (next === "\n") {
+					i += 2;
+					continue;
+				}
+				if (next === "$" || next === "`" || next === '"' || next === "\\") {
+					text += next;
+					i += 2;
+					continue;
+				}
 			}
 			if (quote === '"' && (input[i] === "`" || (input[i] === "$" && (input[i + 1] === "(" || input[i + 1] === "{")))) expands = true;
-			if (quote === '"' && SHELL_VARIABLE.test(input.slice(i, i + 2))) variable = true;
+			if (quote === '"' && input[i] === "$" && SHELL_VARIABLE.test(`$${characterAfter(i)}`)) variable = true;
 			text += input[i];
 			i++;
 		}
