@@ -746,7 +746,9 @@ const TAR_ARCHIVE_LONG_OPTIONS: ReadonlySet<string> = new Set([
 
 const WRAPPER_VALUE_OPTIONS: ReadonlySet<string> = new Set(["-u", "-g", "-p", "-C", "-R", "-D", "-t", "-n", "-S"]);
 
-const ATTACHED_SHORT_OPTION = /^-([A-Za-z]+)([^A-Za-z].*)$/;
+function attachedValueNeedsCheck(value: string): boolean {
+	return attachedValueIsPathLike(value) || hasShellVariable(value);
+}
 
 function attachedValueIsPathLike(value: string): boolean {
 	return value.startsWith("/") || value.startsWith("~") || value.startsWith("..") || /(?:^|\/)\.\.(?:\/|$)/.test(value);
@@ -824,10 +826,8 @@ function attachedOptionCommandHead(tokens: readonly string[], index: number): { 
 
 function attachedPathOptionVerdict(tokens: readonly string[], index: number): { value: string; access: WorkdirAccess } | null {
 	if (isGluedToPrevious(tokens, index)) return null;
-	const match = ATTACHED_SHORT_OPTION.exec(tokens[index]!);
-	if (match === null) return null;
-	const cluster = match[1]!;
-	const value = match[2]!;
+	const token = tokens[index]!;
+	if (!token.startsWith("-") || token.startsWith("--") || token.includes("=")) return null;
 	const head = attachedOptionCommandHead(tokens, index);
 	if (head === null) return null;
 	const spec = ATTACHED_PATH_OPTIONS.get(head.word);
@@ -838,16 +838,29 @@ function attachedPathOptionVerdict(tokens: readonly string[], index: number): { 
 			if (!tokens[k]!.startsWith("-")) return null;
 		}
 	}
-	const option = cluster.at(-1)!;
-	const access = spec.options.get(option);
-	if (access === undefined) return null;
-	for (const letter of cluster.slice(0, -1)) {
-		if (spec.options.has(letter)) return null;
+	const verdictFor = (option: string, value: string): { value: string; access: WorkdirAccess } | null => {
+		const access = spec.options.get(option);
+		if (access === undefined) return null;
+		if (spec.archiveModes === true && option === "f" && tarCreatesArchive(tokens, head.index)) {
+			return { value, access: "write" };
+		}
+		return { value, access };
+	};
+	const clusterMatch = /^-([A-Za-z]+)([^A-Za-z].*)$/.exec(token);
+	if (clusterMatch !== null) {
+		const cluster = clusterMatch[1]!;
+		const option = cluster.at(-1)!;
+		const ambiguous = cluster.slice(0, -1).split("").some((letter) => spec.options.has(letter));
+		if (!ambiguous) {
+			const verdict = verdictFor(option, clusterMatch[2]!);
+			if (verdict !== null) return verdict;
+		}
 	}
-	if (spec.archiveModes === true && option === "f" && tarCreatesArchive(tokens, head.index)) {
-		return { value, access: "write" };
+	const firstLetterMatch = /^-([A-Za-z])(.*)$/.exec(token);
+	if (firstLetterMatch !== null && spec.options.has(firstLetterMatch[1]!)) {
+		return verdictFor(firstLetterMatch[1]!, firstLetterMatch[2]!);
 	}
-	return { value, access };
+	return null;
 }
 
 function addPositionals(
@@ -1780,7 +1793,7 @@ function checkCommandTokens(
 
 		if (token.length > 2 && token.startsWith("-") && !token.startsWith("--") && !token.includes("=")) {
 			const attached = attachedPathOptionVerdict(tokens, i);
-			if (attached !== null && attachedValueIsPathLike(attached.value)) {
+			if (attached !== null && attachedValueNeedsCheck(attached.value)) {
 				const r = checkPath(attached.value, attached.access);
 				if (r.dangerous) return r;
 				continue;
