@@ -5,7 +5,7 @@
  *   npx jiti test/smoke-test.ts
  */
 
-import { tokenize } from "../src/tokenizer";
+import { isEscapedOrQuotedOperator, isShellOperator, sliceTokens, tokenize } from "../src/tokenizer";
 import { checkTokens } from "../src/checker";
 import { type CheckCase, check, finishTest, runCheckCases } from "./helpers";
 
@@ -217,7 +217,7 @@ const cases: CheckCase[] = [
 	{ command: "cd src && find -delete", expectBlocked: false, note: "known in-cwd directory" },
 	{ command: "cd .. && find -delete", expectBlocked: true, note: "cd leaves cwd" },
 	{ command: "find . -name a -o -name b -delete", expectBlocked: false, note: "-delete inside expression" },
-	{ command: "find . \\( -name a -o -name b \\) -delete -print", expectBlocked: true, note: "pre-existing: a group is read as a start path and fails closed, with or without -delete" },
+	{ command: "find . \\( -name a -o -name b \\) -delete -print", expectBlocked: false, note: "a grouped delete expression stays inside the working directory" },
 	{ command: "find /etc -print -delete", expectBlocked: true, note: "-delete after -print" },
 	{ command: "find /tmp -type f -delete -exec echo {} \\;", expectBlocked: true, note: "-delete with -exec" },
 	{ command: "find . -delete -exec rm /etc/x \\;", expectBlocked: true, note: "-exec delegate still checked" },
@@ -469,4 +469,10 @@ check('double-quoted escaped quote is a bare quote', tokenize('echo "\\""'), ["e
 check('double-quoted escaped backslash is a bare backslash', tokenize('echo "\\\\"'), ["echo", "\\"]);
 check('double-quoted escaped dollar is a bare dollar', tokenize('echo "\\$"'), ["echo", "$"]);
 check('double-quoted escaped backtick is a bare backtick', tokenize('echo "\\`"'), ["echo", "`"]);
+const escapedGroupTokens = tokenize("find src \\( -name a \\) -print");
+check('escaped parentheses retain their token indexes', [2, 5].map((index) => isEscapedOrQuotedOperator(escapedGroupTokens, index)), [true, true]);
+check('escaped parentheses are not shell operators', [2, 5].map((index) => isShellOperator(escapedGroupTokens, index)), [false, false]);
+check('unescaped parentheses remain shell operators', [0, 2].map((index) => isShellOperator(tokenize("(true)"), index)), [true, true]);
+const slicedGroupTokens = sliceTokens(escapedGroupTokens, 2, 6);
+check('sliced tokens retain escaped parenthesis indexes', [0, 3].map((index) => isEscapedOrQuotedOperator(slicedGroupTokens, index)), [true, true]);
 finishTest('smoke');
