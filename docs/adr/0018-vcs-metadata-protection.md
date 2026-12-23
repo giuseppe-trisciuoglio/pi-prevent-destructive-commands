@@ -86,11 +86,11 @@ handling (readable, not writable; see
   write target, and the `.git` source is a read.
 - Deleting `packages` when only `packages/sub` is a repository is not detected
   (no directory walk).
-- Commands the workdir guard does not classify as writes are not covered:
-  `touch .git/hooks/x`, `mkdir -p .git/hooks/x`, `sed -i ... .git/config`,
-  `rsync -a evil/ .git/hooks/` and interpreters writing files. This is the same
-  limit as for the installed-skills roots; widening the write classification is
-  a separate change.
+- Writes by interpreters and editors stay uncovered. The write classification
+  now also covers `touch`, `mkdir`, in-place `sed` and `perl`, the `rsync`
+  destination, the `patch` file operand, and `tar`/`unzip` extraction
+  directories, so those commands cannot write into VCS metadata directories
+  or installed-skills roots either.
 - A glob that expands to a repository root (`rm -rf packages/*`) is not
   detected, like `rm -rf packages`.
 - Block results carry `kind: "vcs-metadata"` (see `src/rules/types.ts`) so

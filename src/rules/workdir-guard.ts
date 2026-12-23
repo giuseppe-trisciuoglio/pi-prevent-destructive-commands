@@ -71,6 +71,25 @@ const WRITE_TARGET_LAST_ARG_COMMANDS: ReadonlySet<string> = new Set([
 	"ln",
 ]);
 
+const NEW_WRITE_ALL_COMMANDS: ReadonlySet<string> = new Set(["touch", "mkdir"]);
+
+const PERL_VALUE_LETTERS: ReadonlySet<string> = new Set("eEIMmxFiC0ldD".split(""));
+const PERL_OPTIONAL_VALUE_LETTERS: ReadonlySet<string> = new Set("iFlx0CdD".split(""));
+
+const PATCH_VALUE_OPTIONS: ReadonlySet<string> = new Set([
+	"-i", "--input", "-o", "--output", "-d", "--directory", "-p", "--strip",
+	"-F", "--fuzz", "-C", "--context", "-U", "--unidiff", "-r", "--reject-file",
+]);
+
+const RSYNC_VALUE_OPTIONS: ReadonlySet<string> = new Set([
+	"-e", "--rsh", "--exclude", "--exclude-from", "--include", "--include-from",
+	"--filter", "--files-from", "--timeout", "-T", "--temp-dir", "--backup-dir",
+	"--password-file", "--rsync-path", "--port", "--max-size", "--min-size",
+	"--modify-window", "--link-dest", "--compare-dest", "--copy-dest", "--bwlimit",
+	"--contimeout", "--address", "--config", "--log-file", "--log-format",
+	"--sockopts", "--iconv", "--chmod", "--log-file-format",
+]);
+
 const OUTPUT_OPTION_FLAGS: ReadonlySet<string> = new Set([
 	"-o",
 	"-O",
@@ -750,13 +769,51 @@ const ATTACHED_PATH_OPTIONS: ReadonlyMap<string, AttachedPathOptionSpec> = new M
 	["make", { options: new Map([["f", "read"]]), flags: "BLRSbdeiknpqrstvw" }],
 	["xargs", { options: new Map([["a", "read"]]), flags: "0oprtx" }],
 	["p4", { options: new Map([["x", "read"], ["d", "read"]]), flags: "GIVahst", globalOnly: true }],
-	["tar", { options: new Map([["f", "read"]]), flags: "ABGJMOPRSUWZacdhijklmnoprtuvwxz", archiveModes: true }],
+	["tar", { options: new Map([["f", "read"], ["C", "write"]]), flags: "ABGJMOPRSUWZacdhijklmnoprtuvwxz", directories: "C", archiveModes: true }],
 ]);
 
 const TAR_ARCHIVE_LETTERS = /[cruA]/;
 const TAR_ARCHIVE_LONG_OPTIONS: ReadonlySet<string> = new Set([
 	"--create", "--append", "--update", "--concatenate", "--catenate",
 ]);
+
+const TAR_EXTRACT_LETTERS = /[x]/;
+const TAR_EXTRACT_LONG_OPTIONS: ReadonlySet<string> = new Set(["--extract", "--get"]);
+
+function tarExtracts(tokens: readonly string[], head: number): boolean {
+	for (let j = head + 1; j < tokens.length; j++) {
+		const token = tokens[j]!;
+		if (COMMAND_SEPARATORS.has(token)) break;
+		if (TAR_EXTRACT_LONG_OPTIONS.has(token)) return true;
+		const letters = /^-([A-Za-z]*)/.exec(token)?.[1];
+		if (letters !== undefined && TAR_EXTRACT_LETTERS.test(letters)) return true;
+	}
+	return false;
+}
+
+function unzipExtracts(tokens: readonly string[], head: number): boolean {
+	let sawNonListing = false;
+	for (let j = head + 1; j < tokens.length; j++) {
+		const token = tokens[j]!;
+		if (COMMAND_SEPARATORS.has(token)) break;
+		if (token.startsWith("--")) continue;
+		const letters = /^-([A-Za-z]*)/.exec(token)?.[1];
+		if (letters !== undefined && /[lvt]/.test(letters)) return false;
+		if (letters !== undefined && /[oxp]/.test(letters)) sawNonListing = true;
+		else if (!token.startsWith("-")) sawNonListing = true;
+	}
+	return sawNonListing;
+}
+
+function tarExtractDirectoryAccess(tokens: readonly string[], head: number, access: WorkdirAccess): WorkdirAccess {
+	if (!tarExtracts(tokens, head)) return "read";
+	return access;
+}
+
+function unzipExtractDirectoryAccess(tokens: readonly string[], head: number, access: WorkdirAccess): WorkdirAccess {
+	if (!unzipExtracts(tokens, head)) return "read";
+	return access;
+}
 
 const HOME_REFERENCE = /^\$(?:HOME\b|\{HOME\})/;
 
@@ -808,7 +865,7 @@ function clusterPathOption(tokens: readonly string[], index: number, xargsDelega
 	return {
 		position,
 		goOption: head.word === "go",
-		access: archiveMode ? "redirect" : access,
+		access: archiveMode ? "redirect" : head.word === "tar" && option === "C" ? tarExtractDirectoryAccess(tokens, head.index, access) : head.word === "unzip" && option === "d" ? unzipExtractDirectoryAccess(tokens, head.index, access) : access,
 		directory: spec.directories?.includes(option) === true,
 	};
 }
@@ -829,6 +886,176 @@ function separateWordPathOption(tokens: readonly string[], index: number, xargsD
 	const next = tokens[index + 1];
 	if (next === undefined || SHELL_OPERATORS.has(next)) return null;
 	return { access: cluster.access, directory: cluster.directory };
+}
+
+function wordAt(tokens: readonly string[], index: number): string {
+	return joinedWord(tokens, index).word;
+}
+
+function addPerlOperands(tokens: readonly string[], head: number, writeTargets: Set<number>): void {
+	let inPlace = false;
+	let programSeen = false;
+	let optionsEnded = false;
+	let positionalsDone = false;
+	const files: number[] = [];
+	let j = head + 1;
+	while (j < tokens.length) {
+		const token = tokens[j]!;
+		if (SHELL_OPERATORS.has(token)) break;
+		if (!optionsEnded && token === "--") {
+			optionsEnded = true;
+			j++;
+			continue;
+		}
+		if (!optionsEnded && token.startsWith("-") && token !== "-") {
+			const letters = token.slice(1);
+			let consumedNext = false;
+			for (let k = 0; k < letters.length; k++) {
+				const letter = letters[k]!;
+				if (/[eE]/.test(letter)) programSeen = true;
+				if (letter === "i") {
+					inPlace = true;
+					if (k + 1 < letters.length) {
+						const rest = letters.slice(k + 1);
+						if (rest === "") break;
+						if (/^[0-9]+$/.test(rest)) { k = letters.length; break; }
+						break;
+					}
+					break;
+				}
+				if (!PERL_VALUE_LETTERS.has(letter)) continue;
+				if (letter === "l") {
+					const rest = letters.slice(k + 1);
+					const numeric = /^[0-7]*/.exec(rest)![0];
+					k += numeric.length;
+					continue;
+				}
+				if (letter === "0") {
+					const rest = letters.slice(k + 1);
+					const numeric = /^(?:x[0-9a-fA-F]*|[0-7]*)/.exec(rest)![0];
+					k += numeric.length;
+					continue;
+				}
+				if (PERL_OPTIONAL_VALUE_LETTERS.has(letter)) {
+					if (k + 1 < letters.length) break;
+					continue;
+				}
+				if (k + 1 >= letters.length) consumedNext = true;
+				break;
+			}
+			j += consumedNext ? 2 : 1;
+			continue;
+		}
+		if (!optionsEnded && !programSeen && !positionalsDone) {
+			positionalsDone = true;
+			programSeen = true;
+			j++;
+			continue;
+		}
+		positionalsDone = true;
+		files.push(j);
+		j = joinedWord(tokens, j).end;
+	}
+	if (inPlace) for (const index of files) writeTargets.add(index);
+}
+
+function commandOperandIndices(
+	tokens: readonly string[],
+	head: number,
+	command: string,
+): { positionals: number[]; values: Map<number, string> } {
+	const positionals: number[] = [];
+	const values = new Map<number, string>();
+	let optionsEnded = false;
+	let j = head + 1;
+	while (j < tokens.length) {
+		const token = tokens[j]!;
+		if (SHELL_OPERATORS.has(token)) break;
+		const { word, end } = joinedWord(tokens, j);
+		if (!optionsEnded && token === "--") {
+			optionsEnded = true;
+			j = end;
+			continue;
+		}
+		if (!optionsEnded && command === "tar" && token.startsWith("--directory=")) {
+			values.set(j, word.slice("--directory=".length));
+			j = end;
+			continue;
+		}
+		if (!optionsEnded && token.startsWith("--")) {
+			const eq = token.indexOf("=");
+			const name = eq > 0 ? token.slice(0, eq) : token;
+			if (eq > 0) values.set(j, word.slice(eq + 1));
+			else if (command === "tar" && name === "--directory" && j + 1 < tokens.length && !SHELL_OPERATORS.has(tokens[j + 1]!)) {
+				values.set(j + 1, wordAt(tokens, j + 1));
+				j = joinedWord(tokens, j + 1).end;
+				continue;
+			}
+			else if ((command === "patch" && PATCH_VALUE_OPTIONS.has(name)) || (command === "rsync" && RSYNC_VALUE_OPTIONS.has(name))) {
+				if (j + 1 < tokens.length && !SHELL_OPERATORS.has(tokens[j + 1]!)) j++;
+			}
+			j = end;
+			continue;
+		}
+		if (!optionsEnded && token.startsWith("-") && token !== "-") {
+			if (command === "tar" && /^-[A-Za-z]*C/.test(token)) {
+				const pos = token.indexOf("C");
+				const attached = word.slice(pos + 1);
+				if (attached !== "") values.set(j, attached);
+				else if (j + 1 < tokens.length && !SHELL_OPERATORS.has(tokens[j + 1]!)) values.set(j + 1, wordAt(tokens, j + 1));
+				j = end;
+				continue;
+			}
+			if (command === "unzip" && /^-[A-Za-z]*d/.test(token)) {
+				const pos = token.indexOf("d");
+				const attached = word.slice(pos + 1);
+				if (attached !== "") values.set(j, attached);
+				else if (j + 1 < tokens.length && !SHELL_OPERATORS.has(tokens[j + 1]!)) values.set(j + 1, wordAt(tokens, j + 1));
+				j = end;
+				continue;
+			}
+			if (command === "patch") {
+				const letters = token.slice(1);
+				let consumed = false;
+				for (let k = 0; k < letters.length; k++) {
+					const letter = letters[k]!;
+					if ("iodpFCUr".includes(letter)) {
+						if (k + 1 >= letters.length) consumed = true;
+						break;
+					}
+					if (!"ENRTZbceflnstuv".includes(letter)) continue;
+				}
+				j = terminalEndForValue(tokens, j, end, consumed);
+				continue;
+			}
+			if (command === "rsync") {
+				const letters = token.slice(1);
+				let consumed = false;
+				for (let k = 0; k < letters.length; k++) {
+					const letter = letters[k]!;
+					if ("eT".includes(letter)) {
+						if (k + 1 >= letters.length) consumed = true;
+						break;
+					}
+					if (!"abcdefghijklmnopqrstuvwxzACDEFGHIJKLMNOOPQRSTUVWXY".includes(letter)) continue;
+				}
+				j = terminalEndForValue(tokens, j, end, consumed);
+				continue;
+			}
+			j = end;
+			continue;
+		}
+		positionals.push(j);
+		j = end;
+	}
+	return { positionals, values };
+}
+
+function terminalEndForValue(tokens: readonly string[], index: number, end: number, consumed: boolean): number {
+	if (!consumed) return end;
+	const next = index + 1;
+	if (next < tokens.length && !SHELL_OPERATORS.has(tokens[next]!)) return joinedWord(tokens, next).end;
+	return end;
 }
 
 function addPositionals(
@@ -853,11 +1080,13 @@ function collectWriteTargetIndices(tokens: string[], xargsDelegate: boolean): {
 	redirectTargets: Set<number>;
 	outputOptionTargets: Set<number>;
 	clusterOptionTargets: Map<number, { access: WorkdirAccess; directory: boolean }>;
+	assignedValues: Map<number, { value: string; access: WorkdirAccess; directory: boolean }>;
 } {
 	const writeTargets = new Set<number>();
 	const redirectTargets = new Set<number>();
 	const outputOptionTargets = new Set<number>();
 	const clusterOptionTargets = new Map<number, { access: WorkdirAccess; directory: boolean }>();
+	const assignedValues = new Map<number, { value: string; access: WorkdirAccess; directory: boolean }>();
 
 	for (let i = 0; i < tokens.length; i++) {
 		const token = tokens[i]!;
@@ -885,6 +1114,41 @@ function collectWriteTargetIndices(tokens: string[], xargsDelegate: boolean): {
 			continue;
 		}
 
+		const head = commandHeadAt(tokens, i, xargsDelegate);
+		const isHead = head?.index === i;
+		if (isHead && NEW_WRITE_ALL_COMMANDS.has(head.word)) {
+			const { positionals } = commandOperandIndices(tokens, i, head.word);
+			for (const index of positionals) writeTargets.add(index);
+			continue;
+		}
+		if (isHead && head.word === "perl") {
+			addPerlOperands(tokens, i, writeTargets);
+			continue;
+		}
+		if (isHead && head.word === "rsync") {
+			const { positionals } = commandOperandIndices(tokens, i, "rsync");
+			const last = positionals[positionals.length - 1];
+			if (last !== undefined) writeTargets.add(last);
+			continue;
+		}
+		if (isHead && head.word === "patch") {
+			const { positionals } = commandOperandIndices(tokens, i, "patch");
+			for (const index of positionals) writeTargets.add(index);
+			continue;
+		}
+		if (isHead && head.word === "tar") {
+			const { values } = commandOperandIndices(tokens, i, "tar");
+			const access = tarExtracts(tokens, i) ? "write" : "read";
+			for (const [index, value] of values) assignedValues.set(index, { value, access, directory: true });
+			continue;
+		}
+		if (isHead && head.word === "unzip") {
+			const { values } = commandOperandIndices(tokens, i, "unzip");
+			const access = unzipExtracts(tokens, i) ? "write" : "read";
+			for (const [index, value] of values) assignedValues.set(index, { value, access, directory: true });
+			continue;
+		}
+
 		if (token === "dd") {
 			for (let j = i + 1; j < tokens.length; j++) {
 				const arg = tokens[j]!;
@@ -905,7 +1169,7 @@ function collectWriteTargetIndices(tokens: string[], xargsDelegate: boolean): {
 		}
 	}
 
-	return { writeTargets, redirectTargets, outputOptionTargets, clusterOptionTargets };
+	return { writeTargets, redirectTargets, outputOptionTargets, clusterOptionTargets, assignedValues };
 }
 
 /** The program text of a token, without an attached option prefix (`--eval=`, `-e`). */
@@ -1604,7 +1868,7 @@ function checkCommandTokens(
 		);
 	}
 
-	const { writeTargets, redirectTargets, outputOptionTargets, clusterOptionTargets } = collectWriteTargetIndices(tokens, xargsDelegate);
+	const { writeTargets, redirectTargets, outputOptionTargets, clusterOptionTargets, assignedValues } = collectWriteTargetIndices(tokens, xargsDelegate);
 	const ddInputTargets = collectDdInputTargets(tokens, xargsDelegate);
 	const gitMessageIndices = collectGitMessageIndices(tokens);
 	const { endpointIndices, atFilePaths } = collectApiEndpointIndices(tokens);
@@ -1985,6 +2249,15 @@ function checkCommandTokens(
 
 		if (token === "--replace={}" && (allowXargsPlaceholders || xargsPlaceholderIndices.has(i))) continue;
 
+		const assigned = assignedValues.get(i);
+		if (assigned !== undefined) {
+			const value = expandLiteralAssignments(assigned.value, literalAssignments);
+			if (assigned.directory && hasShellVariable(value) && !attachedValueNeedsCheck(value)) continue;
+			const r = checkPath(assigned.directory ? `${value}/` : value, assigned.access);
+			if (r.dangerous) return r;
+			continue;
+		}
+
 		const longOption = parseLongOptionValue(token);
 		if (longOption) {
 			const { name, value } = longOption;
@@ -1997,10 +2270,13 @@ function checkCommandTokens(
 			continue;
 		}
 
-		// `make -C..`, `tar -C/`: the directory attached to `-C` is a path.
 		const attachedDirectory = /^-C(.*\D.*)$/s.exec(token);
 		if (attachedDirectory) {
-			const r = checkPath(attachedDirectory[1]!, "read");
+			const assignedTar = (() => {
+				const h = commandHeadAt(tokens, i, xargsDelegate);
+				return h?.index !== undefined && h.word === "tar" && tarExtracts(tokens, h.index) ? "write" as const : "read" as const;
+			})();
+			const r = checkPath(attachedDirectory[1]!, assignedTar);
 			if (r.dangerous) return r;
 			continue;
 		}
@@ -2071,7 +2347,8 @@ function checkCommandTokens(
 		const clusterOption = clusterOptionTargets.get(i);
 		if (clusterOption !== undefined) {
 			const r = checkPath(clusterOption.directory ? `${token}/` : token, clusterOption.access);
-			if (!r.dangerous) continue;
+			if (r.dangerous) return r;
+			continue;
 		}
 
 		// A write target is a path even when it has no `/` (`mv .git x`, `dd of=.git/index`): the

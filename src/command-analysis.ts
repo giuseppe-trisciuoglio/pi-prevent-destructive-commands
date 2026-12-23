@@ -1704,6 +1704,8 @@ export function classifySedOperands(
 	let emptyBackupSuffix = false;
 	let positionalCount = 0;
 	let afterEmptyToken = false;
+	let inPlace = false;
+	const inputIndices: number[] = [];
 
 	const addScript = (
 		tokenIndex: number,
@@ -1763,6 +1765,8 @@ export function classifySedOperands(
 			cursor++;
 			continue;
 		}
+		if (!optionsEnded && token.startsWith("--in-place")) inPlace = true;
+		if (!optionsEnded && /^-[A-Za-z]*[iI]/.test(token) && token !== "-") inPlace = true;
 		if (!optionsEnded && token.startsWith("-") && token !== "-") {
 			if ((token === "--expression=" || token === "--file=") && isAttachedValue(tokens, cursor + 1)) {
 				const value = tokens[cursor + 1]!;
@@ -1837,6 +1841,9 @@ export function classifySedOperands(
 		if (!expressionProvided && !scriptFileProvided && positionalCount === 0) {
 			const allowSlashScript = !emptyBackupSuffix || !token.startsWith("/") || sedScriptAndFileFollow(tokens, cursor, endIndex, implicitInputFiles);
 			if (allowSlashScript) addScript(cursor, token, "positional");
+			else inputIndices.push(cursor);
+		} else {
+			inputIndices.push(cursor);
 		}
 		afterEmptyToken ||= token === "";
 		positionalCount++;
@@ -1855,6 +1862,15 @@ export function classifySedOperands(
 			nonFileScriptIndices.add(chunk.index);
 		} else if (chunk.mainBlocks) {
 			unsafeInlineScript = true;
+		}
+	}
+
+	if (inPlace) {
+		for (const index of inputIndices) {
+			const path = tokens[index]!;
+			if (path === "{}") continue;
+			fileOperands.push({ path, access: "write" });
+			nonFileScriptIndices.delete(index);
 		}
 	}
 

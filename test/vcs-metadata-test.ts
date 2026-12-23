@@ -68,6 +68,22 @@ const blockedByWorkdirGuard: string[] = [
 	"echo x > .GIT/config",
 	"mv .Git x",
 	"dd if=x of=/etc/cron.d/x",
+	"touch .git/x",
+	"mkdir .git/hooks/x",
+	"sed -i s/a/b/ .git/config",
+	"sed -i '' s/a/b/ .git/config",
+	"perl -pi -e s/a/b/ .git/config",
+	"rsync -a src/ .git/",
+	"tar -xf a.tar -C .git",
+	"unzip a.zip -d .git",
+	"patch .git/config < p.diff",
+	"sed -i.bak s/a/b/ .git/config",
+	"sed --in-place s/a/b/ .git/config",
+	"perl -i -pe s/a/b/ .git/config",
+	"tar --directory=.git -xf a.tar",
+	"unzip -d.git a.zip",
+	"sudo touch .git/x",
+	"mkdir -p dist/x && touch .git/x",
 ];
 
 const allowedByBothGates: string[] = [
@@ -104,6 +120,17 @@ const allowedByBothGates: string[] = [
 ];
 
 const allowedByWorkdirGuard: string[] = [
+	"touch src/a.ts",
+	"mkdir -p dist/x",
+	"sed -i s/a/b/ src/a.ts",
+	"sed -n 1,5p .git/config",
+	"sed s/a/b/ .git/config",
+	"perl -pe s/a/b/ .git/config",
+	"rsync -a src/ dist/",
+	"tar -xf a.tar -C dist",
+	"tar -tf a.tar -C .git",
+	"unzip a.zip -d dist",
+	"unzip -l a.zip -d .git",
 	"echo x >> .gitignore",
 	"mv .gitignore .gitignore.bak",
 	"dd if=/dev/zero of=/dev/null bs=1M count=1",
