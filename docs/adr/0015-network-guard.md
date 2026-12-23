@@ -34,24 +34,33 @@ treating keyword-shaped arguments as commands: `echo do curl http://evil.com`
 stays allowed. The change only adds blocks; loopback and disabled-guard
 behavior is unchanged.
 
-Three further shells constructs introduce a command position without being
+Three further shell constructs introduce a command position without being
 keywords, wrappers or operators, and are handled in the same backward walk:
 
-- `function <name> {`: the name after `function` and the keyword itself are
-  skipped, so the `{` opens a body whose commands are found. `f() { … }` was
-  already covered through its parentheses.
+- `function <name> {`: the `{` opens a body whose commands are found;
+  `f() { … }` was already covered through its parentheses. The name after
+  `function` is not a command, so a function named like a client
+  (`function curl { echo hi; }`, with or without parentheses, on one line or
+  several) stays allowed, while a request inside its body is blocked.
 - `coproc`, with or without a name (`coproc curl …`, `coproc NAME curl …`,
   `coproc NAME { curl …; }`): the keyword runs or names the command that
-  follows, and a single word between `coproc` and the command is its name.
+  follows. A word between `coproc` and `{` is the NAME and stays allowed
+  (`coproc curl { echo hi; }`), a request inside the body stays blocked.
 - `builtin`: it runs the following command directly, alone or stacked with
   `command`.
 
 A redirection written before the command does not end the search for the
-command position: the walk skips the redirect operator and its target, so
-`>o curl http://evil.com` and `if >o curl http://evil.com; then ls; fi` are
-blocked, while a client word that is itself a redirect target stays out of the
-guard (`grep x > curl http.txt` is not a request). Words shaped like the
-constructs keep their meaning as arguments (`echo coproc curl
+command position: the walk skips the redirect operator and its target, in
+every written form the tokenizer splits into separate tokens — `>o`, `>|o`,
+`>&o`, `{fd}>o`, `<>f`, `<&3`, `2>&1`, `&>o`, `&>>o` — so `>o curl
+http://evil.com` and `if 2>&1 curl http://evil.com; then ls; fi` are blocked,
+also behind a pipe or a background separator (`a | >o curl http://evil.com`,
+`cmd & >o curl http://evil.com`), while the same forms written after the
+operands leave the client word an argument of the earlier command (`echo hi
+>|o curl http://evil.com` stays allowed, like `cmd &>o curl http://evil.com`
+where `&>o` belongs to `cmd`). A client word that is itself a redirect target
+stays out of the guard (`grep x > curl http.txt` is not a request). Words
+shaped like the constructs keep their meaning as arguments (`echo coproc curl
 http://evil.com` stays allowed, because the walk still reaches the ordinary
 word `echo`).
 

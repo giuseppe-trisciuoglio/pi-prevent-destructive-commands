@@ -22,6 +22,7 @@ import {
 	sshTargets,
 } from "./network-remote-clients";
 import { isUnresolvable, segmentEnd, shortClusterConsumesNext, shortClusterValue, splitLongOption } from "./remote-api";
+import { tokenSource } from "../tokenizer";
 import { type CheckResult, SAFE, block } from "./types";
 
 /** Extracts the host-bearing values of one invocation from the client's own arguments. */
@@ -258,11 +259,34 @@ const COMMAND_PREFIXES: ReadonlySet<string> = new Set(["command", "exec", "stdbu
 
 const REDIRECTION_OPERATORS: ReadonlySet<string> = new Set([">", ">>", "<", "<<", "2>", "2>>"]);
 
+const REDIRECTION_MIDDLE_MARKS: ReadonlySet<string> = new Set(["|", "&"]);
+
+const REDIRECT_FD_VARIABLE = /^\{[A-Za-z_][A-Za-z0-9_]*\}$/;
+
+function gluedToNext(tokens: readonly string[], j: number): boolean {
+	const source = tokenSource(tokens);
+	return source !== undefined && source.starts[j] + tokens[j]!.length === source.starts[j + 1];
+}
+
+function insideRedirect(tokens: readonly string[], j: number): boolean {
+	const previous = tokens[j - 1];
+	return previous !== undefined && REDIRECTION_OPERATORS.has(previous);
+}
+
 export function isCommandPosition(tokens: readonly string[], i: number): boolean {
+	const previous = tokens[i - 1];
+	if (previous === "function" || (previous === "coproc" && tokens[i + 1] === "{")) return false;
 	for (let j = i - 1; j >= 0; j--) {
 		const token = tokens[j]!;
 		if (REDIRECTION_OPERATORS.has(token)) {
 			if (j === i - 1) return false;
+			continue;
+		}
+		if (REDIRECTION_MIDDLE_MARKS.has(token)) {
+			if (!insideRedirect(tokens, j)) {
+				const startsRedirect = REDIRECTION_OPERATORS.has(tokens[j + 1] ?? "") && gluedToNext(tokens, j);
+				if (!startsRedirect) return true;
+			} else if (j + 1 === i) return false;
 			continue;
 		}
 		if (SHELL_OPERATORS.has(token) || token === "(" || token === ")") return true;
@@ -276,7 +300,16 @@ export function isCommandPosition(tokens: readonly string[], i: number): boolean
 		) {
 			continue;
 		}
-		if (j > 0 && (tokens[j - 1] === "function" || tokens[j - 1] === "coproc" || tokens[j - 1]!.startsWith("-") || REDIRECTION_OPERATORS.has(tokens[j - 1]!))) continue;
+		if (REDIRECT_FD_VARIABLE.test(token) && REDIRECTION_OPERATORS.has(tokens[j + 1] ?? "")) continue;
+		const before = j > 0 ? tokens[j - 1] : undefined;
+		const beforeSkips =
+			before !== undefined &&
+			(before === "function" ||
+				before === "coproc" ||
+				before.startsWith("-") ||
+				REDIRECTION_OPERATORS.has(before) ||
+				(REDIRECTION_MIDDLE_MARKS.has(before) && insideRedirect(tokens, j - 1)));
+		if (beforeSkips) continue;
 		return false;
 	}
 	return true;
