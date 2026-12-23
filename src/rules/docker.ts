@@ -1,7 +1,7 @@
 /** Detects destructive Docker operations (`docker rm`, `docker system prune`, ...). */
 
 import { DOCKER_DESTRUCTIVE_COMPOUND, DOCKER_DESTRUCTIVE_SUBCOMMANDS, SHELL_OPERATORS } from "../config";
-import { findSubcommandIndex } from "./args";
+import { findSubcommandIndex, isRedirectionDescriptorAt, redirectionEndAt } from "./args";
 import { isAttachedValue, transferAttachedValues } from "../tokenizer";
 import { type CheckResult, SAFE, block } from "./types";
 
@@ -79,6 +79,10 @@ function simpleCommandArgs(tokens: string[], start: number): string[] {
 		return processSubstitution ? "substitution" : word;
 	};
 	while (position < tokens.length) {
+		if (isRedirectionDescriptorAt(tokens, position)) {
+			position = redirectionEndAt(tokens, position);
+			continue;
+		}
 		const sourceIndex = position;
 		const word = readWord();
 		if (word !== null) {

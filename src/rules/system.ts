@@ -8,7 +8,7 @@ import {
 	SYSTEMCTL_VALUE_OPTIONS,
 } from "../config";
 import { isRunAsCommand } from "../cwd-tracking";
-import { findSubcommandIndex, isOption } from "./args";
+import { findSubcommandIndex, argumentIndicesAroundRedirections, isOption, redirectionEndAt } from "./args";
 import { isAttachedValue, joinedWord } from "../tokenizer";
 import { hasUnverifiableWrapperWords, isWrappedCommandWord } from "./workdir-guard";
 import { type CheckResult, SAFE, block } from "./types";
@@ -36,13 +36,14 @@ function scanShortCluster(cluster: string): ClusterScan {
 
 /** Checks `crontab` arguments up to the first shell operator, ignoring file operands and option values. */
 export function checkCrontab(tokens: string[], i: number): CheckResult {
-	for (let j = i + 1; j < tokens.length; j++) {
-		const arg = tokens[j];
-		if (SHELL_OPERATORS.has(arg) || arg === "--") break;
+	const indices = argumentIndicesAroundRedirections(tokens, i + 1);
+	for (let k = 0; k < indices.length; k++) {
+		const arg = tokens[indices[k]!]!;
+		if (arg === "--") break;
 		if (!arg.startsWith("-") || arg.startsWith("--") || arg === "-") continue;
 		const scan = scanShortCluster(arg);
 		if (scan.hasRemove) return block(CRONTAB_REMOVE_REASON);
-		if (scan.consumesNext) j++;
+		if (scan.consumesNext) k++;
 	}
 	return SAFE;
 }
@@ -101,6 +102,11 @@ function systemctlPowerVerbInWord(tokens: string[], start: number, end: number):
 function findSystemctlPowerVerb(tokens: string[], start: number): number {
 	let optionsEnded = false;
 	for (let j = start; j < tokens.length;) {
+		const afterRedirect = redirectionEndAt(tokens, j);
+		if (afterRedirect !== j) {
+			j = afterRedirect;
+			continue;
+		}
 		const arg = tokens[j]!;
 		if (!arg || SHELL_OPERATORS.has(arg)) return -1;
 		if (!optionsEnded && arg === "--") {
@@ -113,10 +119,16 @@ function findSystemctlPowerVerb(tokens: string[], start: number): number {
 			const kind = systemctlOptionKind(word.word);
 			if (kind === "unknown") return findSubcommandIndex(tokens, j, SYSTEMCTL_POWER_VERBS);
 			if (kind === "separate-value") {
-				const value = tokens[j + 1];
+				let valueIndex = word.end;
+				for (;;) {
+					const afterValueRedirect = redirectionEndAt(tokens, valueIndex);
+					if (afterValueRedirect === valueIndex) break;
+					valueIndex = afterValueRedirect;
+				}
+				const value = tokens[valueIndex];
 				if (!value || SHELL_OPERATORS.has(value)) return -1;
-				const valueWord = joinedWord(tokens, j + 1);
-				const powerVerb = systemctlPowerVerbInWord(tokens, j + 1, valueWord.end);
+				const valueWord = joinedWord(tokens, valueIndex);
+				const powerVerb = systemctlPowerVerbInWord(tokens, valueIndex, valueWord.end);
 				if (powerVerb !== -1) return powerVerb;
 				j = valueWord.end;
 				continue;
@@ -140,6 +152,11 @@ export function checkSystemctlPowerCommand(tokens: string[], i: number): CheckRe
 function firstInitOperand(tokens: string[], start: number): string | undefined {
 	let j = start;
 	while (j < tokens.length) {
+		const afterRedirect = redirectionEndAt(tokens, j);
+		if (afterRedirect !== j) {
+			j = afterRedirect;
+			continue;
+		}
 		const arg = tokens[j];
 		if (!arg || SHELL_OPERATORS.has(arg)) return undefined;
 		if (!arg.startsWith("-")) return arg;

@@ -133,9 +133,6 @@ Forms that stay blocked:
 
 Forms that are allowed although they should not be:
 
-- a redirection between `p4` and a destructive subcommand
-  (`p4 2>/dev/null delete //depot/x.c`): the destructive guard does not read
-  past it, and the spec is now exempt for the workdir guard;
 - an attached `-o` value without `/` and not starting with `.` is not
   resolved, so a symbolic link of that name is not followed.
 

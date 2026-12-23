@@ -74,6 +74,7 @@ function scannedRedirectionTargetEnd(tokens: readonly string[], index: number): 
 		if (tokenStart === undefined) break;
 		if (scan.wordIndexByCharacter[tokenStart] !== -1) break;
 		if (scan.commandNumberByCharacter[tokenStart] !== command) break;
+		if (end > index && REDIRECTIONS.has(tokens[end]!) && !isEscapedOrQuotedOperator(tokens, end)) break;
 		end++;
 	}
 	return end;
@@ -90,13 +91,42 @@ export function skipRedirectionTarget(tokens: readonly string[], index: number):
 	return end;
 }
 
+function isUnquotedDigits(tokens: readonly string[], index: number): boolean {
+	if (!/^\d+$/.test(tokens[index] ?? "")) return false;
+	const source = tokenSource(tokens);
+	const start = source?.starts[index];
+	if (source === undefined || start === undefined) return false;
+	return source.text[start] === tokens[index]![0];
+}
+
+function startsGluedRedirection(tokens: readonly string[], index: number): boolean {
+	const starts = tokenSource(tokens)?.starts;
+	const touchesNext = starts !== undefined && starts[index]! + tokens[index]!.length === starts[index + 1];
+	return touchesNext && REDIRECTIONS.has(tokens[index + 1] ?? "") && !isEscapedOrQuotedOperator(tokens, index + 1);
+}
+
+export function isRedirectionDescriptorAt(tokens: readonly string[], index: number): boolean {
+	return isUnquotedDigits(tokens, index) && !isGluedToPrevious(tokens, index) && startsGluedRedirection(tokens, index);
+}
+
+export function redirectionEndAt(tokens: readonly string[], index: number): number {
+	if (isRedirectionDescriptorAt(tokens, index)) return redirectionEndAt(tokens, index + 1);
+	if (tokens[index] === "&" && !isEscapedOrQuotedOperator(tokens, index) && (tokens[index + 1] === ">" || tokens[index + 1] === ">>") && startsGluedRedirection(tokens, index)) {
+		return redirectionEndAt(tokens, index + 1);
+	}
+	if (!REDIRECTIONS.has(tokens[index] ?? "") || isEscapedOrQuotedOperator(tokens, index)) return index;
+	let k = index;
+	while (k + 1 < tokens.length && isRedirectionContinuation(tokens, k + 1)) k++;
+	return skipRedirectionTarget(tokens, k + 1);
+}
+
 export function argumentIndicesAroundRedirections(tokens: readonly string[], start: number, skipExpansions = false): number[] {
 	const indices: number[] = [];
 	for (let k = start; k < tokens.length; k++) {
 		const token = tokens[k]!;
-		if (REDIRECTIONS.has(token) && !isEscapedOrQuotedOperator(tokens, k)) {
-			while (k + 1 < tokens.length && isRedirectionContinuation(tokens, k + 1)) k++;
-			k = skipRedirectionTarget(tokens, k + 1) - 1;
+		const afterRedirect = redirectionEndAt(tokens, k);
+		if (afterRedirect !== k) {
+			k = afterRedirect - 1;
 		} else if (
 			token === "&" &&
 			!isEscapedOrQuotedOperator(tokens, k) &&
@@ -227,8 +257,9 @@ function skipOneValueWord(tokens: readonly string[], start: number, end: number)
 	let j = start;
 	while (j < end) {
 		const token = tokens[j]!;
-		if (REDIRECTIONS.has(token) && !isEscapedOrQuotedOperator(tokens, j)) {
-			j = Math.min(skipRedirectionTarget(tokens, j + 1), end);
+		const afterRedirect = redirectionEndAt(tokens, j);
+		if (afterRedirect !== j) {
+			j = Math.min(afterRedirect, end);
 			continue;
 		}
 		if (SHELL_OPERATORS.has(token) && !isEscapedOrQuotedOperator(tokens, j)) return j;
@@ -297,8 +328,9 @@ export function candidateSubcommandParts(
 		if (states === undefined || states.size === 0) continue;
 		pending.delete(j);
 		const token = tokens[j]!;
-		if (REDIRECTIONS.has(token) && !isEscapedOrQuotedOperator(tokens, j)) {
-			const next = Math.min(skipRedirectionTarget(tokens, j + 1), end);
+		const afterRedirect = redirectionEndAt(tokens, j);
+		if (afterRedirect !== j) {
+			const next = Math.min(afterRedirect, end);
 			carryAll(states, next);
 			j = next - 1;
 			continue;
@@ -376,9 +408,9 @@ export function isOption(arg: string): boolean {
  */
 export function findSubcommandIndex(tokens: string[], start: number, verbs: ReadonlySet<string> | string): number {
 	let afterOption = false;
-	for (let j = start; j < tokens.length; j++) {
-		const arg = tokens[j];
-		if (!arg || SHELL_OPERATORS.has(arg)) return -1;
+	for (const j of argumentIndicesAroundRedirections(tokens, start)) {
+		const arg = tokens[j]!;
+		if (!arg) return -1;
 		if (isOption(arg)) {
 			afterOption = !arg.includes("=");
 			continue;
