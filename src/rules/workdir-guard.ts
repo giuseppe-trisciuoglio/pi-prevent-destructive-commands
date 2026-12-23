@@ -45,7 +45,8 @@ import { classifyProgramOperands, extractProgramLiterals, isClassifiedToolComman
 import { collectSqlInlineInputs } from "./data-store";
 import { NETWORK_GUARD_CLIENTS } from "./network-guard";
 import { collectWrittenOperands } from "./write-operands";
-import { basename, isAbsolute } from "node:path";
+import { isAbsolute } from "node:path";
+import { systemPathCommandName } from "../system-path-command";
 import { COMMAND_SEPARATORS } from "../token-segments";
 import {
 	checkBraceExpansions,
@@ -796,7 +797,7 @@ function clusterPathOption(tokens: readonly string[], index: number, xargsDelega
 	const dashOptions = token.startsWith("-") && !token.startsWith("--");
 	const head = commandHeadAt(tokens, index, xargsDelegate && simpleCommandStart(tokens, index) === 0);
 	if (head === null) return null;
-	const spec = ATTACHED_PATH_OPTIONS.get(basename(head.word));
+	const spec = ATTACHED_PATH_OPTIONS.get(systemPathCommandName(head.word) ?? head.word);
 	if (spec === undefined) return null;
 	if (!dashOptions) {
 		if (spec.archiveModes !== true || index !== head.index + 1 || !/^[A-Za-z]+$/.test(token)) return null;
@@ -817,7 +818,7 @@ function clusterPathOption(tokens: readonly string[], index: number, xargsDelega
 	const archiveMode = spec.archiveModes === true && tarCreatesArchive(tokens, head.index);
 	return {
 		position,
-		goOption: basename(head.word) === "go",
+		goOption: (systemPathCommandName(head.word) ?? head.word) === "go",
 		access: archiveMode ? "redirect" : access,
 		directory: spec.directories?.includes(option) === true,
 	};
@@ -1062,6 +1063,7 @@ interface WrapperArgumentSpec {
 	shortValueLetters: string;
 	longValueOptions: ReadonlySet<string>;
 	durationBeforeCommand: boolean;
+	operandsBeforeCommand?: number;
 }
 
 const WRAPPER_DURATION = /^[0-9]*\.?[0-9]+[smhd]?$/;
@@ -1082,7 +1084,7 @@ const WRAPPER_ARGUMENT_SPECS: ReadonlyMap<string, WrapperArgumentSpec> = new Map
 	["stdbuf", { shortValueLetters: "ioe", longValueOptions: new Set(["--input", "--output", "--error"]), durationBeforeCommand: false }],
 	["setsid", { shortValueLetters: "", longValueOptions: new Set<string>(), durationBeforeCommand: false }],
 	["doas", { shortValueLetters: "aCu", longValueOptions: new Set<string>(), durationBeforeCommand: false }],
-	["flock", { shortValueLetters: "wE", longValueOptions: new Set(["--timeout", "--conflict-exit-code"]), durationBeforeCommand: false }],
+	["flock", { shortValueLetters: "wE", longValueOptions: new Set(["--timeout", "--conflict-exit-code"]), durationBeforeCommand: false, operandsBeforeCommand: 1 }],
 	["caffeinate", { shortValueLetters: "tw", longValueOptions: new Set<string>(), durationBeforeCommand: false }],
 	["watch", { shortValueLetters: "n", longValueOptions: new Set(["--interval"]), durationBeforeCommand: false }],
 	["command", { shortValueLetters: "", longValueOptions: new Set<string>(), durationBeforeCommand: false }],
@@ -1173,6 +1175,7 @@ function commandHeadAt(tokens: readonly string[], target: number, xargsDelegate 
 			const spec = WRAPPER_ARGUMENT_SPECS.get(token)!;
 			let cursor = position + 1;
 			let optionsEnded = false;
+			let operandsToSkip = spec.operandsBeforeCommand ?? 0;
 			while (cursor <= target) {
 				const option = tokens[cursor]!;
 				if (ASSIGNMENT_PREFIX.test(option)) {
@@ -1190,6 +1193,11 @@ function commandHeadAt(tokens: readonly string[], target: number, xargsDelegate 
 				}
 				if (!optionsEnded && option.startsWith("-")) {
 					cursor += shortOptionConsumesNext(option, spec.shortValueLetters) ? 2 : 1;
+					continue;
+				}
+				if (operandsToSkip > 0) {
+					operandsToSkip--;
+					cursor++;
 					continue;
 				}
 				if (spec.durationBeforeCommand && WRAPPER_DURATION.test(option)) {
@@ -1248,7 +1256,7 @@ const COMMAND_SUBSTITUTION_START = /\$\(|`|[<>]\(/;
 function collectDdInputTargets(tokens: readonly string[], xargsDelegate: boolean): Map<number, { value: string; end: number }> {
 	const targets = new Map<number, { value: string; end: number }>();
 	for (let i = 0; i < tokens.length; i++) {
-		if (basename(tokens[i]!) !== "dd") continue;
+		if ((systemPathCommandName(tokens[i]!) ?? tokens[i]!) !== "dd") continue;
 		const head = commandHeadAt(tokens, i, xargsDelegate);
 		if (head?.index !== i || head.word !== "dd") continue;
 		for (let j = i + 1; j < head.end;) {
@@ -1649,8 +1657,8 @@ function checkCommandTokens(
 
 	for (const entry of cursor) {
 		const { token: rawToken, index: i, startsCommand } = entry;
-		const rawIsPathCommand = rawToken.startsWith("/") && rawToken.indexOf("/", 1) > 0;
-		const token = rawIsPathCommand && isCommandPosition(tokens, i) && isKnownCommandWord(basename(rawToken)) ? basename(rawToken) : rawToken;
+		const systemPathName = systemPathCommandName(rawToken);
+		const token = systemPathName !== null && isCommandPosition(tokens, i) && isKnownCommandWord(systemPathName) ? systemPathName : rawToken;
 		const assignment = standaloneAssignment(tokens, i);
 		if (assignment !== null) {
 			if (acceptsInitialAssignments && isLiteralAssignmentValue(assignment.value)) {
@@ -1698,7 +1706,7 @@ function checkCommandTokens(
 			});
 			if (resolvesToNull) {
 				const head = commandHeadAt(tokens, index, xargsDelegate);
-				if (head !== null && NULL_DEVICE_READ_COMMANDS.has(head.word)) return SAFE;
+				if (head !== null && NULL_DEVICE_READ_COMMANDS.has(systemPathCommandName(head.word) ?? head.word)) return SAFE;
 			}
 			return checkPath(p, access);
 		};
@@ -2118,7 +2126,7 @@ function checkCommandTokens(
 		// A write target is a path even when it has no `/` (`mv .git x`, `dd of=.git/index`): the
 		// VCS metadata protection must see it. `of=` is dd's operand prefix, not part of the path.
 		const headWord = simpleCommandWord(tokens, simpleCommandStart(tokens, i), simpleCommandEnd(tokens, i));
-		if (rawIsPathCommand && headWord !== null && headWord.index === i && isKnownCommandWord(basename(rawToken))) continue;
+		if (systemPathName !== null && headWord !== null && headWord.index === i && isKnownCommandWord(systemPathName)) continue;
 		const expandedToken = expandLiteralAssignments(token, literalAssignments);
 		const writeOperand = writeTargets.has(i) && (!hasShellVariable(token) || expandedToken !== token);
 		const pathToken = writeOperand && expandedToken.startsWith("of=") ? expandedToken.slice("of=".length) : expandedToken;

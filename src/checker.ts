@@ -26,8 +26,8 @@ import {
 	parseCdOperands,
 } from "./cwd-tracking";
 import { NestedVerdicts, checkReadings } from "./comments";
-import { basename } from "node:path";
 import { isKnownCommandWord } from "./rules/workdir-guard";
+import { systemPathCommandName } from "./system-path-command";
 import {
 	DELEGATION_COMMANDS,
 	FILE_READING_COMMANDS,
@@ -249,7 +249,8 @@ export function checkTokens(
 
 	for (const entry of cursor) {
 		const { token: rawToken, index: i, startsCommand } = entry;
-		const token = (rawToken.startsWith("/") && rawToken.indexOf("/", 1) > 0) && isCommandPosition(tokens, i) && isKnownCommandWord(basename(rawToken)) ? basename(rawToken) : rawToken;
+		const systemPathName = systemPathCommandName(rawToken);
+		const token = systemPathName !== null && isCommandPosition(tokens, i) && isKnownCommandWord(systemPathName) ? systemPathName : rawToken;
 		let state = entry.currentCwd;
 		if (startsCommand) {
 			state = atCommandStart(tokens, i, state);
@@ -472,14 +473,14 @@ export function checkTokens(
 		// authorization. Not a `continue`: the GitHub API
 		// check below still applies when the guard is disabled.
 		if (options.networkGuardEnabled !== false && NETWORK_GUARD_CLIENTS.has(token)) {
-			const r = checkNetworkAccess(tokens, i);
+			const r = checkNetworkAccess(tokens, i, token);
 			if (r.dangerous) return r;
 		}
 
 		// Generic HTTP clients: destructive requests to GitHub API hosts. Not a
 		// `continue`: the client may also be subject to the rules below.
 		if (HTTP_CLIENT_COMMANDS.has(token)) {
-			const r = forEachCwd((candidate) => checkHttpClient(tokens, i, candidate));
+			const r = forEachCwd((candidate) => checkHttpClient(tokens, i, candidate, token));
 			if (r.dangerous) return r;
 		}
 

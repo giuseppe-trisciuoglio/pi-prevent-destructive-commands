@@ -7,9 +7,9 @@
  * `--file`, script files) are left unclassified, so they stay checked.
  */
 
-import { basename } from "node:path";
 import { SHELL_OPERATORS } from "../config";
 import { isAttachedValue } from "../tokenizer";
+import { systemPathCommandName } from "../system-path-command";
 
 /** Language of an inline program, used to extract its string literals. */
 export type ProgramLanguage = "awk" | "js" | "python" | "ruby" | "perl";
@@ -233,7 +233,7 @@ function skipDenoOptions(tokens: readonly string[], j: number): number {
 }
 
 function specFor(command: string): { spec: ToolSpec; name: string } | null {
-	const base = basename(command);
+	const base = systemPathCommandName(command) ?? command;
 	if (base === "grep" || base === "egrep" || base === "fgrep") return { spec: GREP_SPEC, name: "grep" };
 	if (base === "rg") return { spec: RG_SPEC, name: "rg" };
 	if (base === "ag") return { spec: AG_SPEC, name: "ag" };

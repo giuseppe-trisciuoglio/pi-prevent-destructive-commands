@@ -120,8 +120,7 @@ function payloadFiles(args: readonly string[]): string[] {
  * @param i Index of the client token in `tokens`.
  * @param cwd Directory payload files resolve against.
  */
-export function checkHttpClient(tokens: string[], i: number, cwd: string): CheckResult {
-	const client = tokens[i]!;
+export function checkHttpClient(tokens: string[], i: number, cwd: string, client: string = tokens[i]!): CheckResult {
 	const args = tokens.slice(i + 1, segmentEnd(tokens, i + 1));
 	if (!targetsGitHub(args)) return SAFE;
 

@@ -302,9 +302,8 @@ const AUTHORIZE_HINT = "network access to external hosts is not authorized for t
  *
  * @param i Index of the client token in `tokens`.
  */
-export function checkNetworkAccess(tokens: string[], i: number): CheckResult {
+export function checkNetworkAccess(tokens: string[], i: number, client: string = tokens[i]!): CheckResult {
 	if (!isCommandPosition(tokens, i)) return SAFE;
-	const client = tokens[i]!;
 	const args = withoutOutputRedirections(tokens.slice(i + 1, segmentEnd(tokens, i + 1)));
 	const parser = TARGET_PARSERS.get(client);
 	if (parser === undefined) return SAFE;
