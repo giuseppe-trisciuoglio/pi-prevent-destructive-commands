@@ -2,6 +2,7 @@
 
 import { DOCKER_DESTRUCTIVE_COMPOUND, DOCKER_DESTRUCTIVE_SUBCOMMANDS, SHELL_OPERATORS } from "../config";
 import { findSubcommandIndex } from "./args";
+import { transferAttachedValues } from "../tokenizer";
 import { type CheckResult, SAFE, block } from "./types";
 
 const DOCKER_SUBCOMMANDS: ReadonlySet<string> = new Set([
@@ -58,6 +59,7 @@ function hasUnpairedBacktick(token: string): boolean {
 
 function simpleCommandArgs(tokens: string[], start: number): string[] {
 	const args: string[] = [];
+	const sourceIndices: number[] = [];
 	let position = start;
 	const readWord = (): string | null => {
 		let word = tokens[position];
@@ -77,8 +79,10 @@ function simpleCommandArgs(tokens: string[], start: number): string[] {
 		return processSubstitution ? "substitution" : word;
 	};
 	while (position < tokens.length) {
+		const sourceIndex = position;
 		const word = readWord();
 		if (word !== null) {
+			sourceIndices.push(sourceIndex);
 			args.push(word);
 			continue;
 		}
@@ -89,6 +93,7 @@ function simpleCommandArgs(tokens: string[], start: number): string[] {
 		if (tokens[position] === "<" && tokens[position + 1] !== "(") position++;
 		readWord();
 	}
+	transferAttachedValues(tokens, args, sourceIndices);
 	return args;
 }
 

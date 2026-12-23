@@ -4,6 +4,7 @@
  */
 
 import { SHELL_OPERATORS } from "../config";
+import { isAttachedValue } from "../tokenizer";
 
 /**
  * Visits each positional (non-flag) argument after `tokens[i]`, in order.
@@ -80,6 +81,10 @@ export function findSubcommandIndex(tokens: string[], start: number, verbs: Read
 			continue;
 		}
 		if (typeof verbs === "string" ? arg === verbs : verbs.has(arg)) return j;
+		if (isAttachedValue(tokens, j)) {
+			afterOption = false;
+			continue;
+		}
 		if (!afterOption) return -1;
 		afterOption = false;
 	}

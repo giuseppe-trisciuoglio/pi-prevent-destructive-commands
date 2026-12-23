@@ -3,6 +3,7 @@
 import { POWER_COMMANDS, SHELL_OPERATORS, SYSTEMCTL_POWER_VERBS } from "../config";
 import { isRunAsCommand } from "../cwd-tracking";
 import { findSubcommandIndex } from "./args";
+import { isAttachedValue } from "../tokenizer";
 import { type CheckResult, SAFE, block } from "./types";
 
 const CRONTAB_REMOVE_REASON = "crontab -r removes every cron job of the user without confirmation";
@@ -60,7 +61,25 @@ export function checkSystemctlPowerCommand(tokens: string[], i: number): CheckRe
 	return findSubcommandIndex(tokens, i + 1, SYSTEMCTL_POWER_VERBS) === -1 ? SAFE : block(POWER_REASON);
 }
 
+function firstInitOperand(tokens: string[], start: number): string | undefined {
+	let j = start;
+	while (j < tokens.length) {
+		const arg = tokens[j];
+		if (!arg || SHELL_OPERATORS.has(arg)) return undefined;
+		if (!arg.startsWith("-")) return arg;
+		if (arg === "-t" || isAttachedValue(tokens, j + 1)) {
+			const value = tokens[j + 1];
+			if (!value || SHELL_OPERATORS.has(value)) return undefined;
+			j += 2;
+			continue;
+		}
+		j++;
+	}
+	return undefined;
+}
+
 export function checkInitPowerCommand(tokens: string[], i: number): CheckResult {
 	if (!isRunAsCommand(tokens, i)) return SAFE;
-	return tokens[i + 1] === "0" || tokens[i + 1] === "6" ? block(POWER_REASON) : SAFE;
+	const runlevel = firstInitOperand(tokens, i + 1);
+	return runlevel === "0" || runlevel === "6" ? block(POWER_REASON) : SAFE;
 }
