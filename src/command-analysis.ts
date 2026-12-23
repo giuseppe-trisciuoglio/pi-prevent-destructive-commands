@@ -138,6 +138,17 @@ export function analyzeHeredocCommand(
 	const dataHeredoc = extraction.bodies.length === 1
 		? plainDataHeredoc(lineTokens, extraction.bodies[0]!, extraction.expands[0]!)
 		: null;
+	const dataFileUse = extraction.bodies.length === 0 ? null : writtenDataUse(lineTokens);
+	if (dataFileUse === "shell" || dataFileUse === "js" || dataFileUse === "python") {
+		for (let index = 0; index < extraction.bodies.length; index++) {
+			const body = extraction.bodies[index]!;
+			const text = extraction.expands[index]! ? expandedHeredocText(body) : body;
+			const shebang = /^\t*#!.*\b(node|python)/.exec(body)?.[1];
+			const runner = shebang === undefined ? dataFileUse : shebang === "node" ? "js" : "python";
+			const runResult = runner === "shell" ? analyzeBody(body) : analyzeProgram(text, runner);
+			if (runResult.dangerous) return runResult;
+		}
+	}
 	if (dataHeredoc !== null) {
 		const body = extraction.bodies[0]!;
 		if (dataHeredoc.scriptLanguage !== null) {
@@ -155,7 +166,7 @@ export function analyzeHeredocCommand(
 		if (bodyResult.dangerous) return bodyResult;
 	} else if (extraction.bodies.length > 0 && lineTokens.some((token) => HEREDOC_EXECUTOR_COMMANDS.has(systemPathCommandName(token) ?? token))) {
 		const programLanguage = stdinProgramLanguage(lineTokens, extraction.bodies, extraction.openLine);
-		const dataBody = programLanguage === null && writesOnlyDataFiles(lineTokens);
+		const dataBody = programLanguage === null && dataFileUse === "data";
 		for (let index = 0; index < extraction.bodies.length; index++) {
 			const body = extraction.bodies[index]!;
 			const expanded = extraction.expands[index]! && /[$`\\]/.test(body);
@@ -816,36 +827,47 @@ function heredocExpansionEnd(body: string, start: number): number | null {
 	return name.exec(body) === null ? null : name.lastIndex;
 }
 
-function writesOnlyDataFiles(tokens: readonly string[]): boolean {
-	const commands: DataToken[][] = [[]];
-	const separators: string[] = [];
-	for (let index = 0; index < tokens.length; index++) {
-		const token = tokens[index]!;
-		if (isControlOperator(tokens, index) && !isRedirectOperator(tokens, { token: tokens[index - 1] ?? "", index: index - 1 }, [">"])) {
-			separators.push(token);
-			commands.push([]);
-		} else {
-			commands.at(-1)!.push({ token, index });
-		}
-	}
+type Runner = "shell" | "js" | "python";
+
+function writtenDataUse(tokens: readonly string[]): "data" | Runner | null {
+	const { commands, separators } = splitAtControlOperators(tokens);
 	let found = false;
 	for (let index = 0; index < commands.length; index++) {
 		if (!commands[index]!.some((entry) => entry.token === "<<")) continue;
 		const written = dataOutputs(tokens, commands[index]!);
-		if (written === null) return false;
+		if (written === null) return null;
 		let last = index;
 		if (separators[index] === "|" && !(written.command === "cat" && written.paths.length > 0)) {
 			const receiver = dataOutputs(tokens, commands[index + 1] ?? []);
-			if (receiver?.command !== "tee") return false;
+			if (receiver?.command !== "tee") return null;
 			written.paths.push(...receiver.paths);
+			written.redirected = receiver.redirected;
 			last = index + 1;
 		}
-		if (written.paths.every((path) => path === "/dev/null")) return false;
-		if (!written.redirected && separators.slice(last).includes("|")) return false;
-		if (written.paths.some((path) => path !== "/dev/null" && usedLater(commands.slice(last + 1), tokens, path))) return false;
+		if (written.paths.every((path) => path === "/dev/null")) return null;
+		for (const path of written.paths) {
+			if (path === "/dev/null") continue;
+			const piped = !written.redirected && separators[last] === "|";
+			const runner = runsLater(commands.slice(last + 1), separators.slice(last + 1), tokens, path, 0, piped, !written.redirected);
+			if (runner !== null) return runner;
+		}
 		found = true;
 	}
-	return found;
+	return found ? "data" : null;
+}
+
+function splitAtControlOperators(tokens: readonly string[]): { commands: DataToken[][]; separators: string[] } {
+	const commands: DataToken[][] = [[]];
+	const separators: string[] = [];
+	for (let index = 0; index < tokens.length; index++) {
+		if (isControlOperator(tokens, index) && !(tokens[index] === "|" && tokens[index - 1] === ">")) {
+			separators.push(tokens[index]!);
+			commands.push([]);
+		} else {
+			commands.at(-1)!.push({ token: tokens[index]!, index });
+		}
+	}
+	return { commands, separators };
 }
 
 function dataOutputs(tokens: readonly string[], command: readonly DataToken[]): { command: "cat" | "tee"; paths: string[]; redirected: boolean } | null {
@@ -855,7 +877,7 @@ function dataOutputs(tokens: readonly string[], command: readonly DataToken[]): 
 	if (name !== "cat" && name !== "tee") return null;
 	const paths: string[] = [];
 	let redirected = false;
-	const isData = (path: string | null): path is string => path === "/dev/null" || (path !== null && DATA_EXTENSIONS.has(extname(path)));
+	const isData = (path: string | null): path is string => path !== null && !SCRIPT_EXTENSIONS.has(extname(path).toLowerCase());
 	for (let index = start + 1; index < command.length; index++) {
 		const token = command[index]!.token;
 		if (token === "<<") {
@@ -878,6 +900,141 @@ function dataOutputs(tokens: readonly string[], command: readonly DataToken[]): 
 		}
 	}
 	return { command: name, paths, redirected };
+}
+
+const SCRIPT_EXTENSIONS: ReadonlySet<string> = new Set([
+	".sh", ".bash", ".zsh", ".ksh", ".fish", ".command", ".ps1", ".bat", ".cmd", ".js", ".mjs", ".cjs", ".jsx",
+	".ts", ".mts", ".cts", ".tsx", ".py", ".pyw", ".rb", ".pl", ".php", ".lua", ".awk", ".sed", ".mk",
+]);
+const SCRIPT_RUNNERS: ReadonlySet<string> = new Set(["nodejs", "python2", "deno", "bun", "tsx", "ts-node", "php"]);
+const IMPLICIT_RUNNERS: ReadonlySet<string> = new Set(["make", "gmake", "just", "npm", "pnpm", "yarn", "bun"]);
+const RUNS_FROM_PROGRAM = /(?<![\w.])(?:exec|eval)\s*\(|\b(?:execSync|execFile|execFileSync|spawn|spawnSync|child_process|subprocess|runpy|run_path|os\.(?:system|popen|exec\w*|spawn\w*))\b/;
+const MAX_SCRIPT_NESTING = 3;
+const MAX_DERIVED_FILES = 8;
+
+function namesFile(word: string, path: string): boolean {
+	const name = basename(path).toLowerCase();
+	const lower = word.toLowerCase();
+	if (/[*?[{]/.test(lower) && !/\s/.test(lower)) return lower.endsWith(extname(name)) || lower.endsWith("*");
+	return [lower, lower.slice(lower.indexOf("=") + 1), ...lower.split(WORD_SPLITTERS)].some((value) => basename(value) === name);
+}
+
+function executorInput(word: string, args: readonly string[]): { kind: "inline" | "script" | "stdin" | "none"; value: string; preloads: string[] } {
+	const shell = SHELL_COMMANDS.has(word);
+	const inlineLetters = shell ? "c" : word.startsWith("python") ? "c" : word === "node" || word === "nodejs" ? "ep" : "e";
+	const preloads: string[] = [];
+	const found = (kind: "inline" | "script" | "stdin" | "none", value = "") => ({ kind, value, preloads });
+	for (let i = 0; i < args.length; i++) {
+		const argument = args[i]!;
+		if (argument === "<" || argument === ">" || argument === ">>" || argument === "2>" || argument === "2>>") {
+			i++;
+		} else if (argument === "-" || (shell && argument === "-s")) {
+			return found("stdin");
+		} else if (argument === "--check" || (shell && argument === "-n")) {
+			return found("none");
+		} else if (/^(?:-r|--require|--import|--rcfile|--init-file)$/.test(argument)) {
+			preloads.push(args[++i] ?? "");
+		} else if (/^--(?:require|import)=/.test(argument)) {
+			preloads.push(argument);
+		} else if (/^--(?:eval|print)/.test(argument)) {
+			return found("inline", argument.includes("=") ? argument : args[i + 1]);
+		} else if (word.startsWith("python") && argument === "-m") {
+			return found("none");
+		} else if (shell && /^-[oO]$/.test(argument)) {
+			i++;
+		} else if (/^-[A-Za-z]+$/.test(argument) && [...inlineLetters].some((letter) => argument.includes(letter))) {
+			return found("inline", args[i + 1]);
+		} else if (!argument.startsWith("-") && !((word === "deno" || word === "bun") && argument === "run")) {
+			return found("script", argument);
+		}
+	}
+	return found("stdin");
+}
+
+function runnerNamed(name: string): Runner | null {
+	if (SHELL_COMMANDS.has(name)) return "shell";
+	if (name === "nodejs" || name === "deno" || name === "bun" || name === "tsx" || name === "ts-node") return "js";
+	if (name === "python2") return "python";
+	const language = interpreterLanguage(name);
+	return language === "js" || language === "python" ? language : null;
+}
+
+function runsLater(commands: readonly DataToken[][], separators: readonly string[], tokens: readonly string[], path: string, depth: number, startsPiped = false, groupOutput = false): Runner | null {
+	if (depth > MAX_SCRIPT_NESTING) return "shell";
+	const paths = [path];
+	const names = (word: string) => paths.some((each) => namesFile(word, each));
+	let piped = startsPiped;
+	let loopReads = false;
+	let runsValues = false;
+	for (let index = 0; index < commands.length; index++) {
+		const command = commands[index]!;
+		let start = 0;
+		while (start < command.length && (SHELL_COMMAND_KEYWORDS.has(command[start]!.token) || command[start]!.token === "done" || command[start]!.token === "exec")) start++;
+		const words = command.map((entry) => entry.token);
+		const mentioned = words.some((word) => names(word));
+		const redirected = words.some((word, at) => word === "<" && names(words[at + 1] ?? ""));
+		const fed = piped;
+		const closesGroup = groupOutput && (words[0] === "}" || separators[index - 1] === ")");
+		piped = separators[index] === "|" && (fed || mentioned || closesGroup);
+		const resolved = resolveCommandWord(command.slice(start), tokens);
+		const word = resolved?.word ?? "";
+		const name = basename(word);
+		const args = resolved?.args ?? [];
+		if (redirected && words[0] === "done") loopReads = true;
+		if (fed && (words.includes("read") || words[0] === "while")) loopReads = true;
+		if (word.startsWith("$") || name === "eval" || SHELL_COMMANDS.has(name)) runsValues = true;
+		if (word !== "" && names(word)) return "shell";
+		if (IMPLICIT_RUNNERS.has(name) && paths.some((each) => IMPLICITLY_RUN_FILES.has(basename(each).toLowerCase()))) return "shell";
+		const launcher = words.findIndex((token) => token === "xargs" || token === "parallel" || token === "-exec" || token === "-execdir");
+		if (launcher >= 0 && (mentioned || fed)) {
+			for (const token of words.slice(launcher + 1)) {
+				const launched = names(token) ? "shell" : runnerNamed(basename(token));
+				if (launched !== null) return launched;
+			}
+		}
+		if ((name === "source" || name === ".") && args.some((argument) => names(argument))) return "shell";
+		if (name === "eval" && args.some((argument) => paths.some((each) => runsFromText(argument, each, depth) !== null) || (/\$\(|`/.test(argument) && names(argument)))) return "shell";
+		const runner = runnerNamed(name);
+		if (runner !== null) {
+			const input = executorInput(name, args);
+			if (input.preloads.some((preload) => names(preload))) return runner;
+			if (input.kind === "script" && names(input.value)) return runner;
+			if (input.kind === "stdin" && (fed || redirected)) return runner;
+			if (input.kind === "inline" && input.value !== undefined && paths.some((each) => runsInline(name, input.value, each, depth))) return runner;
+			if (separators[index] === "(" && (input.kind !== "script" || input.value === "$")) {
+				for (let inner = index + 1; inner < commands.length; inner++) {
+					if (commands[inner]!.some((entry) => names(entry.token))) return runner;
+					if (separators[inner] === ")") break;
+				}
+			}
+		}
+		if ((name === "source" || name === ".") && (fed || redirected || separators[index] === "(")) {
+			if (commands.slice(index).some((later) => later.some((entry) => names(entry.token)))) return "shell";
+		}
+		if ((name === "awk" || name === "sed") && args.some((argument, at) => argument === "-f" && names(args[at + 1] ?? ""))) return "shell";
+		const copies = name === "cp" || name === "mv" || name === "ln" || name === "install";
+		const redirect = words.findIndex((token) => token === ">" || token === ">>");
+		const derived = copies && args.slice(0, -1).some((argument) => names(argument))
+			? args.at(-1)
+			: mentioned && redirect >= 0 ? words[redirect + 1] : undefined;
+		if (derived !== undefined && derived !== "/dev/null" && paths.length < MAX_DERIVED_FILES && !names(derived)) paths.push(derived);
+	}
+	return loopReads && runsValues ? "shell" : null;
+}
+
+function runsInline(word: string, program: string, path: string, depth: number): boolean {
+	if (!namesFile(program, path)) return false;
+	if (SHELL_COMMANDS.has(word)) return /\$\(|`/.test(program) || runsFromText(program, path, depth) !== null;
+	const name = basename(path).toLowerCase();
+	const lower = program.toLowerCase();
+	return RUNS_FROM_PROGRAM.test(program)
+		|| /\b(?:require|import)\s*\(\s*['"`]([^'"`]*)['"`]/.exec(lower)?.[1]?.endsWith(name) === true;
+}
+
+function runsFromText(text: string, path: string, depth: number): Runner | null {
+	const tokens = tokenize(text);
+	const { commands, separators } = splitAtControlOperators(tokens);
+	return runsLater(commands, separators, tokens, path, depth + 1);
 }
 
 function plainDataHeredoc(tokens: readonly string[], body: string, expands: boolean): PlainDataHeredoc | null {
@@ -1437,7 +1594,7 @@ function parseSimpleCommands(tokens: readonly string[], dataFilters = true): Par
 			const token = entry.token;
 			if (token === "<<") {
 				hasHeredoc = true;
-				i++;
+				i += entries[i + 1]?.token === "-" ? 2 : 1;
 				continue;
 			}
 			if (token === "<") {

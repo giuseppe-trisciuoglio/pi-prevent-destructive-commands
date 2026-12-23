@@ -216,10 +216,19 @@ handling (readable, not writable; see
 - **Shell keywords.** An inline Node or Python program after `then`, `do`,
   `else`, `elif`, `if`, `while`, `until`, `{`, `!` or `time`, function bodies
   included, is classified like one at the start of a command.
-- **Data heredocs.** The program checks are skipped inside a heredoc body only
-  when every heredoc of the line is written by `cat` or `tee` to files with a
-  data extension that no later command of the line uses. A body read by a shell
-  or an interpreter is analysed whatever file its output goes to.
+- **Data heredocs.** A heredoc written by `cat` or `tee` to a file without a
+  script extension (`.sh`, `.js`, `.py` and the like) is data unless a later
+  command of the line can run that file: as the script operand or the input of a
+  shell or an interpreter, sourced, run as a command, substituted into a shell or
+  `eval`, launched by `xargs` or `find -exec`, or copied to a name that is then
+  run. Reading, searching, formatting or committing it is not running it. When
+  it is run, the body is analysed for what runs it: as a shell script, or as a
+  Node or Python program. A body read directly by a shell or an interpreter is
+  analysed whatever file its output goes to. `<<-` with a quoted delimiter is
+  read like `<<`.
+- **CRLF.** A quoted delimiter followed by a carriage return at the end of its
+  line is accepted; the closing line carries the same carriage return, as in the
+  shell, and the body is analysed without them.
 - **Reason.** The block names the path and states that VCS metadata directories
   are read-only for the agent because deleting or altering them loses repository
   history.
@@ -274,8 +283,12 @@ handling (readable, not writable; see
   calls (`fs.rmSync?.()`, `fs["rmSync"]()`, `getattr(...)`), spread and
   conditional arguments, the list form of `subprocess`, calls inside a Python
   f-string, a regular expression written directly after `)` that contains `//`
-  or a quote, a program piped to the interpreter (`cat <<EOF | node`), and an
-  inline program after a variable assignment (`X=1 node -e ...`). In
+  or a quote, a program piped to the interpreter (`cat <<EOF | node`), an
+  inline program after a variable assignment or a redirection (`X=1 node -e ...`,
+  `2>/dev/null node -e ...`; see #213), a CRLF line where the quoted delimiter is
+  followed by more than the carriage return (`node <<'EOF' > out.txt`), mixed
+  line endings, and a written file run by a script that only receives its name
+  (`bash run.sh notes.txt`) or by an earlier function or loop. In
   JavaScript a method named like an `fs` write call on another object
   (`store.unlink(".git")`) is blocked. So do these forms: `gtar`/`bsdtar`,
   `tar -x`/`unzip` without an extraction directory after `cd .git`, operands
