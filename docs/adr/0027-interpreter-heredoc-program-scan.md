@@ -200,9 +200,15 @@ function is not a specifier: `fs.readFileSync('../../tools/x')` in the same body
 is still resolved from the working directory and stays blocked, and so does any
 other literal. When the script is written to a dynamic target (`cat > "$F"`),
 when the interpreter runs another file, or when any other refusing form applies,
-the verdict is the one of the line without this change. The resolution stays
-lexical, like every other check of the guard: a script folder reached through a
-symbolic link is not traced. A consequence of the new base folder is that a
+the verdict is the one of the line without this change. Node resolves the
+specifier from the real path of the script, so when a folder between the
+working directory and the written file — the written file itself included — is
+a symbolic link on disk, or when its state cannot be read for a reason other
+than "it does not exist", the present rule stays and the specifiers are
+resolved from the working directory. A folder that does not exist yet (created
+by `mkdir -p` on the same line) is not a link, and the working directory itself
+may be reached through a link, so only what is below it is examined. A
+consequence of the new base folder is that a
 specifier resolving inside the project's own VCS metadata directory (importing
 `.git/config.mjs` from the written script) is now allowed as a read, like
 `cat .git/config`; on the previous behaviour it was blocked only because of the
@@ -316,7 +322,13 @@ also with `2>&1`, `2>/dev/null` and a `>` output redirect on the runner, with
 paths, and the kept blocks for specifiers that leave the project, `fs` paths, a
 specifier inside a string or a comment, `myrequire`, `obj.require`, a
 backtick-imported or runtime-built specifier, a dynamic written path (`"$F"`),
-a top-level `../` specifier and a Python heredoc. They cover captured subshell output, written scripts run later,
+a top-level `../` specifier and a Python heredoc. With real folders and links
+created by the tests it covers the symbolic-link rule: a linked script folder,
+a written file that already is a link, a folder that does not exist yet, and
+the matching real-folder controls, each against a specifier that resolves
+outside the working directory under the present rule. They cover the literal
+checks of the specifier scan on its uncertain path and the postfix `++`/`--`
+before an import. They cover captured subshell output, written scripts run later,
 descriptor duplication, `exec`, quoted operators and literals starting with a
 file command. They cover every interpreter heredoc form with options and
 wrappers, blocked literal bodies, unrelated and receiving executors, multiple

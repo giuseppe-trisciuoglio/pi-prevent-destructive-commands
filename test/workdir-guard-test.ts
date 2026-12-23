@@ -7,6 +7,8 @@ import { type CheckResult } from "../src/rules/types";
 import { joinedProgramOutsideRoot } from "../src/rules/program-operands";
 import { performance } from "node:perf_hooks";
 import { hasLinearScaling } from "./helpers";
+import { mkdirSync, rmSync, symlinkSync } from "node:fs";
+import { join } from "node:path";
 
 const CWD = "/home/user/projects/demo";
 
@@ -2306,6 +2308,42 @@ case_(writtenScriptTo("probe.mjs", "import { x } from '../outside.mjs';", "node 
 case_(heredocWrittenProbe("import { x } from './sib.mjs';\nimport helper from '../helpers/h.mjs';", "node tmp/work/probe.mjs"), false, "specifiers inside the project folder stay allowed");
 case_(`cat > tmp/work/probe.py <<'EOF'\nimport os\nos.system('rm -rf /etc')\nEOF\npython3 tmp/work/probe.py`, true, "a Python heredoc keeps the shell analysis");
 case_(`node --input-type=module <<'EOF'\nimport x from '../../../outside/s.mjs';\nconsole.log(x)\nEOF`, true, "a stdin program keeps resolving specifiers from the working directory");
+case_(writtenScriptTo("tmp/work/probe.mjs", "const p = i++ / 2;\nimport { launch } from '../../tools/play.mjs';", "node tmp/work/probe.mjs"), false, "a postfix increment before the import keeps the specifier resolution");
+case_(writtenScriptTo("tmp/work/probe.mjs", "const p = i-- / 2;\nimport { launch } from '../../tools/play.mjs';", "node tmp/work/probe.mjs"), false, "a postfix decrement before the import keeps the specifier resolution");
+case_(writtenScriptTo("tmp/work/probe.mjs", "const re = /re;\nrequire('../../../outside/u.mjs');", "node tmp/work/probe.mjs"), true, "an unreadable import shape keeps every literal checked");
+
+const linkBase = join(process.cwd(), ".tmp-workdir-guard-161");
+rmSync(linkBase, { recursive: true, force: true });
+const project = join(linkBase, "project");
+const outside = join(linkBase, "outside");
+mkdirSync(join(project, "real"), { recursive: true });
+mkdirSync(outside, { recursive: true });
+symlinkSync(outside, join(project, "link"), "dir");
+symlinkSync(join(outside, "x.mjs"), join(project, "dup.mjs"), "file");
+const runInProject = (command: string) => checkCommandWorkdir(command, project);
+let linkChecksPassed = 0;
+let linkChecksFailed = 0;
+const linkCase = (command: string, expectBlocked: boolean, note: string) => {
+	const blocked = runInProject(command).dangerous;
+	const ok = blocked === expectBlocked;
+	if (ok) linkChecksPassed++;
+	else linkChecksFailed++;
+	console.log(`${ok ? "PASS" : "FAIL"} ${note}`);
+	if (!ok) console.error(`  ${command}\n  expected blocked=${expectBlocked}, got blocked=${blocked}`);
+};
+linkCase("cat > real/p.mjs <<'EOF'\nimport { launch } from '../tools/play.mjs';\nEOF\nnode real/p.mjs", false, "a real folder below the working directory keeps the specifier resolution");
+linkCase("mkdir -p fresh; cat > fresh/p.mjs <<'EOF'\nimport { launch } from '../tools/play.mjs';\nEOF\nnode fresh/p.mjs", false, "a folder that does not exist yet is not a link");
+linkCase("cat > link/p.mjs <<'EOF'\nimport { x } from '../x.mjs';\nEOF\nnode link/p.mjs", true, "a script folder that is a symbolic link keeps the present verdict");
+linkCase("cat > link/p.mjs <<'EOF'\nimport { x } from '../../tools/play.mjs';\nEOF\nnode link/p.mjs", true, "a specifier through a linked folder resolving outside stays blocked");
+linkCase("cat > dup.mjs <<'EOF'\nimport { x } from '../../tools/play.mjs';\nEOF\nnode dup.mjs", true, "a written file that already is a symbolic link keeps the present verdict");
+linkCase("cat > plain.mjs <<'EOF'\nimport { x } from './tools/play.mjs';\nEOF\nnode plain.mjs", false, "a plain top-level written file keeps the specifier resolution");
+const mainVerdictForLinkSpecifier = checkPathInsideWorkdir("../x.mjs", project, project, "read").dangerous;
+if (mainVerdictForLinkSpecifier) linkChecksPassed++;
+else linkChecksFailed++;
+console.log(`${mainVerdictForLinkSpecifier ? "PASS" : "FAIL"} the linked-folder specifier resolves outside the working directory under the present rule`);
+rmSync(linkBase, { recursive: true, force: true });
+passed += linkChecksPassed;
+failed += linkChecksFailed;
 for (const execute of ["bash f.sh", "./f.sh", "node f.sh", "bash < f.sh"]) {
 	case_(`cat > f.mjs <<'EOF'
 const a = 7 / 2;

@@ -1183,6 +1183,11 @@ function scanCodeAt(program: string, start: number, stop: string | null, out: Mo
 			previous = program[j - 1]!;
 			continue;
 		}
+		if ((character === "+" || character === "-") && expressionEnds && program[i + 1] === character) {
+			i += 2;
+			previous = character;
+			continue;
+		}
 		if (character === "{" && stop !== null) braceDepth++;
 		if (character === "}" && stop !== null && braceDepth > 0) braceDepth--;
 		i++;
@@ -1201,18 +1206,18 @@ export function simpleProgramLiterals(program: string, language: "js" | "python"
 	if (SHELL_ANALYSIS_TRIGGERS.some((trigger) => trigger.test(program))) return null;
 	if (language === "js" && (JS_COMMENT_QUOTE.test(program) || JS_NESTED_TEMPLATE.test(program))) return null;
 	const specifierTokens = language === "js" ? relativeModuleSpecifiers(program) : [];
-	if (specifierTokens === null) {
-		const literals = extractProgramLiterals(program, language);
-		return literals === null ? null : { literals, specifiers: [] };
-	}
 	let masked = program;
-	for (const token of [...specifierTokens].reverse()) {
-		masked = masked.slice(0, token.start) + " ".repeat(token.end - token.start) + masked.slice(token.end);
+	const specifiers: string[] = [];
+	if (specifierTokens !== null) {
+		for (const token of [...specifierTokens].reverse()) {
+			masked = masked.slice(0, token.start) + " ".repeat(token.end - token.start) + masked.slice(token.end);
+		}
+		for (const token of specifierTokens) specifiers.push(token.value);
 	}
 	const literals = extractProgramLiterals(masked, language);
 	if (literals === null) return null;
 	if (literals.some((literal) => URL_WITH_OUTSIDE_PATH.test(literal))) return null;
 	const changesDirectory = literals.some((literal) => literal.split("\n").some((line) => RUNS_CD.test(line.trim())));
 	if (changesDirectory) return null;
-	return { literals, specifiers: specifierTokens.map((token) => token.value) };
+	return { literals, specifiers };
 }
