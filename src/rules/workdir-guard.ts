@@ -40,6 +40,7 @@ import { hasBraceList, hasGlobMagic, hasShellVariable } from "./glob";
 import { hasUncertainOperators, isExpandableToken, isGluedToPrevious, isShellOperator, joinedWord, resetExpandableTokens, sliceTokens } from "../tokenizer";
 import { classifyProgramOperands, extractProgramLiterals, isClassifiedToolCommand, interpreterLanguage, RUNS_CD, type ProgramLanguage } from "./program-operands";
 import { collectSqlInlineInputs } from "./data-store";
+import { collectWrittenOperands } from "./write-operands";
 import { isAbsolute } from "node:path";
 import { COMMAND_SEPARATORS } from "../token-segments";
 import {
@@ -1614,6 +1615,11 @@ function checkCommandTokens(
 	const programIndices = new Map<number, ProgramLanguage>();
 	const sqlInlineIndices = new Map<number, { client: string; text: string }>();
 	const sqlInlineClients = new Set<number>();
+	const writtenOperands = collectWrittenOperands(
+		tokens,
+		(words, target) => commandHeadAt(words, target, xargsDelegate),
+		findPlaceholderCandidates,
+	);
 	const cursor = createCommandTokenCursor<CwdState<string>>(tokens, initialCwdState(cwd));
 	/** Every directory a `cd`/`pushd` of this command line may have moved to: where `popd` can return. */
 	let visited: readonly string[] = [cwd];
@@ -1667,6 +1673,11 @@ function checkCommandTokens(
 			);
 		const checkNested = (command: string, runsSubstitutions = true): CheckResult =>
 			forEachCwd((candidate) => checkCommandWorkdir(command, candidate, depth + 1, runsSubstitutions));
+
+		for (const path of writtenOperands.get(i) ?? []) {
+			const result = checkPath(path, "write");
+			if (result.dangerous && !checkPath(path, "read").dangerous) return result;
+		}
 
 		if (token === "find") {
 			const { roots, placeholderIndices } = findPlaceholderCandidates(tokens, i);
