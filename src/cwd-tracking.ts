@@ -37,7 +37,7 @@ function union<T>(a: readonly T[], b: readonly T[]): readonly T[] {
 const REDIRECT_OPERATORS: ReadonlySet<string> = new Set([">", "<", ">>", "<<", "2>", "2>>"]);
 
 /** Whether `tokens[index]` separates commands; the `&` of `2>&1` and `&>` does not. */
-function isControlOperator(tokens: readonly string[], index: number): boolean {
+export function isControlOperator(tokens: readonly string[], index: number): boolean {
 	const token = tokens[index]!;
 	if (!COMMAND_SEPARATORS.has(token) || !isShellOperator(tokens, index)) return false;
 	if (token === "&") {
@@ -105,12 +105,66 @@ function startsOf(tokens: readonly string[]): readonly number[] | undefined {
 	return tokenSource(tokens)?.starts;
 }
 
+const redirectTargetWords = new WeakMap<object, Uint8Array>();
+
 function isRedirectTargetWord(tokens: readonly string[], index: number): boolean {
-	const scan = scannedWords(tokens);
-	const start = startsOf(tokens)?.[index];
-	if (scan === null || start === undefined) return false;
-	if (scan.wordIndexByCharacter[start] !== -1) return false;
-	return scan.commandNumberByCharacter[start] === scan.commandNumberByCharacter[startsOf(tokens)![index]!];
+	const source = tokenSource(tokens);
+	if (source === undefined) return false;
+	let marks = redirectTargetWords.get(source);
+	if (marks === undefined) {
+		marks = new Uint8Array(tokens.length);
+		redirectTargetWords.set(source, marks);
+		const scan = scannedWords(tokens);
+		if (scan !== null) {
+			const starts = source.starts;
+			let segmentStart = 0;
+			let segmentHasWord = false;
+			let seenOperator = false;
+			let pending: number[] = [];
+			const flushPending = (value: number) => {
+				for (const p of pending) marks![p] = value;
+				pending = [];
+			};
+			for (let k = 0; k < tokens.length; k++) {
+				const start = starts[k];
+				if (start === undefined) continue;
+				const cmd = scan.commandNumberByCharacter[start];
+				const token = tokens[k]!;
+				const isWord = scan.wordIndexByCharacter[start] !== -1;
+				if (k === segmentStart || cmd !== scan.commandNumberByCharacter[starts[segmentStart]!]) {
+					segmentStart = k;
+					segmentHasWord = false;
+					seenOperator = false;
+					flushPending(0);
+				}
+				if (isWord) {
+					if (segmentHasWord || !seenOperator) flushPending(0);
+					else flushPending(1);
+					segmentHasWord = true;
+					seenOperator = false;
+					continue;
+				}
+				if ((token === "&" || token === "|") && !isEscapedOrQuotedOperator(tokens, k)) {
+					if (isRedirectOperatorWord(tokens, k - 1) && gluedToPrevious(tokens, k)) continue;
+					if (isRedirectOperatorWord(tokens, k + 1) && isGluedToNext(tokens, k)) continue;
+				}
+				if (isRedirectOperatorWord(tokens, k)) {
+					seenOperator = true;
+					continue;
+				}
+				if (isShellOperator(tokens, k)) {
+					flushPending(segmentHasWord && seenOperator ? 1 : 0);
+					segmentStart = k;
+					segmentHasWord = false;
+					seenOperator = false;
+					continue;
+				}
+				pending.push(k);
+			}
+			flushPending(segmentHasWord && seenOperator ? 1 : 0);
+		}
+	}
+	return marks[index] === 1;
 }
 
 function isGluedToNext(tokens: readonly string[], index: number): boolean {
@@ -124,12 +178,11 @@ function isRedirectOperatorWord(tokens: readonly string[], index: number): boole
 	return REDIRECT_OPERATOR_WORDS.has(tokens[index] ?? "") && !isEscapedOrQuotedOperator(tokens, index);
 }
 
-function isRedirectMiddleMark(tokens: readonly string[], index: number): boolean {
-	const token = tokens[index];
-	if ((token !== "&" && token !== "|") || isEscapedOrQuotedOperator(tokens, index)) return false;
-	const before = isRedirectOperatorWord(tokens, index - 1) && isGluedToPrevious(tokens, index);
-	const after = isRedirectOperatorWord(tokens, index + 1) && isGluedToNext(tokens, index);
-	return before || after;
+function gluedToPrevious(tokens: readonly string[], index: number): boolean {
+	const starts = startsOf(tokens);
+	const start = starts?.[index];
+	const prev = starts?.[index - 1];
+	return start !== undefined && prev !== undefined && prev + tokens[index - 1]!.length === start;
 }
 
 /**
@@ -137,23 +190,58 @@ function isRedirectMiddleMark(tokens: readonly string[], index: number): boolean
  * preceded only by keywords, wrappers and variable assignments. An argument
  * that merely reads `cd` (`echo cd a/b`) is not.
  */
-export function isCommandPosition(tokens: readonly string[], index: number, prefixes: ReadonlySet<string> = COMMAND_PREFIX_WORDS): boolean {
-	for (let i = index - 1; i >= 0; i--) {
+const PREVIOUS_DECISIVE = new WeakMap<object, Int32Array>();
+
+function previousDecisiveDefault(tokens: readonly string[]): Int32Array {
+	const source: object = tokenSource(tokens) ?? tokens;
+	{
+		const cached = PREVIOUS_DECISIVE.get(source);
+		if (cached !== undefined) return cached;
+	}
+	const result = new Int32Array(tokens.length).fill(-1);
+	let current = -1;
+	for (let i = 0; i < tokens.length; i++) {
+		result[i] = current;
 		const token = tokens[i]!;
-		if (isShellOperator(tokens, i)) {
-			if (isRedirectOperatorWord(tokens, i) || isRedirectMiddleMark(tokens, i)) continue;
-			return true;
-		}
 		if (isRedirectTargetWord(tokens, i)) continue;
-		if (prefixes.has(token)) continue;
-		if (ASSIGNMENT.test(token)) {
-			// The value of `VAR='a b'` is a separate token glued to `VAR=`.
+		if (isShellOperator(tokens, i)) {
+			if (isRedirectOperatorWord(tokens, i)) continue;
+			if (token === "&" && isRedirectOperatorWord(tokens, i - 1) && gluedToPrevious(tokens, i)) continue;
+			if (token === "&" && tokens[i + 1] === ">" && isGluedToNext(tokens, i)) continue;
+			current = i;
 			continue;
 		}
+		if (COMMAND_PREFIX_WORDS.has(token)) continue;
+		if (ASSIGNMENT.test(token)) continue;
 		if (i > 0 && ASSIGNMENT.test(tokens[i - 1]!) && tokens[i - 1]!.endsWith("=")) continue;
-		return false;
+		current = i;
 	}
-	return true;
+	PREVIOUS_DECISIVE.set(source, result);
+	return result;
+}
+
+export function isCommandPosition(tokens: readonly string[], index: number, prefixes: ReadonlySet<string> = COMMAND_PREFIX_WORDS): boolean {
+	if (prefixes !== COMMAND_PREFIX_WORDS) {
+		for (let i = index - 1; i >= 0; i--) {
+			const token = tokens[i]!;
+			if (isRedirectTargetWord(tokens, i)) continue;
+			if (isShellOperator(tokens, i)) {
+				if (isRedirectOperatorWord(tokens, i)) continue;
+				if (tokens[i] === "&" && isRedirectOperatorWord(tokens, i - 1) && gluedToPrevious(tokens, i)) continue;
+				if (tokens[i] === "&" && tokens[i + 1] === ">" && isGluedToNext(tokens, i)) continue;
+				return true;
+			}
+			if (prefixes.has(token)) continue;
+			if (ASSIGNMENT.test(token)) continue;
+			if (i > 0 && ASSIGNMENT.test(tokens[i - 1]!) && tokens[i - 1]!.endsWith("=")) continue;
+			return false;
+		}
+		return true;
+	}
+	const decisive = previousDecisiveDefault(tokens)[index]!;
+	if (decisive === -1) return true;
+	const token = tokens[decisive]!;
+	return isShellOperator(tokens, decisive) && !isRedirectOperatorWord(tokens, decisive);
 }
 
 /**

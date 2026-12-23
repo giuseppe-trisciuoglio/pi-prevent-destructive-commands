@@ -5,7 +5,7 @@
  */
 
 import { GH_DESTRUCTIVE_SUBCOMMANDS } from "../config";
-import { collectPositionalParts, matchLongestSubcommand } from "./args";
+import { candidateSubcommandParts, matchLongestSubcommand, subcommandSegmentEnd, type SubcommandCandidate } from "./args";
 import {
 	findDestructiveMutation,
 	isGraphqlEndpoint,
@@ -24,7 +24,9 @@ const GH_SHORT_VALUE_LETTERS = "XHfFqtp";
 const GH_FIELD_FLAGS: ReadonlySet<string> = new Set(["-f", "--raw-field", "-F", "--field"]);
 
 /** `gh` global/persistent options that take a separate value (`-R owner/repo`). */
-const GH_GLOBAL_VALUE_FLAGS: ReadonlySet<string> = new Set(["-R", "--repo"]);
+const GH_GLOBAL_VALUE_FLAGS: ReadonlySet<string> = new Set(["-R", "--repo", "--hostname"]);
+
+const GH_GLOBAL_SHORT_VALUE_LETTERS = "R";
 
 /** `gh pr close` options that take a separate value. */
 const GH_PR_CLOSE_VALUE_FLAGS: ReadonlySet<string> = new Set(["-R", "--repo", "-c", "--comment"]);
@@ -75,6 +77,10 @@ function prCloseDeletesBranch(tokens: readonly string[], start: number, end: num
 		}
 	}
 	return false;
+}
+
+function prCloseCandidateDeletesBranch(tokens: readonly string[], candidate: SubcommandCandidate, end: number): boolean {
+	return prCloseDeletesBranch(tokens, candidate.start, end) || prCloseDeletesBranch(tokens, candidate.firstEnd, end);
 }
 
 /** Whether a GraphQL query text cannot be inspected statically. */
@@ -207,7 +213,8 @@ function checkGhGraphql(tokens: readonly string[], start: number, end: number, c
  * @param cwd Directory GraphQL payload files resolve against.
  */
 export function checkGh(tokens: string[], i: number, cwd: string = process.cwd()): CheckResult {
-	const end = segmentEnd(tokens, i + 1);
+	const end = Math.max(segmentEnd(tokens, i + 1), subcommandSegmentEnd(tokens, i + 1));
+	const candidates = candidateSubcommandParts(tokens, i + 1, end, 2, GH_GLOBAL_VALUE_FLAGS, GH_GLOBAL_SHORT_VALUE_LETTERS, new Set([...GH_DESTRUCTIVE_SUBCOMMANDS, "api", "pr close"]));
 	for (let j = i + 1; j < end; j++) {
 		const value = ghMethodValue(tokens, j, end);
 		if (value === undefined) continue;
@@ -215,24 +222,27 @@ export function checkGh(tokens: string[], i: number, cwd: string = process.cwd()
 		if (reason !== null) return block(`destructive GitHub CLI operation: gh api with ${reason}`);
 	}
 
-	if (tokens[i + 1] === "api") {
-		const r = checkGhGraphql(tokens, i + 2, end, cwd);
+	if (candidates.some((candidate) => candidate.parts[0] === "api")) {
+		const apiCandidate = candidates.find((candidate) => candidate.parts[0] === "api")!;
+		const r = checkGhGraphql(tokens, apiCandidate.firstEnd, end, cwd);
 		if (r.dangerous) return r;
 	}
 
 	// `gh pr close --delete-branch`: the PR is not merged, so deleting its head
 	// branch can make commits unreachable. `gh pr merge -d` stays allowed: the
 	// merged branch is reachable from the base.
-	const [noun, verb] = ghPositionals(tokens, i + 1, end, 2);
-	if (noun === "pr" && verb === "close" && prCloseDeletesBranch(tokens, i + 1, end)) {
+	const hasPrClose = candidates.some(
+		(candidate) => candidate.parts[0] === "pr" && candidate.parts[1] === "close" && prCloseCandidateDeletesBranch(tokens, candidate, end),
+	);
+	if (hasPrClose) {
 		return block(
 			"destructive GitHub CLI operation: gh pr close --delete-branch deletes the head branch of an unmerged PR (its commits may become unreachable) — run gh pr close without -d/--delete-branch and keep or archive the branch",
 		);
 	}
 
-	// `gh <noun> <verb>`: match the longest known destructive subcommand pair.
-	const parts = collectPositionalParts(tokens, i + 1, 2);
-	const sub = matchLongestSubcommand(parts, GH_DESTRUCTIVE_SUBCOMMANDS);
-	if (sub !== null) return block(`destructive GitHub CLI operation: gh ${sub}`);
+	for (const candidate of candidates) {
+		const sub = matchLongestSubcommand(candidate.parts, GH_DESTRUCTIVE_SUBCOMMANDS);
+		if (sub !== null) return block(`destructive GitHub CLI operation: gh ${sub}`);
+	}
 	return SAFE;
 }

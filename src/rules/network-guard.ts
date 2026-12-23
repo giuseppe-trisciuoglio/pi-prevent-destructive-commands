@@ -380,19 +380,6 @@ export function isCommandPosition(tokens: readonly string[], i: number): boolean
 	return true;
 }
 
-function substitutionEnd(tokens: readonly string[], open: number): number {
-	let depth = 0;
-	for (let k = open; k < tokens.length; k++) {
-		if (isEscapedOrQuotedOperator(tokens, k)) continue;
-		if (tokens[k] === "(") depth++;
-		else if (tokens[k] === ")") {
-			depth--;
-			if (depth === 0) return k;
-		}
-	}
-	return tokens.length;
-}
-
 function substitutionWordEnd(tokens: readonly string[], dollar: number): number {
 	const source = tokenSource(tokens);
 	const start = source?.starts[dollar];
@@ -413,16 +400,34 @@ function clientArguments(tokens: readonly string[], start: number): string[] {
 			const token = tokens[j]!;
 			stop = j + 1;
 			if (token === "1" && tokens[j + 1] === ">" && isRedirectOperator(tokens, j + 1)) continue;
+			if (token.endsWith("$") && tokens[j + 1] === "(" && !isEscapedOrQuotedOperator(tokens, j + 1)) {
+				const last = substitutionWordEnd(tokens, j);
+				args.push(tokens.slice(j, last + 1).join(""));
+				stop = last + 1;
+				break;
+			}
+			if ((token === "<" || token === ">") && tokens[j + 1] === "(" && !isEscapedOrQuotedOperator(tokens, j + 1)) {
+				const last = substitutionWordEnd(tokens, j);
+				args.push(tokens.slice(j, last + 1).join(""));
+				stop = last + 1;
+				break;
+			}
 			args.push(token);
 		}
-		const dollar = args.length > 0 && args[args.length - 1] === "$" && tokens[stop - 1] === "$"
-			&& !isEscapedOrQuotedOperator(tokens, stop - 1) ? args.length - 1 : -1;
-		if (dollar === -1 || tokens[stop] !== "(" || isEscapedOrQuotedOperator(tokens, stop)) break;
-		const last = substitutionWordEnd(tokens, stop - 1);
-		args[dollar] = tokens.slice(stop - 1, last + 1).join("");
-		from = last + 1;
+		if (stop <= from) return args;
+		if (stop >= tokens.length) return args;
+		from = stop;
 	}
 	return args;
+}
+
+export function networkClientName(word: string): string | null {
+	if (TARGET_PARSERS.has(word)) return word;
+	if (word.startsWith("~/") || word.startsWith("/") || word.startsWith("./") || word.startsWith("../") || /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+$/.test(word)) {
+		const base = word.slice(word.lastIndexOf("/") + 1);
+		return TARGET_PARSERS.has(base) ? base : null;
+	}
+	return null;
 }
 
 /** Block reason suffix shared by every network guard result. */
@@ -437,16 +442,17 @@ const AUTHORIZE_HINT = "network access to external hosts is not authorized for t
 export function checkNetworkAccess(tokens: string[], i: number): CheckResult {
 	if (!isCommandPosition(tokens, i)) return SAFE;
 	const client = tokens[i]!;
+	const name = networkClientName(client);
+	if (name === null) return SAFE;
 	const args = clientArguments(tokens, i + 1);
-	const parser = TARGET_PARSERS.get(client);
-	if (parser === undefined) return SAFE;
+	const parser = TARGET_PARSERS.get(name)!;
 	const { hosts, opaque } = parser(args);
 	if (opaque !== null) return block(`${opaque}; ${AUTHORIZE_HINT}`);
 
 	for (const value of hosts) {
 		const result = classifyTarget(value);
 		if (result.kind === "external") {
-			const action = REMOTE_ACCESS_CLIENTS.has(client) ? "connection" : "request";
+			const action = REMOTE_ACCESS_CLIENTS.has(name) ? "connection" : "request";
 			return block(`${client} ${action} to external host ${JSON.stringify(result.host)}: ${AUTHORIZE_HINT}`);
 		}
 		if (result.kind === "unresolvable") {

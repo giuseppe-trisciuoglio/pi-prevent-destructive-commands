@@ -50,7 +50,7 @@ import { checkFileReading } from "./rules/file-reading";
 import { checkGh } from "./rules/gh";
 import { checkGit } from "./rules/git";
 import { checkHttpClient } from "./rules/http-client";
-import { NETWORK_GUARD_CLIENTS, checkNetworkAccess } from "./rules/network-guard";
+import { NETWORK_GUARD_CLIENTS, checkNetworkAccess, networkClientName } from "./rules/network-guard";
 import { checkPathSensitive, scanDeleteExpansions } from "./rules/path-sensitive";
 import { checkCloud } from "./rules/cloud";
 import { checkRegistry } from "./rules/registry";
@@ -534,7 +534,7 @@ export function checkTokens(
 		}
 
 		if (SQL_CLIENT_COMMANDS.has(token)) {
-			const r = forEachCwd((candidate) => checkSqlClient(tokens, i, candidate));
+			const r = forEachCwd((candidate) => checkSqlClient(tokens, i, candidate, depth > 0));
 			if (r.dangerous) return r;
 			continue;
 		}
@@ -543,7 +543,7 @@ export function checkTokens(
 		// ssh/scp/sftp/rsync to non-loopback hosts need the user's per-project
 		// authorization. Not a `continue`: the GitHub API
 		// check below still applies when the guard is disabled.
-		if (options.networkGuardEnabled !== false && NETWORK_GUARD_CLIENTS.has(token)) {
+		if (options.networkGuardEnabled !== false && (NETWORK_GUARD_CLIENTS.has(token) || networkClientName(token) !== null)) {
 			const r = checkNetworkAccess(tokens, i);
 			if (r.dangerous) return r;
 		}
