@@ -31,16 +31,11 @@ function skipBalancedParentheses(tokens: readonly string[], openIndex: number): 
 }
 
 function scannedRedirectionTargetEnd(tokens: readonly string[], index: number): number | null {
-	const source = tokenSource(tokens);
-	if (source === undefined) return null;
+	const scanned = shellWordsScan(tokens);
+	if (scanned === null) return null;
+	const { source, scan } = scanned;
 	const start = source.starts[index];
 	if (start === undefined) return null;
-	let scan = scannedShellWords.get(source);
-	if (scan === undefined) {
-		scan = scanShellWords(source.text);
-		scannedShellWords.set(source, scan);
-	}
-	if (scan === null) return null;
 	if (scan.wordIndexByCharacter[start] !== -1) return null;
 	const command = scan.commandNumberByCharacter[start];
 	let end = index;
@@ -145,6 +140,7 @@ export function matchLongestSubcommand(parts: string[], table: ReadonlySet<strin
 }
 
 function shellWordsScan(tokens: readonly string[]) {
+
 	const source = tokenSource(tokens);
 	if (source === undefined) return null;
 	let scan = scannedShellWords.get(source);
@@ -156,25 +152,31 @@ function shellWordsScan(tokens: readonly string[]) {
 }
 
 function shellWordEnd(tokens: readonly string[], index: number, end: number): number {
-	const source = tokenSource(tokens);
-	const start = source?.starts[index];
-	if (source !== undefined && start !== undefined) {
-		let scan = scannedShellWords.get(source);
-		if (scan === undefined) {
-			scan = scanShellWords(source.text);
-			scannedShellWords.set(source, scan);
-		}
-		if (scan !== null) {
-			const wordIndex = scan.wordIndexByCharacter[start];
-			if (wordIndex !== -1) {
-				const wordEnd = scan.words[wordIndex]!.end;
-				let next = index + 1;
-				while (next < end && source.starts[next] !== undefined && source.starts[next]! < wordEnd) next++;
-				return next;
-			}
+	const scanned = shellWordsScan(tokens);
+	const start = scanned?.source.starts[index];
+	if (scanned !== null && start !== undefined) {
+		const wordIndex = scanned.scan.wordIndexByCharacter[start];
+		if (wordIndex !== -1) {
+			const wordEnd = scanned.scan.words[wordIndex]!.end;
+			let next = index + 1;
+			while (next < end && scanned.source.starts[next] !== undefined && scanned.source.starts[next]! < wordEnd) next++;
+			return next;
 		}
 	}
 	return Math.min(joinedWord(tokens, index).end, end);
+}
+
+export function subcommandSegmentEnd(tokens: readonly string[], start: number): number {
+	const scanned = shellWordsScan(tokens);
+	if (scanned === null) return tokens.length;
+	const startCharacter = scanned.source.starts[start];
+	if (startCharacter === undefined) return tokens.length;
+	const command = scanned.scan.commandNumberByCharacter[startCharacter];
+	for (let j = start; j < tokens.length; j++) {
+		const character = scanned.source.starts[j];
+		if (character !== undefined && scanned.scan.commandNumberByCharacter[character] !== command) return j;
+	}
+	return tokens.length;
 }
 
 function isBoundaryToken(tokens: readonly string[], index: number, end: number): boolean {
@@ -189,46 +191,16 @@ export interface SubcommandCandidate {
 	parts: string[];
 }
 
-function skipOptionsForValue(
-	tokens: readonly string[],
-	valueStart: number,
-	end: number,
-	valueOptions: ReadonlySet<string>,
-	shortValueLetters: string,
-): number {
-	const scanned = shellWordsScan(tokens);
-	let j = valueStart;
+function skipOneValueWord(tokens: readonly string[], start: number, end: number): number {
+	let j = start;
 	while (j < end) {
 		const token = tokens[j]!;
 		if (REDIRECTIONS.has(token) && !isEscapedOrQuotedOperator(tokens, j)) {
 			j = Math.min(skipRedirectionTarget(tokens, j + 1), end);
 			continue;
 		}
-		if (SHELL_OPERATORS.has(token) && !isEscapedOrQuotedOperator(tokens, j)) {
-			break;
-		}
-		const wordEnd = shellWordEnd(tokens, j, end);
-		const word = tokens.slice(j, wordEnd).join("");
-		if (word !== "--" && word.startsWith("-") && word !== "-") {
-			if (valueOptions.has(word) || (!word.startsWith("--") && /^-[A-Za-z][^=-]*$/.test(word) && word.length === 2 && shortValueLetters.includes(word[1]!))) {
-				j = wordEnd;
-				continue;
-			}
-			if (word.includes("=")) {
-				j = wordEnd;
-				continue;
-			}
-			const following = Math.min(wordEnd, end);
-			if (scanned !== null) {
-				const followingStart = scanned.source.starts[following];
-				if (followingStart !== undefined && scanned.scan.wordIndexByCharacter[followingStart] === -1) {
-					j = Math.min(skipRedirectionTarget(tokens, following), end);
-					continue;
-				}
-			}
-			return following;
-		}
-		return Math.min(wordEnd, end);
+		if (SHELL_OPERATORS.has(token) && !isEscapedOrQuotedOperator(tokens, j)) return j;
+		return shellWordEnd(tokens, j, end);
 	}
 	return j;
 }
@@ -241,13 +213,9 @@ export function candidateSubcommandParts(
 	valueOptions: ReadonlySet<string>,
 	shortValueLetters = "",
 ): SubcommandCandidate[] {
-	const starts = new Set<number>();
-	const pending: number[] = [start];
-	const seen = new Set<number>();
-	while (pending.length > 0) {
-		let j = pending.pop()!;
-		if (seen.has(j)) continue;
-		seen.add(j);
+	const paths: { parts: string[]; starts: number[] }[] = [];
+	const collect = (from: number, stagesLeft: number, prefix: string[], starts: number[]): void => {
+		let j = from;
 		while (j < end) {
 			const token = tokens[j]!;
 			if (REDIRECTIONS.has(token) && !isEscapedOrQuotedOperator(tokens, j)) {
@@ -258,7 +226,16 @@ export function candidateSubcommandParts(
 			const wordEnd = shellWordEnd(tokens, j, end);
 			const word = tokens.slice(j, wordEnd).join("");
 			if (word === "--") {
-				starts.add(Math.min(wordEnd, end));
+				const next = Math.min(wordEnd, end);
+				if (next < end && stagesLeft > 0) {
+					const followingEnd = shellWordEnd(tokens, next, end);
+					const following = tokens.slice(next, followingEnd).join("");
+					if (!following.startsWith("-")) {
+						if (stagesLeft === 1) paths.push({ parts: [...prefix, following], starts: [...starts, next] });
+						else collect(followingEnd, stagesLeft - 1, [...prefix, following], [...starts, next]);
+						return;
+					}
+				}
 				break;
 			}
 			if (word.startsWith("-") && word !== "-") {
@@ -269,43 +246,37 @@ export function candidateSubcommandParts(
 				const shortLetter = !word.startsWith("--") && /^-[A-Za-z]/.test(word) ? word[1]! : "";
 				const knownShort = shortLetter !== "" && shortValueLetters.includes(shortLetter);
 				if (valueOptions.has(word) || (knownShort && word.length === 2)) {
-					j = isBoundaryToken(tokens, wordEnd, end) ? wordEnd : skipOptionsForValue(tokens, wordEnd, end, valueOptions, shortValueLetters);
+					j = skipOneValueWord(tokens, wordEnd, end);
 					continue;
 				}
 				if (knownShort && word.length > 2) {
 					j = wordEnd;
 					continue;
 				}
-				pending.push(wordEnd);
-				pending.push(isBoundaryToken(tokens, wordEnd, end) ? wordEnd : skipOptionsForValue(tokens, wordEnd, end, valueOptions, shortValueLetters));
-				break;
+				collect(wordEnd, stagesLeft, [...prefix], [...starts]);
+				collect(skipOneValueWord(tokens, wordEnd, end), stagesLeft, [...prefix], [...starts]);
+				return;
 			}
-			starts.add(j);
-			break;
+			if (stagesLeft <= 0) break;
+			if (stagesLeft === 1) {
+				paths.push({ parts: [...prefix, word], starts: [...starts, j] });
+				return;
+			}
+			collect(wordEnd, stagesLeft - 1, [...prefix, word], [...starts, j]);
+			return;
 		}
-	}
+		if (prefix.length > 0) paths.push({ parts: [...prefix], starts: [...starts] });
+	};
+	collect(start, max, [], []);
 	const candidates: SubcommandCandidate[] = [];
-	for (const candidateStart of starts) {
-		const parts: string[] = [];
-		let firstEnd = candidateStart;
-		let j = candidateStart;
-		while (j < end && parts.length < max) {
-			const token = tokens[j]!;
-			if (REDIRECTIONS.has(token) && !isEscapedOrQuotedOperator(tokens, j)) {
-				j = Math.min(skipRedirectionTarget(tokens, j + 1), end);
-				continue;
-			}
-			if (SHELL_OPERATORS.has(token) && !isEscapedOrQuotedOperator(tokens, j)) break;
-			const wordEnd = shellWordEnd(tokens, j, end);
-			const word = tokens.slice(j, wordEnd).join("");
-			if (word.startsWith("-")) break;
-			if (parts.length === 0 && isBoundaryToken(tokens, j, end) && tokens[j] === "--") break;
-			if (parts.length === 0 && SHELL_OPERATORS.has(token)) break;
-			parts.push(word);
-			if (parts.length === 1) firstEnd = wordEnd;
-			j = wordEnd;
-		}
-		candidates.push({ start: candidateStart, firstEnd, parts });
+	const seen = new Set<string>();
+	for (const path of paths) {
+		if (path.parts.length === 0) continue;
+		const key = path.starts.join(",");
+		if (seen.has(key)) continue;
+		seen.add(key);
+		const firstStart = path.starts[0]!;
+		candidates.push({ start: firstStart, firstEnd: shellWordEnd(tokens, firstStart, end), parts: path.parts });
 	}
 	return candidates;
 }

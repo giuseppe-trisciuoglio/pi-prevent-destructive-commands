@@ -59,13 +59,15 @@ Shared helpers live in `src/rules/remote-api.ts`.
 - **Tests.** `test/gh-guard-test.ts` has a table keyed by destructive effect
   (`delete a remote branch`, `delete a repository`, ...). Each effect lists every
   known equivalent spelling, so a new bypass is added as a new row.
-- **Global options before the command.** The `aws` and `gh` subcommand scans
-  skip known global options together with their separate, attached or
-  quote-joined value, so the value is not read as the service or command.
-  After an unknown option both readings are tried, with and without a value,
-  and only a block is added. The previous reading that skipped only the
-  option word itself is kept for `aws`, so a command blocked through it
-  stays blocked.
+- **Global options before and between command words.** The `aws` and `gh`
+  subcommand scans skip known global options together with their separate,
+  attached or quote-joined value, before the service and between the service
+  and the verb, so the value is not read as the service or command. After an
+  unknown option both readings are tried, with and without a value, and only
+  a block is added. A value written as one shell word, including an unquoted
+  command substitution, is skipped as a whole. The previous reading that
+  skipped only the option word itself is kept for `aws`, so a command blocked
+  through it stays blocked.
 
 ## Consequences
 

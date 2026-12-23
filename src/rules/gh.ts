@@ -5,7 +5,7 @@
  */
 
 import { GH_DESTRUCTIVE_SUBCOMMANDS } from "../config";
-import { candidateSubcommandParts, matchLongestSubcommand, type SubcommandCandidate } from "./args";
+import { candidateSubcommandParts, matchLongestSubcommand, subcommandSegmentEnd, type SubcommandCandidate } from "./args";
 import {
 	findDestructiveMutation,
 	isGraphqlEndpoint,
@@ -213,7 +213,7 @@ function checkGhGraphql(tokens: readonly string[], start: number, end: number, c
  * @param cwd Directory GraphQL payload files resolve against.
  */
 export function checkGh(tokens: string[], i: number, cwd: string = process.cwd()): CheckResult {
-	const end = segmentEnd(tokens, i + 1);
+	const end = Math.max(segmentEnd(tokens, i + 1), subcommandSegmentEnd(tokens, i + 1));
 	const candidates = candidateSubcommandParts(tokens, i + 1, end, 2, GH_GLOBAL_VALUE_FLAGS, GH_GLOBAL_SHORT_VALUE_LETTERS);
 	for (let j = i + 1; j < end; j++) {
 		const value = ghMethodValue(tokens, j, end);
