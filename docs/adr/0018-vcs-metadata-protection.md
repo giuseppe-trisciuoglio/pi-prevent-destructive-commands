@@ -3,7 +3,7 @@
 - Status: accepted
 - Date: 2026-12-05
 - Author: Giuseppe Trisciuoglio
-- Issue: [#79](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/79), [#181](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/181), [#188](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/188), [#189](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/189)
+- Issue: [#79](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/79), [#181](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/181), [#188](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/188), [#189](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/189), [#231](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/231)
 
 ## Context
 
@@ -145,6 +145,14 @@ handling (readable, not writable; see
   at the first shell operator (git stash/reflog/remote/worktree subcommand
   checks, `crontab`, `systemctl`/`init`, registry and cloud CLIs, AWS, non-git
   VCS CLIs and `gh` subcommands) are unchanged and keep their previous verdicts.
+- **Clobber and combined writes.** The clobber operator and the combined
+  descriptor write followed by a file name are checked with write access like
+  the plain redirect, so `echo x >| .git/config`,
+  `echo x >& .git/hooks/pre-commit` and
+  `echo x >| ~/.agents/skills/a/SKILL.md` are blocked, attached, spaced and
+  quoted forms included. A following word that is a descriptor number or a
+  dash stays a descriptor operation (`>&1`, `>&2`, `2>&1`, `>&-`, `1>&3`), and
+  the same two writes to a workdir file or to `/dev/null` stay allowed.
 - **Remaining option writes and parsed `find` actions.** The write-operand table
   covers `cp`/`mv -t` and `--target-directory`, the `patch -r`/`--reject-file`
   reject output, `tar --one-top-level=DIR` during extraction, and dashed or

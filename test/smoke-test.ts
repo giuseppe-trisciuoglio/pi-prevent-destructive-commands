@@ -5,6 +5,7 @@
  *   npx jiti test/smoke-test.ts
  */
 
+import { performance } from "node:perf_hooks";
 import { isEscapedOrQuotedOperator, isShellOperator, sliceTokens, tokenize } from "../src/tokenizer";
 import { checkCommand, checkTokens } from "../src/checker";
 import { type CheckCase, check, finishTest, hasLinearScaling, isBlocked, runCheckCases } from "./helpers";
@@ -1448,6 +1449,18 @@ check('sliced tokens retain escaped parenthesis indexes', [0, 3].map((index) => 
 	const linear = hasLinearScaling((size) => checkCommand(commandFor(size), CWD).dangerous, 250, 1000);
 	const allowed = !checkCommand(commandFor(1), CWD).dangerous;
 	check("repeated git restore commands scale linearly", linear && allowed, true);
+}
+check("cd a || cd b; rm -rf ../../x blocked", checkCommand("cd a || cd b; rm -rf ../../x", CWD).dangerous, true);
+check("cd a; cd b; ls allowed", checkCommand("cd a; cd b; ls", CWD).dangerous, false);
+for (const [label, separator] of [[";", ";"], ["newline", "\n"], ["||", " || "]] as const) {
+	const command = Array.from({ length: 50 }, (_, index) => `cd d${index}`).join(separator);
+	const started = performance.now();
+	checkCommand(command, CWD);
+	check(`50 cd joined by ${label} analysed in less than 500 ms`, performance.now() - started < 500, true);
+}
+{
+	const command = `${Array.from({ length: 13 }, (_, index) => `cd d${index}`).join(";")}; rm -rf x`;
+	check("more than 4096 possible directories treated as an unresolvable cd", checkCommand(command, CWD).dangerous, true);
 }
 {
 	const awsFor = (size: number) => `aws ec2 run-instances ${Array.from({ length: size }, (_, i) => `--flag${i}`).join(" ")}`;

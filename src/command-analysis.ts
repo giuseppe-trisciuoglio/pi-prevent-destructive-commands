@@ -11,6 +11,12 @@ import { hasShellVariable, hasUncertainOperators, isAttachedValue, isEscapedOrQu
 import { isRunAsCommand } from "./cwd-tracking";
 import { normalizeSystemCommandWords } from "./rules/workdir-guard";
 
+export interface ProgramLiteralScan {
+	literals: readonly string[];
+	specifiers: readonly string[];
+	scriptFile: string | null;
+}
+
 export interface CommandToken<T> {
 	token: string;
 	index: number;
@@ -98,7 +104,7 @@ export function analyzeHeredocCommand(
 	analyzeTokens: (tokens: string[]) => CheckResult,
 	analyzeBody: (body: string) => CheckResult,
 	analyzeSqlBody?: (body: string | null) => CheckResult,
-	analyzeProgramLiterals: (literals: readonly string[]) => CheckResult = () => SAFE,
+	analyzeProgramLiterals: (scan: ProgramLiteralScan) => CheckResult = () => SAFE,
 	analyzeSubstitution?: (substitution: string) => CheckResult,
 	analyzeProgram: (program: string, language: "js" | "python") => CheckResult = () => SAFE,
 ): CheckResult {
@@ -138,9 +144,13 @@ export function analyzeHeredocCommand(
 			const programResult = analyzeProgram(body, dataHeredoc.scriptLanguage);
 			if (programResult.dangerous) return programResult;
 		}
-		const literals = dataHeredoc.language === null ? null : simpleProgramLiterals(body, dataHeredoc.language);
+		const scan = dataHeredoc.language === null ? null : simpleProgramLiterals(body, dataHeredoc.language);
 		const passesLiteralScan = dataHeredoc.language === null
-			|| (literals !== null && !analyzeProgramLiterals(literals).dangerous);
+			|| (scan !== null && !analyzeProgramLiterals({
+				literals: scan.literals,
+				specifiers: scan.specifiers,
+				scriptFile: dataHeredoc.scriptFile,
+			}).dangerous);
 		const bodyResult = passesLiteralScan ? SAFE : analyzeBody(body);
 		if (bodyResult.dangerous) return bodyResult;
 	} else if (extraction.bodies.length > 0 && lineTokens.some((token) => HEREDOC_EXECUTOR_COMMANDS.has(systemPathCommandName(token) ?? token))) {
@@ -152,8 +162,12 @@ export function analyzeHeredocCommand(
 				const programResult = analyzeProgram(body, programLanguage);
 				if (programResult.dangerous) return programResult;
 			}
-			const literals = programLanguage === null || expanded ? null : simpleProgramLiterals(body, programLanguage);
-			const passesLiteralScan = literals !== null && !analyzeProgramLiterals(literals).dangerous;
+			const scan = programLanguage === null || expanded ? null : simpleProgramLiterals(body, programLanguage);
+			const passesLiteralScan = scan !== null && !analyzeProgramLiterals({
+				literals: scan.literals,
+				specifiers: scan.specifiers,
+				scriptFile: null,
+			}).dangerous;
 			const bodyResult = passesLiteralScan ? SAFE : analyzeBody(body);
 			if (bodyResult.dangerous) return bodyResult;
 		}
@@ -728,6 +742,7 @@ function backtickEnd(source: string, start: number): number | null {
 interface PlainDataHeredoc {
 	language: "js" | "python" | null;
 	scriptLanguage: "js" | "python" | null;
+	scriptFile: string | null;
 }
 
 const SIMPLE_SEPARATORS: ReadonlySet<string> = new Set([";", "&&", "||"]);
@@ -808,6 +823,7 @@ function dataHeredocUse(commands: readonly string[][], receiverIndex: number, wr
 	const executorKinds: string[] = [];
 	let language: "js" | "python" | null = null;
 	let scriptLanguage: "js" | "python" | null = null;
+	let scriptFile: string | null = null;
 	for (let index = 0; index < commands.length; index++) {
 		if (index === receiverIndex) continue;
 		const command = commands[index]!;
@@ -832,7 +848,10 @@ function dataHeredocUse(commands: readonly string[][], receiverIndex: number, wr
 					executorKinds.push(kind);
 					const programLanguage = kind === "node" ? "js" : "python";
 					if (kind === matchingKind || samePath(script.path, writtenFile)) language = programLanguage;
-					if (sameFile(script.path, writtenFile)) scriptLanguage = programLanguage;
+					if (sameFile(script.path, writtenFile)) {
+						scriptLanguage = programLanguage;
+						scriptFile = writtenFile;
+					}
 				}
 			} else {
 				return null;
@@ -846,7 +865,7 @@ function dataHeredocUse(commands: readonly string[][], receiverIndex: number, wr
 	if (!DATA_EXTENSIONS.has(extension)) {
 		if (matchingKind === null || executorKinds.some((kind) => kind !== "echo" && kind !== matchingKind)) return null;
 	}
-	return { language, scriptLanguage };
+	return { language, scriptLanguage, scriptFile };
 }
 
 function simpleCommandList(tokens: readonly string[]): string[][] | null {
