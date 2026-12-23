@@ -54,7 +54,12 @@ roots. It preserves expressions inside Node template literals and Python
 f-strings, including their closing brace and following slash. Quoted property
 names inside a recognised root remain visible. Root and call matching use
 fixed-shape regular expressions without nested ambiguous repetition; argument
-parsing tracks nested brackets and skips strings and comments.
+parsing tracks nested brackets and skips strings and comments. More than 64
+nested interpolated strings, or more than 100,000 characters read cumulatively
+by path-join argument parsing, makes the joined-root scan return `null`. The
+existing literal or shell analysis then decides, so pathological input cannot
+cause recursion failure or quadratic join scanning and keeps the previous
+verdict.
 
 Inline programs receive this check before their existing literal extraction.
 Interpreter heredocs receive it before `simpleProgramLiterals` and before any
@@ -96,7 +101,9 @@ both inline and heredoc form, and checks that the reason contains the source
 expression. It covers every issue reproduction and all required allowed read
 cases, single-argument calls, variable and generic-function limits, comments,
 ordinary and interpolated strings, adjacent shell quotes, trailing commas, and
-linear scaling. A differential matrix against an `origin/main` archive checks
+linear scaling. Pathological cases cover 8,000 nested template openings without
+an exception and 8,000 unmatched `path.join(` openings within a one-second
+limit. A differential matrix against an `origin/main` archive checks
 options, redirects, substitutions, wrappers, delegation, loops, directory
 changes, and heredocs without executing the commands under test.
 

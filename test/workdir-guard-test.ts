@@ -5,6 +5,7 @@ import {
 } from "../src/rules/workdir-guard";
 import { type CheckResult } from "../src/rules/types";
 import { joinedProgramOutsideRoot } from "../src/rules/program-operands";
+import { performance } from "node:perf_hooks";
 import { hasLinearScaling } from "./helpers";
 
 const CWD = "/home/user/projects/demo";
@@ -1440,6 +1441,23 @@ case_("python3 -c 'print(os.path.join(os.getenv(\"HOME\"),))'", false, "a traili
 	if (ok) passed++;
 	else failed++;
 	console.log(`${ok ? "PASS" : "FAIL"} joined root scan scales linearly`);
+}
+for (const [note, program] of [
+	["deeply nested templates do not throw", "`${".repeat(8_000)],
+	["repeated unmatched path joins stay within the scan budget", "path.join(".repeat(8_000)],
+] as const) {
+	const started = performance.now();
+	let completed = true;
+	try {
+		run(`node -e '${program}'`);
+	} catch {
+		completed = false;
+	}
+	const elapsed = performance.now() - started;
+	const ok = completed && elapsed < 1_000;
+	if (ok) passed++;
+	else failed++;
+	console.log(`${ok ? "PASS" : "FAIL"} ${note} (${Math.round(elapsed)} ms)`);
 }
 
 case_("cat > a.md <<EOF\nBuilt on $(date)\nEOF", false, "a harmless command substitution runs in an unquoted body");

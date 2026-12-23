@@ -616,6 +616,13 @@ interface ProgramArgumentRange {
 	end: number;
 }
 
+interface PathJoinScanBudget {
+	remaining: number;
+}
+
+const MAX_PATH_JOIN_SCAN_CHARACTERS = 100_000;
+const MAX_INTERPOLATED_STRING_NESTING = 64;
+
 function skipProgramString(program: string, start: number, language: "js" | "python"): number | null {
 	const quote = program[start]!;
 	const delimiter = language === "python" && program.startsWith(quote.repeat(3), start) ? quote.repeat(3) : quote;
@@ -629,30 +636,40 @@ function skipProgramString(program: string, start: number, language: "js" | "pyt
 	return null;
 }
 
-function readPathJoinArguments(program: string, open: number, language: "js" | "python"): ProgramArgumentRange[] | null {
+function readPathJoinArguments(program: string, open: number, language: "js" | "python", budget: PathJoinScanBudget): ProgramArgumentRange[] | null {
 	const ranges: ProgramArgumentRange[] = [];
 	let start = open + 1;
 	let depth = 0;
 	for (let index = start; index < program.length; index++) {
+		budget.remaining--;
+		if (budget.remaining <= 0) return null;
 		const character = program[index]!;
 		if (character === "'" || character === '"' || (language === "js" && character === "`")) {
 			const end = skipProgramString(program, index, language);
-			if (end === null) return null;
+			budget.remaining -= (end ?? program.length) - index - 1;
+			if (end === null || budget.remaining <= 0) return null;
 			index = end - 1;
 			continue;
 		}
 		if (language === "python" && character === "#") {
+			const commentStart = index;
 			while (index < program.length && program[index] !== "\n") index++;
+			budget.remaining -= index - commentStart;
+			if (budget.remaining <= 0) return null;
 			continue;
 		}
 		if (language === "js" && character === "/" && program[index + 1] === "/") {
+			const commentStart = index;
 			index += 2;
 			while (index < program.length && program[index] !== "\n") index++;
+			budget.remaining -= index - commentStart;
+			if (budget.remaining <= 0) return null;
 			continue;
 		}
 		if (language === "js" && character === "/" && program[index + 1] === "*") {
 			const close = program.indexOf("*/", index + 2);
-			if (close < 0) return null;
+			budget.remaining -= (close < 0 ? program.length : close + 2) - index - 1;
+			if (close < 0 || budget.remaining <= 0) return null;
 			index = close + 1;
 			continue;
 		}
@@ -684,42 +701,56 @@ function blankProgramRange(characters: string[], start: number, end: number): vo
 	for (let index = start; index < end; index++) blankProgramCharacter(characters, index);
 }
 
-function maskInterpolatedString(characters: string[], program: string, start: number, language: "js" | "python"): number {
-	const quote = program[start]!;
-	const delimiter = language === "python" && program.startsWith(quote.repeat(3), start) ? quote.repeat(3) : quote;
-	blankProgramRange(characters, start, start + delimiter.length);
-	let index = start + delimiter.length;
-	while (index < program.length) {
-		if (program.startsWith(delimiter, index)) {
-			blankProgramRange(characters, index, index + delimiter.length);
-			return index + delimiter.length;
-		}
-		if (program[index] === "\\") {
-			blankProgramRange(characters, index, index + 2);
-			index += 2;
-			continue;
-		}
-		if (language === "python" && (program.startsWith("{{", index) || program.startsWith("}}", index))) {
-			blankProgramRange(characters, index, index + 2);
-			index += 2;
-			continue;
-		}
-		const interpolation = language === "js" ? program.startsWith("${", index) : program[index] === "{";
-		if (interpolation) {
-			if (language === "js") blankProgramCharacter(characters, index);
-			index += language === "js" ? 2 : 1;
-			index = maskExecutableProgram(characters, program, index, language, true);
-			if (index >= program.length) return index;
-			index++;
-			continue;
-		}
-		if (program[index] !== "/") blankProgramCharacter(characters, index);
-		index++;
-	}
-	return index;
+interface ProgramMaskState {
+	depth: number;
+	overflow: boolean;
 }
 
-function maskExecutableProgram(characters: string[], program: string, start: number, language: "js" | "python", stopAtBrace = false): number {
+function maskInterpolatedString(characters: string[], program: string, start: number, language: "js" | "python", state: ProgramMaskState): number {
+	if (state.depth >= MAX_INTERPOLATED_STRING_NESTING) {
+		state.overflow = true;
+		return program.length;
+	}
+	state.depth++;
+	try {
+		const quote = program[start]!;
+		const delimiter = language === "python" && program.startsWith(quote.repeat(3), start) ? quote.repeat(3) : quote;
+		blankProgramRange(characters, start, start + delimiter.length);
+		let index = start + delimiter.length;
+		while (index < program.length) {
+			if (program.startsWith(delimiter, index)) {
+				blankProgramRange(characters, index, index + delimiter.length);
+				return index + delimiter.length;
+			}
+			if (program[index] === "\\") {
+				blankProgramRange(characters, index, index + 2);
+				index += 2;
+				continue;
+			}
+			if (language === "python" && (program.startsWith("{{", index) || program.startsWith("}}", index))) {
+				blankProgramRange(characters, index, index + 2);
+				index += 2;
+				continue;
+			}
+			const interpolation = language === "js" ? program.startsWith("${", index) : program[index] === "{";
+			if (interpolation) {
+				if (language === "js") blankProgramCharacter(characters, index);
+				index += language === "js" ? 2 : 1;
+				index = maskExecutableProgram(characters, program, index, language, state, true);
+				if (index >= program.length) return index;
+				index++;
+				continue;
+			}
+			if (program[index] !== "/") blankProgramCharacter(characters, index);
+			index++;
+		}
+		return index;
+	} finally {
+		state.depth--;
+	}
+}
+
+function maskExecutableProgram(characters: string[], program: string, start: number, language: "js" | "python", state: ProgramMaskState, stopAtBrace = false): number {
 	let depth = 0;
 	for (let index = start; index < program.length; index++) {
 		const character = program[index]!;
@@ -735,7 +766,7 @@ function maskExecutableProgram(characters: string[], program: string, start: num
 			const prefix = language === "python" ? /([rRbBuUfF]{0,2})$/.exec(program.slice(Math.max(0, index - 2), index))?.[1] ?? "" : "";
 			const interpolated = language === "js" ? character === "`" : /[fF]/.test(prefix);
 			const end = interpolated
-				? maskInterpolatedString(characters, program, index, language)
+				? maskInterpolatedString(characters, program, index, language, state)
 				: skipProgramString(program, index, language);
 			if (end === null) {
 				blankProgramRange(characters, index, program.length);
@@ -772,10 +803,11 @@ function maskExecutableProgram(characters: string[], program: string, start: num
 	return program.length;
 }
 
-function executableProgram(program: string, language: "js" | "python"): string {
+function executableProgram(program: string, language: "js" | "python"): string | null {
 	const characters = program.split("");
-	maskExecutableProgram(characters, program, 0, language);
-	return characters.join("");
+	const state: ProgramMaskState = { depth: 0, overflow: false };
+	maskExecutableProgram(characters, program, 0, language, state);
+	return state.overflow ? null : characters.join("");
 }
 
 function skipProgramWhitespace(program: string, start: number): number {
@@ -834,6 +866,7 @@ function wholeRootArgument(program: string, scanned: string, range: ProgramArgum
 
 export function joinedProgramOutsideRoot(program: string, language: "js" | "python"): string | null {
 	const scanned = executableProgram(program, language);
+	if (scanned === null) return null;
 	let found: { index: number; expression: string } | null = null;
 	const roots = JOINABLE_PROGRAM_ROOTS[language];
 	roots.lastIndex = 0;
@@ -843,10 +876,12 @@ export function joinedProgramOutsideRoot(program: string, language: "js" | "pyth
 		break;
 	}
 	const calls = PATH_JOIN_CALLS[language];
+	const budget = { remaining: MAX_PATH_JOIN_SCAN_CHARACTERS };
 	calls.lastIndex = 0;
 	for (let match = calls.exec(scanned); match !== null; match = calls.exec(scanned)) {
 		const open = match.index + match[0].length - 1;
-		const ranges = readPathJoinArguments(program, open, language);
+		const ranges = readPathJoinArguments(program, open, language, budget);
+		if (budget.remaining <= 0) return null;
 		if (ranges === null || ranges.filter((range) => program.slice(range.start, range.end).trim() !== "").length < 2) continue;
 		for (const range of ranges) {
 			const root = wholeRootArgument(program, scanned, range, language);
