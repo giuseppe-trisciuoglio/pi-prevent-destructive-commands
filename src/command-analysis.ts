@@ -5,7 +5,7 @@ import { forEachPositionalArg } from "./rules/args";
 import { interpreterLanguage, interpreterProgramInput, simpleProgramLiterals } from "./rules/program-operands";
 import { COMMAND_SEPARATORS } from "./token-segments";
 import { type CheckResult, SAFE } from "./rules/types";
-import { hasShellVariable, hasUncertainOperators, isAttachedValue, isExpandableToken, isGluedToPrevious, isShellOperator, joinedWord, tokenize, tokenSource } from "./tokenizer";
+import { hasShellVariable, hasUncertainOperators, isAttachedValue, isEscapedOrQuotedOperator, isExpandableToken, isGluedToPrevious, isShellOperator, joinedWord, readStaticWord, type StaticWord, tokenize, tokenSource } from "./tokenizer";
 import { isRunAsCommand } from "./cwd-tracking";
 
 export interface CommandToken<T> {
@@ -136,7 +136,7 @@ export function analyzeHeredocCommand(
 		const bodyResult = passesLiteralScan ? SAFE : analyzeBody(body);
 		if (bodyResult.dangerous) return bodyResult;
 	} else if (extraction.bodies.length > 0 && lineTokens.some((token) => HEREDOC_EXECUTOR_COMMANDS.has(token))) {
-		const programLanguage = stdinProgramLanguage(lineTokens, extraction.bodies);
+		const programLanguage = stdinProgramLanguage(lineTokens, extraction.bodies, extraction.openLine);
 		for (let index = 0; index < extraction.bodies.length; index++) {
 			const body = extraction.bodies[index]!;
 			const expanded = extraction.expands[index]! && /[$`\\]/.test(body);
@@ -910,9 +910,13 @@ const IONICE_LONG_VALUE: ReadonlySet<string> = new Set(["--class", "--classdata"
 const EMPTY_LONG_VALUE: ReadonlySet<string> = new Set();
 const HARMLESS_ARGUMENT_COMMANDS: ReadonlySet<string> = new Set(["echo", "printf", "grep", "egrep", "fgrep", "rg", "ag"]);
 
-function isSimpleCommandSeparator(tokens: readonly string[], index: number): boolean {
+function isQuotedFieldSeparator(tokens: readonly string[], index: number): boolean {
+	return (tokens[index] === "|" || tokens[index] === ";") && tokens[index - 1] === "-F" && isEscapedOrQuotedOperator(tokens, index);
+}
+
+function isSimpleCommandSeparator(tokens: readonly string[], index: number, dataFilters = true): boolean {
 	const token = tokens[index]!;
-	if (!COMMAND_SEPARATORS.has(token)) return false;
+	if (!COMMAND_SEPARATORS.has(token) || (dataFilters && isQuotedFieldSeparator(tokens, index))) return false;
 	if (token === "&") {
 		const previous = tokens[index - 1] ?? "";
 		if (previous === ">" || previous === ">>" || previous === "2>" || previous === "2>>" || previous === "<" || previous === "|") return false;
@@ -1089,7 +1093,7 @@ function resolveCommandWord(
 	return { word, args: argEntries.map((entry) => entry.token), argEntries };
 }
 
-function parseSimpleCommands(tokens: readonly string[]): ParsedSimpleCommand[] {
+function parseSimpleCommands(tokens: readonly string[], dataFilters = true): ParsedSimpleCommand[] {
 	const inside = substitutionTokenIndices(tokens);
 	const commands: ParsedSimpleCommand[] = [];
 	let entries: CommandEntry[] = [];
@@ -1142,7 +1146,7 @@ function parseSimpleCommands(tokens: readonly string[]): ParsedSimpleCommand[] {
 	};
 	for (let i = 0; i < tokens.length; i++) {
 		const token = tokens[i]!;
-		if (isSimpleCommandSeparator(tokens, i)) {
+		if (isSimpleCommandSeparator(tokens, i, dataFilters)) {
 			const previousCount = commands.length;
 			flush();
 			if (token === "|") {
@@ -1170,6 +1174,220 @@ function hasExecutorArgument(command: ParsedSimpleCommand): boolean {
 	return command.argEntries.some((entry) => HEREDOC_EXECUTOR_COMMANDS.has(entry.token));
 }
 
+const SED_VALUELESS_CLUSTERS = /^(?:-[nErsuza]+|--quiet|--silent|--null-data|--separate|--posix)$/;
+
+interface ArgumentWord {
+	word: StaticWord;
+	indices: number[];
+}
+
+function argumentWords(command: ParsedSimpleCommand, tokens: readonly string[]): ArgumentWord[] | null {
+	const words: ArgumentWord[] = [];
+	for (const entry of command.argEntries) {
+		if (!isGluedToPrevious(tokens, entry.index)) {
+			words.push({ word: readStaticWord(tokens, entry.index), indices: [entry.index] });
+			continue;
+		}
+		const current = words[words.length - 1];
+		if (current === undefined) return null;
+		current.indices.push(entry.index);
+	}
+	return words;
+}
+
+function sedScriptFilterIsReadOnly(command: ParsedSimpleCommand, tokens: readonly string[]): boolean {
+	const words = argumentWords(command, tokens);
+	if (words === null) return false;
+	const scripts: string[] = [];
+	let expressionFollows = false;
+	let optionsEnded = false;
+	for (const { word: { value, prefix, splits } } of words) {
+		if (expressionFollows) {
+			if (value === null || value === "") return false;
+			scripts.push(value);
+			expressionFollows = false;
+			continue;
+		}
+		if (!optionsEnded && value === "--") {
+			optionsEnded = true;
+			continue;
+		}
+		if (!optionsEnded && value !== null && value.startsWith("-") && value.length > 1) {
+			if (value === "--expression") {
+				expressionFollows = true;
+				continue;
+			}
+			if (value.startsWith("--expression=")) {
+				scripts.push(value.slice("--expression=".length));
+				continue;
+			}
+			if (SED_VALUELESS_CLUSTERS.test(value)) continue;
+			const cluster = /^-[nErsuza]*e([^]*)$/.exec(value);
+			if (cluster === null) return false;
+			if (cluster[1] === "") expressionFollows = true;
+			else scripts.push(cluster[1]!);
+			continue;
+		}
+		if (scripts.length > 0) {
+			if (splits || (value === null && prefix.startsWith("-"))) return false;
+			continue;
+		}
+		if (value === null || value === "") return false;
+		scripts.push(value);
+	}
+	return !expressionFollows && scripts.length > 0 && scripts.every((script) => {
+		const files = parseSedScript(script);
+		return files !== null && files.length === 0;
+	});
+}
+
+const AWK_COMMANDS: ReadonlySet<string> = new Set(["awk", "gawk", "mawk", "nawk"]);
+const AWK_DYNAMIC_PROGRAM = /\bsystem\b|\bgetline\b|\||>|@/;
+const AWK_SEPARATE_VALUE_OPTIONS: ReadonlySet<string> = new Set(["-F", "-v"]);
+const AWK_ATTACHED_VALUE_OPTION = /^(?:-[Fv].|--(?:field-separator|assign)=)/;
+
+function awkStaticProgramIndices(command: ParsedSimpleCommand, tokens: readonly string[]): ReadonlySet<number> | null {
+	const words = argumentWords(command, tokens);
+	if (words === null) return null;
+	let program: number[] | null = null;
+	let valueFollows = false;
+	let optionsEnded = false;
+	for (const { word: { value, prefix, splits }, indices } of words) {
+		if (valueFollows) {
+			if (splits) return null;
+			valueFollows = false;
+			continue;
+		}
+		const optionLike = value !== "-" && prefix.startsWith("-");
+		if (program !== null) {
+			if (splits || optionLike) return null;
+			continue;
+		}
+		if (!optionsEnded && value === "--") {
+			optionsEnded = true;
+			continue;
+		}
+		if (!optionsEnded && optionLike) {
+			if (splits) return null;
+			if (value !== null && AWK_SEPARATE_VALUE_OPTIONS.has(value)) valueFollows = true;
+			else if (!AWK_ATTACHED_VALUE_OPTION.test(prefix)) return null;
+			continue;
+		}
+		if (value === null || value === "" || AWK_DYNAMIC_PROGRAM.test(value)) return null;
+		program = indices;
+	}
+	return program === null ? null : new Set(program);
+}
+
+const JQ_NO_VALUE_OPTIONS: ReadonlySet<string> = new Set([
+	"--raw-output", "--join-output", "--compact-output", "--ascii-output", "--sort-keys", "--unbuffered", "--tab",
+	"--null-input", "--exit-status", "--slurp", "--raw-input", "--stream", "--seq",
+]);
+const JQ_NO_VALUE_CLUSTER = /^-[rRjcaSCMnes]+$/;
+const JQ_VALUE_COUNTS: ReadonlyMap<string, number> = new Map([["--indent", 1], ["--arg", 2], ["--argjson", 2], ["--slurpfile", 2], ["--rawfile", 2]]);
+
+function jqProgramIsInline(command: ParsedSimpleCommand, tokens: readonly string[]): boolean {
+	const programPosition = jqStaticProgramPosition(command, tokens);
+	if (programPosition !== null) {
+		return command.argEntries.every((entry, i) => i === programPosition || !HEREDOC_EXECUTOR_COMMANDS.has(entry.token));
+	}
+	return !hasExecutorArgument(command);
+}
+
+function jqStaticProgramPosition(command: ParsedSimpleCommand, tokens: readonly string[]): number | null {
+	let optionsEnded = false;
+	for (let cursor = 0; cursor < command.argEntries.length; cursor++) {
+		const entry = command.argEntries[cursor]!;
+		const token = entry.token;
+		if (!optionsEnded && token === "--") {
+			optionsEnded = true;
+			continue;
+		}
+		if (!optionsEnded && token.startsWith("-") && token.length > 1) {
+			const values = JQ_VALUE_COUNTS.get(token);
+			if (values !== undefined) {
+				cursor += values;
+				continue;
+			}
+			if (!JQ_NO_VALUE_OPTIONS.has(token) && !JQ_NO_VALUE_CLUSTER.test(token)) return null;
+			continue;
+		}
+		if (token === "" || isGluedToPrevious(tokens, entry.index) || isExpandableToken(token) || hasShellVariable(token)) return null;
+		return cursor;
+	}
+	return null;
+}
+
+function harmlessStdinFilter(command: ParsedSimpleCommand, tokens: readonly string[]): boolean {
+	if (command.word === "sed") return sedScriptFilterIsReadOnly(command, tokens);
+	if (command.word !== null && AWK_COMMANDS.has(command.word)) return awkStaticProgramIndices(command, tokens) !== null;
+	if (command.word === "jq") return jqProgramIsInline(command, tokens);
+	return false;
+}
+
+const PYTHON_JSON_VALUELESS_LETTERS = "BEIObqSsuvx";
+const JSON_TOOL_VALUELESS_OPTIONS: ReadonlySet<string> = new Set([
+	"--sort-keys", "--compact", "--json-lines", "--no-ensure-ascii", "--no-infer-ascii", "--tab", "--no-indent",
+]);
+
+function jsonToolReadsStdinAsData(command: ParsedSimpleCommand, tokens: readonly string[]): boolean {
+	const words = argumentWords(command, tokens);
+	if (words === null) return false;
+	let moduleFollows = false;
+	let moduleSeen = false;
+	let optionsEnded = false;
+	let valueFollows = false;
+	for (const { word: { value: token, splits } } of words) {
+		if (valueFollows) {
+			if (splits) return false;
+			valueFollows = false;
+			continue;
+		}
+		if (token === null) return false;
+		if (!optionsEnded && token === "--") {
+			optionsEnded = true;
+			continue;
+		}
+		if (moduleSeen) {
+			if (optionsEnded || !token.startsWith("-") || token.length === 1) return false;
+			if (JSON_TOOL_VALUELESS_OPTIONS.has(token) || /^--indent=\d+$/.test(token)) continue;
+			if (token !== "--indent") return false;
+			valueFollows = true;
+			continue;
+		}
+		if (!optionsEnded && token.startsWith("-") && token.length > 1) {
+			if (token === "-m") {
+				moduleFollows = true;
+				continue;
+			}
+			if (token.startsWith("-m")) {
+				if (token.slice(2) !== "json.tool") return false;
+				moduleSeen = true;
+				continue;
+			}
+			if (token.startsWith("--")) return false;
+			const letters = token.slice(1);
+			for (let k = 0; k < letters.length; k++) {
+				if ("WX".includes(letters[k]!)) {
+					if (k + 1 !== letters.length) return false;
+					valueFollows = true;
+					break;
+				}
+				if (!PYTHON_JSON_VALUELESS_LETTERS.includes(letters[k]!)) return false;
+			}
+			continue;
+		}
+		if (moduleFollows) {
+			if (token !== "json.tool") return false;
+			moduleFollows = false;
+			moduleSeen = true;
+			continue;
+		}
+		return false;
+	}
+	return moduleSeen;
+}
+
 function capturesGroupOutput(tokens: readonly string[]): boolean {
 	return tokens.some((token, start) => {
 		if (token !== ")") return false;
@@ -1185,12 +1403,13 @@ function capturesGroupOutput(tokens: readonly string[]): boolean {
 	});
 }
 
-function runsMentionedFile(command: ParsedSimpleCommand, bodies: readonly string[]): boolean {
+function runsMentionedFile(command: ParsedSimpleCommand, tokens: readonly string[], bodies: readonly string[], dataFilters: boolean): boolean {
 	const word = command.word ?? "";
 	const isShell = SHELL_COMMANDS.has(basename(word)) || word === "source" || word === ".";
 	const isPath = word.includes("/");
 	if (!isShell && !isPath && interpreterLanguage(word) === null) return false;
-	const operands = command.entries.map((entry) => entry.token);
+	const awkProgram = dataFilters && AWK_COMMANDS.has(word) ? awkStaticProgramIndices(command, tokens) : null;
+	const operands = command.entries.filter((entry) => !awkProgram?.has(entry.index)).map((entry) => entry.token);
 	const firstOperand = command.args.find((arg) => !arg.startsWith("-"));
 	const names = operands
 		.filter((operand) => operand === firstOperand || /[./]/.test(operand))
@@ -1201,9 +1420,10 @@ function runsMentionedFile(command: ParsedSimpleCommand, bodies: readonly string
 	return names.some((name) => bodies.some((body) => body.toLowerCase().includes(name.toLowerCase())));
 }
 
-function scanStdinProgram(tokens: readonly string[], bodies: readonly string[]): "js" | "python" | null {
-	if (hasUncertainOperators(tokens)) return null;
-	const commands = parseSimpleCommands(tokens);
+function scanStdinProgram(tokens: readonly string[], bodies: readonly string[], openLine: boolean): "js" | "python" | null {
+	const dataFilters = !openLine;
+	if (hasUncertainOperators(tokens, (index) => dataFilters && isQuotedFieldSeparator(tokens, index))) return null;
+	const commands = parseSimpleCommands(tokens, dataFilters);
 	const receivers = commands.filter((command) => command.hasHeredoc);
 	if (receivers.length === 0) return null;
 	const languages = new Set<"js" | "python">();
@@ -1218,7 +1438,7 @@ function scanStdinProgram(tokens: readonly string[], bodies: readonly string[]):
 	const captured = receivers.some((receiver) => receiver.writesOutput || receiver.inSubstitution || receiver.outputPiped)
 		|| capturesGroupOutput(tokens);
 	const firstReceiver = commands.indexOf(receivers[0]!);
-	if (commands.some((command, index) => index > firstReceiver && !command.hasHeredoc && runsMentionedFile(command, bodies))) return null;
+	if (commands.some((command, index) => index > firstReceiver && !command.hasHeredoc && runsMentionedFile(command, tokens, bodies, dataFilters))) return null;
 	if (commands.some((command) => command.word === "exec")) return null;
 	for (const command of commands) {
 		if (!receiverPipelines.has(command.pipelineId)) continue;
@@ -1227,9 +1447,13 @@ function scanStdinProgram(tokens: readonly string[], bodies: readonly string[]):
 			if (command.argv.some((entry) => HEREDOC_EXECUTOR_COMMANDS.has(entry.token))) return null;
 			continue;
 		}
-		if (jsOrPythonProgram(command) !== null) return null;
-		if (HEREDOC_EXECUTOR_COMMANDS.has(command.word)) return null;
-		if (!HARMLESS_ARGUMENT_COMMANDS.has(command.word) && hasExecutorArgument(command)) return null;
+		if (jsOrPythonProgram(command) !== null) {
+			if (!dataFilters || jsOrPythonProgram(command)!.language !== "python" || !jsonToolReadsStdinAsData(command, tokens)) return null;
+			continue;
+		}
+		const dataFilter = dataFilters && harmlessStdinFilter(command, tokens);
+		if (HEREDOC_EXECUTOR_COMMANDS.has(command.word) && !dataFilter) return null;
+		if (!dataFilter && !HARMLESS_ARGUMENT_COMMANDS.has(command.word) && hasExecutorArgument(command)) return null;
 	}
 	if (captured && commands.some((command) => !command.hasHeredoc && command.word?.includes("/"))) return null;
 	for (const command of commands) {
@@ -1267,8 +1491,8 @@ function legacyStdinProgramLanguage(tokens: readonly string[]): "js" | "python" 
 	return language;
 }
 
-function stdinProgramLanguage(tokens: readonly string[], bodies: readonly string[]): "js" | "python" | null {
-	return scanStdinProgram(tokens, bodies) ?? legacyStdinProgramLanguage(tokens);
+function stdinProgramLanguage(tokens: readonly string[], bodies: readonly string[], openLine: boolean): "js" | "python" | null {
+	return scanStdinProgram(tokens, bodies, openLine) ?? legacyStdinProgramLanguage(tokens);
 }
 
 export function checkQuotedCommandWrapper(
