@@ -61,7 +61,9 @@ import {
 	checkInitPowerCommand,
 	checkPowerCommand,
 	checkSystemctlPowerCommand,
+	isInitCommandWord,
 	isPowerCommandWord,
+	isSystemctlCommandWord,
 } from "./rules/system";
 import { type CheckResult, SAFE, block } from "./rules/types";
 import { COMMAND_SEPARATORS } from "./token-segments";
@@ -487,13 +489,13 @@ export function checkTokens(
 			continue;
 		}
 
-		if (token === "systemctl") {
+		if (isSystemctlCommandWord(token)) {
 			const r = checkSystemctlPowerCommand(tokens, i);
 			if (r.dangerous) return r;
 			continue;
 		}
 
-		if (token === "init" || token === "telinit") {
+		if (isInitCommandWord(token)) {
 			const r = checkInitPowerCommand(tokens, i);
 			if (r.dangerous) return r;
 			continue;
