@@ -2196,7 +2196,6 @@ function checkCommandTokens(
 
 		// A write target is a path even when it has no `/` (`mv .git x`, `dd of=.git/index`): the
 		// VCS metadata protection must see it. `of=` is dd's operand prefix, not part of the path.
-		const headWord = simpleCommandWord(tokens, simpleCommandStart(tokens, i), simpleCommandEnd(tokens, i));
 		const expandedToken = expandLiteralAssignments(token, literalAssignments);
 		const writeOperand = writeTargets.has(i) && (!hasShellVariable(token) || expandedToken !== token);
 		const pathToken = writeOperand && expandedToken.startsWith("of=") ? expandedToken.slice("of=".length) : expandedToken;
