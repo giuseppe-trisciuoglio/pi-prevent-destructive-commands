@@ -115,6 +115,35 @@ case_("ls .; cat \"~/x\"", false, "a quoted tilde nothing on the line expands is
 case_("trap \"~/x\" EXIT", true, "a quoted tilde the line may expand keeps the home expansion");
 case_("alias c=\"~/x\"", true, "a quoted tilde the line may expand keeps the home expansion");
 case_("compgen -C \"~/x\"", true, "a quoted tilde the line may expand keeps the home expansion");
+case_("powershell.exe -Command Remove-Item -Recurse -Force \"~/x\"", true, "a quoted tilde the line may expand keeps the home expansion");
+case_("PowerShell.EXE Get-Content \"~/x\"", true, "a quoted tilde the line may expand keeps the home expansion");
+case_("pwsh.exe -c Get-Content \"~/x\"", true, "a quoted tilde the line may expand keeps the home expansion");
+case_("bash.exe -c \"~/x\"", true, "a quoted tilde the line may expand keeps the home expansion");
+case_("wsl cat \"~/x\"", true, "a quoted tilde the line may expand keeps the home expansion");
+case_("wsl.exe cat \"~/x\"", true, "a quoted tilde the line may expand keeps the home expansion");
+case_("for f in \"~/x\"; do cat \"$HOME${f#\\\\~}\"; done", true, "a quoted tilde the line may expand keeps the home expansion");
+case_("for f in \"~/x\"; do cat \"${HOME}${f:1}\"; done", true, "a quoted tilde the line may expand keeps the home expansion");
+case_("printenv HOME; cat \"~/x\"", true, "a quoted tilde the line may expand keeps the home expansion");
+case_("MSG=\"hello test\" $SHELL -c \"~/x\"", true, "a quoted tilde the line may expand keeps the home expansion");
+case_("MSG=hello\\ test $SHELL -c \"~/x\"", true, "a quoted tilde the line may expand keeps the home expansion");
+case_("A=${B:-a test} $SHELL -c \"~/x\"", true, "a quoted tilde the line may expand keeps the home expansion");
+case_("nu -c \"~/x\"", true, "a quoted tilde the line may expand keeps the home expansion");
+case_("xonsh -c \"~/x\"", true, "a quoted tilde the line may expand keeps the home expansion");
+case_("yash -c \"~/x\"", true, "a quoted tilde the line may expand keeps the home expansion");
+case_("heroku run \"~/x\"", true, "a quoted tilde the line may expand keeps the home expansion");
+case_("pdsh \"~/x\"", true, "a quoted tilde the line may expand keeps the home expansion");
+case_("pssh \"~/x\"", true, "a quoted tilde the line may expand keeps the home expansion");
+case_("ansible all -a \"~/x\"", true, "a quoted tilde the line may expand keeps the home expansion");
+case_("pueue add \"~/x\"", true, "a quoted tilde the line may expand keeps the home expansion");
+case_("ts \"~/x\"", true, "a quoted tilde the line may expand keeps the home expansion");
+case_("limactl shell vm \"~/x\"", true, "a quoted tilde the line may expand keeps the home expansion");
+case_("cat.exe \"~/x\"", false, "a quoted tilde nothing on the line expands is a relative path");
+case_("echo \"~/wsl.txt\"", false, "a quoted tilde nothing on the line expands is a relative path");
+case_("cat \"~/app.ts\"", false, "a quoted tilde nothing on the line expands is a relative path");
+case_("echo \"~/nu/x\" | grep nu.txt", false, "a quoted tilde nothing on the line expands is a relative path");
+case_("echo \"~4px home\"", false, "a quoted tilde nothing on the line expands is a relative path");
+case_("MSG=hello echo \"~/x\" | grep x", false, "a quoted tilde nothing on the line expands is a relative path");
+case_("echo \"a b\" \"~4px\" | grep x", false, "a quoted tilde nothing on the line expands is a relative path");
 case_("cp /var/log/syslog ./", true, "absolute source outside cwd");
 case_("cd /etc && cat passwd", true, "cd escapes the boundary");
 case_("cat \"$HOME/secret\"", true, "variable path cannot be verified");
@@ -1015,6 +1044,16 @@ case_("node -e 'var a=\"<b> cat ./../../../../etc/passwd\"'", true, "markup-like
 	if (ok) passed++;
 	else failed++;
 	console.log(`${ok ? "PASS" : "FAIL"} unterminated tag scales linearly (#55)`);
+}
+for (const filler of ["1", ".", "a=", 'a="']) {
+	let dangerous = false;
+	const linear = hasLinearScaling((size) => {
+		dangerous ||= run(`echo "~4px" ${filler.repeat(size)}`).dangerous;
+	}, 10_000, 40_000);
+	const ok = linear && !dangerous;
+	if (ok) passed++;
+	else failed++;
+	console.log(`${ok ? "PASS" : "FAIL"} quoted tilde beside a long ${JSON.stringify(filler)} run scales linearly (#122)`);
 }
 case_("perl -e 'unlink \"/\"'", true, "slash literal passed to unlink is checked");
 case_("python3 -c \"os.listdir('/ ')\"", true, "slash literal passed to os.listdir is checked");

@@ -114,8 +114,14 @@ other case the word keeps the home-expansion reading it had before.
   `shred`, `del` or `erase`.
 - The line scan in `src/rules/quoted-tilde.ts`, run once per command line with
   quotes and backslashes removed, finds no shell, interpreter, `eval`, `source`,
-  `.`, `trap`, `alias` or other listed runner anywhere on the line. The lists are
-  separate from the shared ones, so other verdicts do not change.
+  `.`, `trap`, `alias`, `wsl` or other listed runner anywhere on the line. A
+  trailing `.exe` and version digits are ignored (`powershell.exe`,
+  `python3.11`). The lists are separate from the shared ones, so other verdicts
+  do not change.
+- The line does not contain `HOME` (`cat "$HOME${f#\~}"` builds the home path
+  from the quoted word).
+- No assignment has a value with a space (`MSG="a test" $SHELL -c ...`), which
+  would hide the command that follows it from the scan.
 - If the line contains `$`, a backtick, `|`, `<` or `>`, every command on it is
   in a short list of commands that do not run their input (`echo`, `printf`,
   `cat`, `ls`, `grep`, `sort`, `tee`, `cd`, ...). This covers variables, loops,
@@ -141,7 +147,9 @@ Wrong blocks, the same verdict as before this change:
   `npm install "~1.2.3"`.
 - A listed name anywhere on the line, also in prose (`echo "~4px at top"`), and
   a pipe or redirect next to a command outside the short list
-  (`echo "~4px" > f && git add f`).
+  (`echo "~4px" > f && git add f`). A quoted `>` counts as a redirect
+  (`gem install rails -v '~> 7.0'`).
+- Any line containing `HOME` or an assignment with a spaced value.
 
 Gaps:
 
