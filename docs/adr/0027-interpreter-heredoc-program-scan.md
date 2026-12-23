@@ -76,9 +76,16 @@ A body is simple when all of these hold:
   unquoted expansion anywhere else among the arguments, which could add
   options.
 - An option is accepted only when the number of values it takes is certain.
-- None of these filters applies when a command line with a heredoc ends with an
-  unquoted backslash, inside quotes or backticks, or inside `${`: the command
-  goes on after the body, and that part is not checked.
+- These filters apply only when the command line with the heredoc is proven
+  closed, because otherwise the command can go on after the body and that part
+  is not checked. The line is open, and the previous verdict stays, when:
+  - it ends with an unquoted backslash, inside quotes or inside `${`;
+  - a parenthesis or a square bracket opened after the `<<` is not closed
+    (`$(`, `<(`, `$((`, `A=(`, `$[`), or a parenthesis there comes with the
+    word `case`. Those opened before the `<<` do not count, so
+    `X=$(python3 <<'EOF' | jq .` stays allowed;
+  - a backtick, or a `$(`, `${` or `$[` inside double quotes, is not closed on
+    the line or holds quotes, parentheses or backslashes.
 - An `awk` program is not taken as a file name by the next condition, so
   `awk '{ print $1 }'` is allowed with `print(...)` in the body.
 - No later shell, interpreter or path command names a file that the program

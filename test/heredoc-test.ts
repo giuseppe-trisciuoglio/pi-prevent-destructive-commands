@@ -1034,6 +1034,27 @@ const continuedStages = [
 	"jq . $'x\\'\n' | bash",
 	"jq . ${X:-\n} | bash",
 ];
+const unclosedStages = [
+	"jq . > r.sh; X=$(date\n); bash r.sh",
+	"sed -n 1,5p > r.sh; X=$(date\n); bash r.sh",
+	"jq . > $(\necho r.sh); bash r.sh",
+	"sed -n 1,5p | cat - <(\n  date) | bash",
+	"jq . <(\necho f) | bash",
+	"jq . | cat $(\necho f) | bash",
+	"awk '{print}' | cat $(\necho f) | bash",
+	"python3 -m json.tool | cat $(\necho f) | bash",
+	"jq . $(\necho f) | bash",
+	"jq .; echo $((1 +\n2)); bash r.sh",
+	"sed -n p; echo $[1 +\n2]; bash r.sh",
+	"jq .; A=(a\nb); bash r.sh",
+	"jq .; x[1 +\n2]=3; bash r.sh",
+	'jq . "$(echo "\n")" | bash',
+	'sed -n p "$(echo "\n")" | bash',
+	'jq . "${X:-"\n}" | bash',
+	'jq . "`echo "\n"`" | bash',
+	"jq . $(case x in a)\n echo f;; esac) | bash",
+	"(jq .) | cat $(\necho f) | bash",
+];
 const miscountedStages = [
 	"python3 -x - -m json.tool",
 	"python3 -ux - -m json.tool",
@@ -1060,9 +1081,25 @@ const countedStages = [
 	"awk -F';' '{ print $1 }'",
 	"jq . # don't",
 	"sed -n 1p # a \\",
+	"jq . # (",
+	"jq '.a | length(1)'",
+	'jq --arg d "$(date)" .',
+	'jq --arg d "${HOME}" .',
+	"sed -n 1p <(date)",
 ];
+const closedCommands = [
+	"X=$(python3 <<'EOF' | jq .\nprint(1 / 2)\nEOF\n)",
+	"(cd sub && python3 <<'EOF' | jq .\nprint(1 / 2)\nEOF\n)",
+	"X=$(python3 <<'EOF' | sed -n 1,5p\nprint(1 / 2)\nEOF\n)",
+	"(cd sub && python3 <<'EOF' | awk '{ print $1 }'\nprint(1 / 2)\nEOF\n)",
+	"echo \"$(date)\"; python3 <<'EOF' | jq .\nprint(1 / 2)\nEOF",
+];
+for (const command of closedCommands) {
+	check(`a closed heredoc line keeps the data filter: ${command}`, guards.some(([, run]) => run(command).dangerous), false);
+}
 const stageVerdicts = [
 	{ stages: continuedStages, blocked: true },
+	{ stages: unclosedStages, blocked: true },
 	{ stages: miscountedStages, blocked: true },
 	{ stages: countedStages, blocked: false },
 	{ stages: loadingAwkStages, blocked: true },
