@@ -188,36 +188,41 @@ specifier starts with `./` or `../`, and so do a spread `...require(…)` or
 `[...require(…)]`, `export default require(…)` and `export default await
 import(…)`. The scan walks the program skipping strings, comments, template
 text and regular expressions, so specifier-shaped text inside them is not
-reported; `require` reached through another name (`myrequire`), as a property
-(`obj.require`) or as a private method (`this.#import`) is not a specifier
-either, and a word after `.`, `?.` or `#` is never `import`, `require` or a
-clause `from`, in every scan. A specifier is accepted only as a plain single- or
-double-quoted string without escapes; backtick or runtime-built specifiers keep
-the previous verdict, and an `import`/`require` shape that cannot be read with
-certainty relaxes nothing. The clause scan of `import`/`export` stops at the
-first word or character that cannot belong to a clause (`default`, `await`, a
-`.`, …), so only one place recognises a `require()` or `import()` call and a
-call through an object (`db.import('…')`, `loader.require('…')`) is never read
-as a specifier. The word `require` is harmless — the `require()` specifiers are
-resolved from the written folder — only as a call `require(` not preceded by
-`function` (also `function*`, `async function`), a member access
-`require.something`, after `typeof`, a property read `obj.require` not followed
-by an assignment, or the declaration `const/let/var require =` with the exact
-single-argument form `[module.|Module.]createRequire(import.meta.url)` or
-`createRequire(__filename)` whose closing parenthesis is not followed by `(` or
-`.`. Every other use — an assignment (`=`, `??=`, `||=`, `&&=`, `+=`, …), a
-parameter (`(require) =>`, `function f(require)`, `catch (require)`), a
-destructuring binding (`const { require } = …`, `[require] = …`), an object key
-(`{ require: make() }`), a renamed import (`import { x as require }`, `import
-require from`, `import * as require`), passing require to a function
-(`register(require)`) and a chained `createRequire(import.meta.url)(…)` — gives
-the name its own meaning: the `require()` specifiers then keep the present rule
-while `import` and `export` specifiers are unaffected. A declaration with a type
-annotation (`const require: NodeRequire = createRequire(import.meta.url)`) and
-a split declaration (`let require; require = createRequire(import.meta.url)`)
-are known strict cases that keep the present rule, and so is
-`globalThis['require'] = …`, which the scan cannot read. In doubt the present
-rule stays.
+reported, and a word after `.`, `?.` or `#` — across any JavaScript white space
+and line end, the scan reading identifiers by `\p{ID_Continue}` with `$`, U+200C
+and U+200D — is never `import`, `require` or a clause `from`, in every scan. A
+first line starting with `#!` is not program text: the scan skips it, and its
+own readable string literals are checked from the working directory. The clause
+scan of `import`/`export` stops at the first word or character that cannot
+belong to a clause (`default`, `await`, a `.`, …); after its closing brace only
+a `from` clause continues, and any other word returns the scan to the normal
+reading, so `export {}` followed by `import(…)`, a bare import or `require(…)`
+works without a semicolon. A call through an object (`db.import('…')`,
+`loader.require('…')`) is never read as a specifier. A specifier is accepted
+only as a plain single- or double-quoted string without escapes; backtick or
+runtime-built specifiers keep the previous verdict, and an `import`/`require`
+shape that cannot be read with certainty relaxes nothing. The word `require` is
+harmless — the `require()` specifiers are resolved from the written folder —
+only as a call `require(` not preceded by `function` (also `function*`,
+`async function`), a member access `require.something`, after `typeof`, a
+property read `obj.require` not followed by an assignment, or the declaration
+`const/let/var require =` with the exact single-argument form
+`[module.|Module.]createRequire(import.meta.url)` or `createRequire(__filename)`
+whose closing parenthesis is not followed by `(` or `.`. Every other use keeps
+the present rule, read or rebind alike — the scan does not follow data flow: an
+assignment (`=`, `??=`, `||=`, `&&=`, `+=`, …), a parameter (`(require) =>`,
+`function f(require)`, `catch (require)`), a destructuring binding (`const {
+require } = …`, `[require] = …`), an object key (`{ require: make() }`), a
+renamed import (`import { x as require }`, `import require from`, `import * as
+require`), a chained `createRequire(import.meta.url)(…)`, and also a plain read
+of the global (`if (require !== undefined)`, the `{ require }` shorthand,
+`const req = require`, `module.exports = require`, `!!require`, or a declaration
+that is not the first of its list). `import` and `export` specifiers are
+unaffected by all of these. A declaration with a type annotation (`const
+require: NodeRequire = createRequire(import.meta.url)`) and a split declaration
+(`let require; require = createRequire(import.meta.url)`) are known strict
+cases that keep the present rule, and so is `globalThis['require'] = …`, which
+the scan cannot read. In doubt the present rule stays.
 The specifiers stop being ordinary literals and are resolved from the folder of
 the written file, the resolved path still being checked against the working
 directory as a read, so `cat > tmp/work/probe.mjs <<'EOF'\nimport { launch }
@@ -289,6 +294,14 @@ Known limits:
 - A written file run indirectly (`Makefile`, `package.json`) is not recognised.
 - The symbolic-link rule reads the folders that exist when the command is analysed, so a written path that crosses a link with `..` (`cat > link/../real/p.mjs`) normalises the link away before the walk.
 - A link created on the same line, for example by unpacking an archive, does not exist on disk yet when the folders are examined.
+- `Object.defineProperty(globalThis, 'require', …)` and `Reflect.defineProperty(…)` give require another base unnoticed.
+- A shadowed `__filename` (variable or parameter) makes the exact `createRequire(__filename)` form resolve from another base.
+- A local shadowing of `module` or of `createRequire` itself before the exact declaration is not seen.
+- A trailing expression after the exact `createRequire(import.meta.url)` that is neither a call nor a member access (`? :`, `&&`) is not noticed.
+- Parenthesised or destructuring assignment of the global (`(globalThis.require) = …`, `[globalThis.require] = …`, `({ x: globalThis.require } = …)`) is not seen.
+- A unicode-escaped declaration (`const \u0072equire = …`) is invisible to the scan, while its later `require()` calls are read as specifiers.
+- `eval("globalThis.require = …")` and `new Function(…)` rebind require unnoticed.
+- A computed key (`globalThis[\`require\`] = …`) is the same accepted limit as `globalThis['require'] = …`.
 - `env '-Sbash -s' python3 <<EOF`, `alias python3=bash` and
   `x=$(node <<EOF ...); $x` run the body or its output unnoticed. Main already
   allows all three with `-`.
@@ -378,6 +391,15 @@ method, and the spread, array-spread, `export default require` and
 `export default await import` forms. They cover the methods named like the
 keywords (`db.import`, `loader.require`, `db?.import`, `import.meta.require`,
 `export default await jiti.import`, an object literal `{ from: … }`). They
+cover the export-clause-without-semicolon forms (`export {}` and `export { a }`
+followed by `require(…)`, `import(…)`, a bare import, `import x from`, `export {
+a as b, c }\nfrom`, `export * from`, `export default 1`, `export const a = 1`,
+and the kept blocks for `fs.readFileSync`, a `from` variable and a `from()` call
+after the clause), the Unicode identifier and white-space forms
+(`loader.caférequire`, `loader.caféimport`, `éimport`, NBSP, form feed, U+2028
+and U+FEFF after a dot, `requireé`), and the shebang forms (`--import` and
+`--require` with a path staying blocked, a plain shebang, `--import tsx` and a
+shebang comment with an apostrophe letting the scan continue). They
 cover captured subshell output, written scripts run later,
 descriptor duplication, `exec`, quoted operators and literals starting with a
 file command. They cover every interpreter heredoc form with options and

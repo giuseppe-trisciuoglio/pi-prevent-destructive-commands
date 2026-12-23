@@ -2486,6 +2486,54 @@ for (const head of [
 	case_(requireUse(head, "../sibling/index.js"), true, `a require with a meaning of its own keeps the present rule: ${head.split("\n")[0]}`);
 }
 for (const body of [
+	"export {}\nrequire('../tools/play.mjs')",
+	"export {};\nrequire('../tools/play.mjs');",
+	"export {}\nimport('../tools/play.mjs')",
+	"export {}\nimport '../tools/play.mjs'",
+	"export { a }\nimport x from '../tools/play.mjs'",
+	"export { a as b, c }\nfrom '../tools/play.mjs'",
+	"export * from '../tools/play.mjs'",
+	"export default 1\nrequire('../tools/play.mjs')",
+	"export const a = 1\nrequire('../tools/play.mjs')",
+]) {
+	case_(writtenScriptTo("tmp/work/probe.mjs", body, "node tmp/work/probe.mjs"), false, `an export clause without a semicolon leaves the rest to the normal scan: ${body.split("\n")[0]}`);
+}
+for (const body of [
+	"export {}\nfs.readFileSync('../../data.csv')",
+	"export { a }\nconst from = '../../data.csv'",
+	"export {}\nfrom('../../data.csv')",
+]) {
+	case_(writtenScriptTo("tmp/work/probe.mjs", body, "node tmp/work/probe.mjs"), true, `a path after a finished export clause keeps the present rule: ${body.split("\n")[1]!.split("(")[0]}`);
+}
+for (const body of [
+	"const d = loader.caf\u00e9require('../../data.csv')",
+	"const d = loader.caf\u00e9import('../../data.csv')",
+	"const \u00e9import = (p) => p\n\u00e9import('../../tools/play.mjs')",
+	"const p = obj.\u00a0require('../../data.csv')",
+	"const p = db.\u00a0import('../../data.csv')",
+	"const p = obj.\frequire('../../tools/play.mjs')",
+	"const p = obj.\u2028require('../../data.csv')",
+	"const p = obj?.\u00a0require('../../data.csv')",
+	"const p = obj.\ufeffrequire('../../data.csv')",
+	"const p = obj.require\u00e9('../../data.csv')",
+]) {
+	case_(writtenScriptTo("tmp/work/probe.mjs", body, "node tmp/work/probe.mjs"), true, `a unicode identifier or white space keeps the present rule: ${body.split("(")[0]}`);
+}
+for (const body of [
+	"#!/usr/bin/env -S node --import '../../data.csv'\nconst x = 1",
+	"#!/usr/bin/env -S node --require '../../data.csv'\nconst x = 1",
+]) {
+	case_(writtenScriptTo("tmp/work/probe.mjs", body, "node tmp/work/probe.mjs"), true, `a path on the shebang line keeps the present rule: ${body.split(" ")[3]}`);
+}
+for (const body of [
+	"#!/usr/bin/env node\nrequire('../tools/play.mjs')",
+	"#!/usr/bin/env node\nimport x from '../tools/play.mjs'",
+	"#!/usr/bin/env -S node --import tsx\nrequire('../tools/play.mjs')",
+	"#!/usr/bin/env node # it's\nimport x from '../tools/play.mjs'",
+]) {
+	case_(writtenScriptTo("tmp/work/probe.mjs", body, "node tmp/work/probe.mjs"), false, `a shebang line without a path lets the scan continue: ${body.split("\n")[1]!.slice(0, 20)}`);
+}
+for (const body of [
 	"const c = { ...require('../tools/play.mjs') };",
 	"const c = [...require('../tools/play.mjs')];",
 	"export default require('../tools/play.mjs');",

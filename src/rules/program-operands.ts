@@ -920,7 +920,25 @@ export interface ProgramLiterals {
 	specifiers: string[];
 }
 
-const JS_WORD_CHARACTER = /[$\w]/;
+const JS_WORD_CHARACTER = /[$_\p{ID_Continue}\u200C\u200D]/u;
+const JS_WHITE_SPACE = /\s/;
+
+function wordStarts(program: string, index: number): boolean {
+	const point = program.codePointAt(index)!;
+	return JS_WORD_CHARACTER.test(String.fromCodePoint(point));
+}
+
+function identifierEnd(program: string, index: number): number {
+	let end = index;
+	let i = index;
+	while (i < program.length) {
+		const point = program.codePointAt(i)!;
+		if (!JS_WORD_CHARACTER.test(String.fromCodePoint(point))) break;
+		i += point > 0xffff ? 2 : 1;
+		end = i;
+	}
+	return end;
+}
 
 const NON_EXPRESSION_ENDING_WORDS: ReadonlySet<string> = new Set([
 	"return", "typeof", "new", "delete", "void", "throw", "do", "else", "case", "yield",
@@ -930,7 +948,7 @@ function skipSpacesAndComments(program: string, index: number): number | null {
 	let i = index;
 	while (i < program.length) {
 		const character = program[i]!;
-		if (character === " " || character === "\t" || character === "\n" || character === "\r") {
+		if (JS_WHITE_SPACE.test(character)) {
 			i++;
 			continue;
 		}
@@ -991,8 +1009,7 @@ function regexEnd(program: string, index: number): number | null {
 		} else if (character === "[") {
 			inClass = true;
 		} else if (character === "/") {
-			i++;
-			while (i < program.length && JS_WORD_CHARACTER.test(program[i]!)) i++;
+			i = identifierEnd(program, i + 1);
 			return i;
 		}
 		i++;
@@ -1041,9 +1058,10 @@ function templateEnd(program: string, index: number, scan: SpecifierScan): numbe
 
 function fromScan(program: string, start: number, scan: SpecifierScan): number | null {
 	let i = start;
+	let closed = false;
 	while (i < program.length) {
 		const character = program[i]!;
-		if (character === " " || character === "\t" || character === "\n" || character === "\r") {
+		if (JS_WHITE_SPACE.test(character)) {
 			i++;
 			continue;
 		}
@@ -1059,10 +1077,10 @@ function fromScan(program: string, start: number, scan: SpecifierScan): number |
 			i = end;
 			continue;
 		}
-		if (JS_WORD_CHARACTER.test(character)) {
-			let j = i + 1;
-			while (j < program.length && JS_WORD_CHARACTER.test(program[j]!)) j++;
+		if (wordStarts(program, i)) {
+			const j = identifierEnd(program, i);
 			const word = program.slice(i, j);
+			if (closed && word !== "from") return i;
 			if (word === "require") scan.shadowed = true;
 			if (word === "from") {
 				const quoteAt = skipSpacesAndComments(program, j);
@@ -1080,7 +1098,12 @@ function fromScan(program: string, start: number, scan: SpecifierScan): number |
 			i = j;
 			continue;
 		}
-		if (character !== "{" && character !== "}" && character !== "," && character !== "*") return i;
+		if (character === "}") {
+			closed = true;
+			i++;
+			continue;
+		}
+		if (character !== "{" && character !== "," && character !== "*") return i;
 		i++;
 	}
 	return program.length;
@@ -1190,7 +1213,7 @@ function scanCodeAt(program: string, start: number, stop: string | null, scan: S
 	while (i < program.length) {
 		const character = program[i]!;
 		if (stop !== null && character === stop && braceDepth === 0) return i;
-		if (character === " " || character === "\t" || character === "\n" || character === "\r") {
+		if (JS_WHITE_SPACE.test(character)) {
 			i++;
 			continue;
 		}
@@ -1200,7 +1223,12 @@ function scanCodeAt(program: string, start: number, stop: string | null, scan: S
 			continue;
 		}
 		if (character === "/" && program[i + 1] === "/") {
-			const end = program.indexOf("\n", i);
+			let end = program.indexOf("\n", i);
+			const ls = program.indexOf("\u2028", i);
+			const ps = program.indexOf("\u2029", i);
+			for (const candidate of [end, ls, ps]) {
+				if (candidate >= 0 && (end < 0 || candidate < end)) end = candidate;
+			}
 			if (end < 0) return program.length;
 			i = end + 1;
 			continue;
@@ -1241,9 +1269,8 @@ function scanCodeAt(program: string, start: number, stop: string | null, scan: S
 			previous = character;
 			continue;
 		}
-		if (JS_WORD_CHARACTER.test(character)) {
-			let j = i + 1;
-			while (j < program.length && JS_WORD_CHARACTER.test(program[j]!)) j++;
+		if (wordStarts(program, i)) {
+			const j = identifierEnd(program, i);
 			const word = program.slice(i, j);
 			const after = scanWord(program, word, j, previous, lastWord, scan);
 			if (after === null) return null;
@@ -1282,6 +1309,14 @@ function relativeModuleSpecifiers(program: string): ModuleSpecifierToken[] | nul
 export function simpleProgramLiterals(program: string, language: "js" | "python"): ProgramLiterals | null {
 	if (SHELL_ANALYSIS_TRIGGERS.some((trigger) => trigger.test(program))) return null;
 	if (language === "js" && (JS_COMMENT_QUOTE.test(program) || JS_NESTED_TEMPLATE.test(program))) return null;
+	const shebangLiterals: string[] = [];
+	if (language === "js" && program.startsWith("#!")) {
+		const lineEnd = program.indexOf("\n");
+		const firstLine = lineEnd < 0 ? program : program.slice(0, lineEnd);
+		const found = extractProgramLiterals(firstLine, "js");
+		if (found !== null) shebangLiterals.push(...found);
+		program = lineEnd < 0 ? "" : program.slice(lineEnd + 1);
+	}
 	const specifierTokens = language === "js" ? relativeModuleSpecifiers(program) : [];
 	let masked = program;
 	const specifiers: string[] = [];
@@ -1296,5 +1331,5 @@ export function simpleProgramLiterals(program: string, language: "js" | "python"
 	if (literals.some((literal) => URL_WITH_OUTSIDE_PATH.test(literal))) return null;
 	const changesDirectory = literals.some((literal) => literal.split("\n").some((line) => RUNS_CD.test(line.trim())));
 	if (changesDirectory) return null;
-	return { literals, specifiers };
+	return { literals: [...shebangLiterals, ...literals], specifiers };
 }
