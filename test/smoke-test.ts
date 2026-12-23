@@ -458,6 +458,50 @@ const cases: CheckCase[] = [
 	{ command: "aws rds delete-db-instance --db-instance-id x", expectBlocked: true },
 	{ command: "aws cloudformation delete-stack --stack-name x", expectBlocked: true },
 	{ command: "aws s3 ls", expectBlocked: false },
+	{ command: "aws --profile prod s3 rm s3://b/k", expectBlocked: true },
+	{ command: "aws --region eu-west-1 s3 rm s3://b/k --recursive", expectBlocked: true },
+	{ command: "aws --profile prod s3 rb s3://b --force", expectBlocked: true },
+	{ command: "aws --profile prod ec2 terminate-instances --instance-ids i-1", expectBlocked: true },
+	{ command: "aws --profile prod dynamodb delete-table --table-name t", expectBlocked: true },
+	{ command: "aws --output json --profile prod s3 rm s3://b/k", expectBlocked: true },
+	{ command: "aws --endpoint-url https://example.invalid --ca-bundle /p --cli-read-timeout 5 --cli-connect-timeout 5 --cli-binary-format raw-in s3 rm s3://b/k", expectBlocked: true },
+	{ command: "aws --query 'Items[0]' s3 rm s3://b/k", expectBlocked: true },
+	{ command: "aws --color auto s3 rm s3://b/k", expectBlocked: true },
+	{ command: "aws --unknown val s3 rm s3://b/k", expectBlocked: true },
+	{ command: "aws --unknown s3 rm s3://b/k", expectBlocked: true },
+	{ command: "sudo aws --profile prod s3 rm s3://b/k", expectBlocked: true },
+	{ command: "env AWS_PAGER= aws --profile prod s3 rm s3://b/k", expectBlocked: true },
+	{ command: "bash -c 'aws --profile prod s3 rm s3://b/k'", expectBlocked: true },
+	{ command: "aws --profile prod s3 ls", expectBlocked: false },
+	{ command: "aws --profile prod s3 cp a s3://b/k", expectBlocked: false },
+	{ command: "aws --profile rm s3 ls", expectBlocked: false },
+	{ command: "aws --region eu-west-1 ec2 describe-instances", expectBlocked: false },
+	{ command: "aws --unknown val s3 ls", expectBlocked: false },
+	{ command: "gh -R o/r repo delete x", expectBlocked: true },
+	{ command: "gh --repo o/r release delete v1", expectBlocked: true },
+	{ command: "gh --hostname example.invalid repo delete x", expectBlocked: true },
+	{ command: "gh --unknown val repo delete x", expectBlocked: true },
+	{ command: "gh --unknown repo delete x", expectBlocked: true },
+	{ command: "sudo gh -R o/r repo delete x", expectBlocked: true },
+	{ command: "env X=1 gh -R o/r repo delete x", expectBlocked: true },
+	{ command: "bash -c 'gh -R o/r repo delete x'", expectBlocked: true },
+	{ command: "gh -R o/r pr list", expectBlocked: false },
+	{ command: "gh -R o/delete repo view", expectBlocked: false },
+	{ command: "gh --unknown val repo view", expectBlocked: false },
+	{ command: "aws s3 --profile prod rm s3://b/k", expectBlocked: true },
+	{ command: "aws ec2 --profile prod terminate-instances --instance-ids i-1", expectBlocked: true },
+	{ command: "gh release --repo o/r delete v1", expectBlocked: true },
+	{ command: "gh pr -R o/r close -d 1", expectBlocked: true },
+	{ command: "gh pr --unknown close -d 1", expectBlocked: true },
+	{ command: "aws --profile=$(cat p) s3 rm s3://b/k", expectBlocked: true },
+	{ command: "gh --repo=$(cat f) repo delete x", expectBlocked: true },
+	{ command: "gh -R $(cat f) repo delete x", expectBlocked: true },
+	{ command: "gh -R$(cat f) repo delete x", expectBlocked: true },
+	{ command: "gh pr -R o/r view 1", expectBlocked: false },
+	{ command: "gh pr -R close view 1", expectBlocked: false },
+	{ command: "aws s3 --profile rm ls", expectBlocked: false },
+	{ command: "aws s3 --profile prod ls", expectBlocked: false },
+	{ command: "aws --profile=$(cat p) s3 ls", expectBlocked: false },
 
 	// ─── Wrappers + shell + find + xargs ──────────────────────────────────────
 	{ command: "sudo rm /etc/hosts", expectBlocked: true },
@@ -1222,5 +1266,12 @@ check('sliced tokens retain escaped parenthesis indexes', [0, 3].map((index) => 
 	const linear = hasLinearScaling((size) => checkCommand(commandFor(size), CWD).dangerous, 250, 1000);
 	const allowed = !checkCommand(commandFor(1), CWD).dangerous;
 	check("repeated git restore commands scale linearly", linear && allowed, true);
+}
+{
+	const awsFor = (size: number) => `aws ec2 run-instances ${Array.from({ length: size }, (_, i) => `--flag${i}`).join(" ")}`;
+	const ghFor = (size: number) => `gh pr ${Array.from({ length: size }, (_, i) => `--flag${i}`).join(" ")} list`;
+	const awsLinear = hasLinearScaling((size) => checkCommand(awsFor(size), CWD).dangerous, 10, 400);
+	const ghLinear = hasLinearScaling((size) => checkCommand(ghFor(size), CWD).dangerous, 10, 400);
+	check("aws and gh commands with 400 options scale linearly", awsLinear && ghLinear, true);
 }
 finishTest('smoke');
