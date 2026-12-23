@@ -5,6 +5,7 @@
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { performance } from "node:perf_hooks";
 import { checkTokens, type CheckResult } from "../src/checker";
 import { PROJECT_CONFIG_RELATIVE_PATH, resetProjectConfigCache } from "../src/project-config";
 import { tokenize } from "../src/tokenizer";
@@ -206,4 +207,44 @@ export function finishTest(label: string): void {
 	} else {
 		console.log(`\nAll ${label} tests passed.`);
 	}
+}
+
+const TIMING_RUNS = 5;
+const TIMING_ABSOLUTE_LIMIT_MS = 10_000;
+
+function scalingIsLinear(smallSize: number, largeSize: number, smallMs: number, largeMs: number): boolean {
+	const sizeRatio = largeSize / smallSize;
+	return largeMs <= TIMING_ABSOLUTE_LIMIT_MS && largeMs <= smallMs * sizeRatio * 2;
+}
+
+export function hasLinearScaling(run: (size: number) => unknown, smallSize: number, largeSize: number): boolean {
+	let smallMs = Number.POSITIVE_INFINITY;
+	let largeMs = Number.POSITIVE_INFINITY;
+	for (let attempt = 0; attempt < TIMING_RUNS; attempt++) {
+		const smallStarted = performance.now();
+		run(smallSize);
+		smallMs = Math.min(smallMs, performance.now() - smallStarted);
+		const largeStarted = performance.now();
+		run(largeSize);
+		largeMs = Math.min(largeMs, performance.now() - largeStarted);
+	}
+	return scalingIsLinear(smallSize, largeSize, smallMs, largeMs);
+}
+
+export async function hasLinearScalingAsync(
+	run: (size: number) => Promise<unknown>,
+	smallSize: number,
+	largeSize: number,
+): Promise<boolean> {
+	let smallMs = Number.POSITIVE_INFINITY;
+	let largeMs = Number.POSITIVE_INFINITY;
+	for (let attempt = 0; attempt < TIMING_RUNS; attempt++) {
+		const smallStarted = performance.now();
+		await run(smallSize);
+		smallMs = Math.min(smallMs, performance.now() - smallStarted);
+		const largeStarted = performance.now();
+		await run(largeSize);
+		largeMs = Math.min(largeMs, performance.now() - largeStarted);
+	}
+	return scalingIsLinear(smallSize, largeSize, smallMs, largeMs);
 }
