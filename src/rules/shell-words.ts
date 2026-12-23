@@ -68,7 +68,7 @@ function endOfQuoteOrExpansion(text: string, index: number, quoted: boolean, dep
 	return null;
 }
 
-export function scanShellWords(text: string): ShellScan | null {
+function scanShellWordsUncached(text: string): ShellScan | null {
 	const words: ShellWord[] = [];
 	const wordIndexByCharacter = new Int32Array(text.length).fill(-1);
 	const commandNumberByCharacter = new Int32Array(text.length);
@@ -131,4 +131,17 @@ export function scanShellWords(text: string): ShellScan | null {
 	}
 	endWord();
 	return { words, wordIndexByCharacter, commandNumberByCharacter };
+}
+
+let lastShellWordsText: string | undefined;
+let lastShellScan: ShellScan | null = null;
+let hasLastShellScan = false;
+
+export function scanShellWords(text: string): ShellScan | null {
+	if (hasLastShellScan && text === lastShellWordsText) return lastShellScan;
+	const scan = scanShellWordsUncached(text);
+	lastShellWordsText = text;
+	lastShellScan = scan;
+	hasLastShellScan = true;
+	return scan;
 }
