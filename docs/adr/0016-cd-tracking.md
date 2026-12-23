@@ -37,6 +37,14 @@ leave the working directory:
   started from become candidates again. `cd dir || exit [n]` / `|| return [n]`
   is certain for the rest of the line. A pipeline belongs to its chain. `( … )`
   restores the candidates on exit.
+- **Maximum number of candidates.** The candidates are kept without duplicates
+  in a set and capped at 4096 (`MAX_CANDIDATE_DIRECTORIES` in
+  `src/cwd-tracking.ts`); `unionCandidates` reports when a union would go past
+  it and the state is then marked unresolved, so later `cd` do no more work.
+  Beyond the cap the directory is handled like one a `cd` cannot resolve
+  statically: the workdir guard blocks the command and the destructive checker
+  treats the candidates as unknown (`null`). Up to the cap the verdicts are the
+  ones without a cap. Issue #219.
 - **`pushd`/`popd`.** `pushd dir` is tracked like `cd dir`. After `popd` every
   directory visited so far is a candidate. `pushd` without a directory,
   `cd`/`pushd` with `+N`/`-N` or with more than one operand are blocked.
@@ -70,7 +78,13 @@ leave the working directory:
 - Not covered: symlinks inside the working directory that point outside it,
   sequence braces (`{1..3}`, which cannot produce `..` or `/`), and backticks
   inside a quoted string that contains whitespace (analysed as before).
+- A chain of `cd` joined by `;`, a newline or `||` keeps every directory it may
+  have been in, doubling with each `cd`. Up to 4096 of them are followed with
+  the verdicts this ADR describes; beyond that the workdir guard blocks the
+  command and the destructive checker treats the directory as unknown. A
+  command with 50 `cd` is analysed in a few tens of milliseconds.
 
 ## Verification
 
-`npm run test:workdir-guard` and `npm run test:smoke` contain the cases above.
+`npm run test:workdir-guard` and `npm run test:smoke` contain the cases above,
+including the 50 `cd` timings and the limit of 4096.

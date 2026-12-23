@@ -327,7 +327,7 @@ export function checkTokens(
 			cursor.setCurrentCwd(state);
 		}
 		// Every directory the shell may be in here (see `cwd-tracking.ts`); `null` is unknown.
-		const cwds = state.cwds;
+		const cwds: readonly (string | null)[] = state.unresolved ? [...state.cwds, null] : state.cwds;
 		const knownCwds = cwds.map((candidate) => candidate ?? cwd);
 		const forEachCwd = (check: (candidate: string) => CheckResult): CheckResult => {
 			for (const candidate of knownCwds) {
