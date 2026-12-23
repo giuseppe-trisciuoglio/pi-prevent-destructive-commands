@@ -1,5 +1,5 @@
 import { FIND_EXEC_FLAGS, SHELL_OPERATORS } from "../config";
-import { isShellOperator, joinedWord } from "../tokenizer";
+import { isEscapedOrQuotedOperator, isShellOperator, joinedWord, tokenSource } from "../tokenizer";
 import { COMMAND_SEPARATORS } from "../token-segments";
 
 interface Word {
@@ -71,13 +71,29 @@ const COMMANDS: ReadonlyMap<string, CommandSpec> = new Map<string, CommandSpec>(
 		],
 		written: (args) => ({ files: args.operands.length > 1 ? args.operands.slice(-1) : [] }),
 	}],
+	["cp", {
+		short: "t",
+		long: ["--target-directory"],
+		written: (args) => ({ directories: values(args, "t", "--target-directory") }),
+	}],
+	["mv", {
+		short: "t",
+		long: ["--target-directory"],
+		written: (args) => ({ directories: values(args, "t", "--target-directory") }),
+	}],
 	["patch", {
 		short: "iodpFzBDgVYr",
 		long: [
 			"--input", "--output", "--directory", "--strip", "--fuzz", "--suffix", "--prefix", "--ifdef", "--get",
 			"--version-control", "--basename-prefix", "--reject-file", "--reject-format", "--quoting-style",
 		],
-		written: (args) => ({ files: args.operands.slice(0, 1), directories: values(args, "d", "--directory") }),
+		written: (args) => ({
+			files: [
+				...args.operands.slice(0, 1),
+				...(has(args, "--dry-run") ? [] : values(args, "r", "--reject-file")),
+			],
+			directories: values(args, "d", "--directory"),
+		}),
 	}],
 	["tar", {
 		short: "fCbXTIKNVgHFL",
@@ -88,8 +104,12 @@ const COMMANDS: ReadonlyMap<string, CommandSpec> = new Map<string, CommandSpec>(
 			"--mtime", "--strip-components", "--to-command", "--starting-file", "--index-file", "--warning",
 			"--rmt-command", "--rsh-command", "--checkpoint-action", "--sort",
 		],
-		grouped: (word, position) => !word.startsWith("-") ? position === 0 : /^-[A-Za-z]*(?:fC|Cf)$/.test(word),
-		written: (args) => (has(args, "x", "--extract", "--get") ? { directories: values(args, "C", "--directory") } : {}),
+		grouped: (word, position) => !word.startsWith("-")
+			? position === 0
+			: /^-[A-Za-z]*(?:f[A-Za-z]*C|C[A-Za-z]*f)[A-Za-z]*$/.test(word),
+		written: (args) => (has(args, "x", "--extract", "--get")
+			? { directories: values(args, "C", "--directory", "--one-top-level") }
+			: {}),
 	}],
 	["unzip", {
 		short: "dP",
@@ -149,11 +169,34 @@ function parseArguments(words: readonly Word[], spec: Options): Arguments {
 	return { options, operands };
 }
 
+function commandWord(tokens: readonly string[], index: number): { word: string; end: number } {
+	const joined = joinedWord(tokens, index);
+	const source = tokenSource(tokens);
+	const start = source?.starts[index];
+	if (start === undefined) return joined;
+	const token = tokens[index]!;
+	const ansi = source?.text.startsWith("$'", start) ||
+		(token.endsWith("=$") && source?.text[start + token.length] === "'");
+	if (!ansi) return joined;
+	const dollar = token === "$" ? 0 : token.length - 1;
+	return { word: joined.word.slice(0, dollar) + joined.word.slice(dollar + 1), end: joined.end };
+}
+
 function simpleCommands(tokens: readonly string[]): Word[][] {
 	const commands: Word[][] = [[]];
 	for (let i = 0; i < tokens.length;) {
 		const token = tokens[i]!;
 		if (isShellOperator(tokens, i)) {
+			const current = commands.at(-1)!;
+			const findTerminator = token === ";" &&
+				isEscapedOrQuotedOperator(tokens, i) &&
+				current.some((word) => word.text === "find") &&
+				current.some((word) => FIND_EXEC_FLAGS.has(word.text));
+			if (findTerminator) {
+				current.push({ text: token, index: i });
+				i++;
+				continue;
+			}
 			if (token === "&" && tokens[i + 1]?.startsWith(">")) i++;
 			else if (COMMAND_SEPARATORS.has(token) || token === "(" || token === ")") {
 				commands.push([]);
@@ -165,7 +208,7 @@ function simpleCommands(tokens: readonly string[]): Word[][] {
 			}
 			continue;
 		}
-		const { word, end } = joinedWord(tokens, i);
+		const { word, end } = commandWord(tokens, i);
 		commands.at(-1)!.push({ text: word, index: i });
 		i = end;
 	}

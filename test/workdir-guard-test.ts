@@ -1098,6 +1098,112 @@ case_('perl -Ilib -i -pe s/a/b/ .git/config', true, "perl -I is the include path
 case_('perl -I lib -i -pe s/a/b/ .git/config', true, "perl -I is the include path, not in-place editing");
 case_('perl -Ilib -pi -e s/a/b/ .git/config', true, "perl -I is the include path, not in-place editing");
 case_('perl -i.bak -Ilib -pe s/a/b/ .git/config', true, "perl -I is the include path, not in-place editing");
+
+for (const command of [
+	"cp -t .git src/a.ts",
+	"mv --target-directory=.git a",
+	"patch -r .git/rej src/a.ts p.diff",
+	"tar -xf a.tar --one-top-level=.git",
+	"tar -Cxf .git a.tar",
+	"find . -name x -exec cat {} \\; -exec touch .git/x \\;",
+	"cp -t ~/.agents/skills/x src/a.ts",
+	"mv --target-directory=~/.pi/skills/x a",
+	"patch -r ~/.agents/skills/x/rej src/a.ts p.diff",
+	"tar -xf a.tar --one-top-level=~/.pi/skills/x",
+	"tar -Cxf ~/.agents/skills/x a.tar",
+	"find . -name x -exec cat {} \\; -exec touch ~/.pi/skills/x/f \\;",
+	"cp --target-directory .git src/a.ts",
+	"cp --target-directory=.git src/a.ts",
+	"cp -t.git src/a.ts",
+	"cp -vt .git src/a.ts",
+	"cp src/a.ts -t .git",
+	"cp --target-directory=\".git\" src/a.ts",
+	"cp -t \".g\"\"it\" src/a.ts",
+	"cp -t $'.git' src/a.ts",
+	"cp -t $'.g'\"it\" src/a.ts",
+	"sudo cp -t .git src/a.ts",
+	"env mv -t .git src/a.ts",
+	"mv -t.git src/a.ts",
+	"mv src/a.ts --target-directory=.git",
+	"2>/dev/null mv --target-directory=.git src/a.ts",
+	"patch --reject-file .git/rej src/a.ts p.diff",
+	"patch --reject-file=.git/rej src/a.ts p.diff",
+	"patch -r.git/rej src/a.ts p.diff",
+	"patch src/a.ts p.diff -r .git/rej",
+	"patch -r \".git/\"rej src/a.ts p.diff",
+	"patch --reject-file=$'.git/rej' src/a.ts p.diff",
+	"REJ=.git/rej; patch -r \"$REJ\" src/a.ts p.diff",
+	"bash -c 'patch -r .git/rej src/a.ts p.diff'",
+	"tar --one-top-level=.git -xf a.tar",
+	"tar -xf a.tar --one-top-level=\".git\"",
+	"tar -xf a.tar --one-top-level=$'.git'",
+	"tar -Cvxpf .git a.tar",
+	"tar -fxC a.tar .git",
+	"tar Cxf .git a.tar",
+	"tar -Cxf \".g\"\"it\" a.tar",
+	"tar -Cxf .git a.tar 2>/dev/null",
+	"sudo tar -Cxf .git a.tar",
+	"find src -exec tar -Cxf .git a.tar \\;",
+	"find . -exec cat {} \\; -exec grep x {} \\; -exec touch .git/x \\;",
+	"find . -exec cat {} \\; -exec touch 2>/dev/null .git/x \\;",
+	"find . -execdir cat {} \\; -execdir touch .git/x \\;",
+	"find . -ok cat {} \\; -ok touch .git/x \\;",
+	"find . -okdir cat {} \\; -okdir touch .git/x \\;",
+	"find . -exec cat {} + -exec cp -t .git {} \\;",
+	"find . -exec cat {} \\; -exec patch -r .git/rej {} p.diff \\;",
+	"sudo find . -exec cat {} \\; -exec touch .git/x \\;",
+	"bash -c 'find . -exec cat {} \\; -exec touch .git/x \\;'",
+]) case_(command, true, "remaining write form into protected metadata");
+
+for (const command of [
+	"cp -t dist src/a.ts",
+	"mv --target-directory=dist src/a.ts",
+	"cp -t \"$row\" src/a.ts",
+	"mv -t \"$w\" src/a.ts",
+	"patch -r \"$w\" src/a.ts p.diff",
+	"patch --dry-run -r .git/rej src/a.ts p.diff",
+	"patch -r $(cat rejfile) src/a.ts p.diff",
+	"tar -xf a.tar --one-top-level",
+	"tar -xf a.tar --one-top-level .git",
+	"tar -cf a.tar --one-top-level=.git src",
+	"tar -tf a.tar --one-top-level=.git",
+	"tar -xf a.tar --one-top-level=\"$row\"",
+	"tar -Cxf \"$FILE\" a.tar",
+	"tar -Cxf dist a.tar",
+	"find . -exec cat {} \\; -exec touch dist/x \\;",
+	"find . -exec cat {} \\; -exec cat .git/HEAD \\;",
+	"find . -exec cat {} \\; -exec touch \"$FILE\" \\;",
+]) case_(command, false, "uncertain or harmless write operand keeps its verdict");
+
+case_("pushd .git && ls && popd && touch src/x", false, "a successful pushd/popd pair restores the prior directory");
+case_("pushd ~/.agents/skills/x && ls && popd && touch src/x", false, "pushd/popd also restores after visiting skills");
+case_("pushd .git 2>/dev/null && ls && popd 2>/dev/null && touch src/x", false, "redirects do not hide a balanced directory-stack pair");
+case_("pushd .git &&\nls &&\npopd &&\ntouch src/x", false, "a balanced directory-stack pair across lines");
+case_("pushd .git && ls || popd; touch src/x", true, "a conditional pop does not hide the successful pushd branch");
+case_("pushd .git && popd || true; touch src/x", true, "a popd failure branch remains conservative");
+case_("pushd .git && popd && touch ../x", true, "a path outside after popd stays blocked");
+case_("cd .git && ls || true; touch src/x", true, "a successful cd still leaves the later write inside metadata");
+
+case_(`node -e 'console.log("touch .git/x")'`, false, "an inline program prints a command as data");
+case_(`node --eval='console.log("touch ~/.agents/skills/x/f")'`, false, "printed skill write text is data");
+case_(`node -e 'console.log("cat /etc/passwd")' 2>/dev/null`, false, "printed read text with discarded errors is data");
+case_(`node -e 'console.log("touch .git/x"); execSync("touch .git/x")'`, true, "an executed command beside printed text stays blocked");
+case_(`node -e 'console.log(execSync("touch .git/x"))'`, true, "a command executed to produce printed text stays blocked");
+case_(`node -e 'console.log("touch .git/x")' | bash`, true, "printed text piped to a shell stays blocked");
+case_(`node -e 'console.log("touch .git/x")' > r.sh; bash r.sh`, true, "printed text written and run stays blocked");
+case_(`bash -c "$(node -e 'console.log(\\"touch .git/x\\")')"`, true, "printed text captured for a nested shell stays blocked");
+
+case_(`cat <<< "touch .git/x"`, false, "a cat here-string is data");
+case_(`cat <<<"touch ~/.pi/skills/x/f"`, false, "an attached cat here-string is data");
+case_(`cat <<< $'touch .git/x'`, false, "an ANSI-C quoted cat here-string is data");
+case_(`cat <<< "touch "'.git/x'`, false, "joined quoting in a cat here-string is data");
+case_(`sudo cat <<< "cat /etc/passwd"`, false, "cat here-string data behind a wrapper");
+case_(`cat <<< "touch .git/x" | bash`, true, "cat here-string text piped to a shell stays blocked");
+case_(`cat <<< "touch .git/x" > r.sh; bash r.sh`, true, "cat here-string text written and run stays blocked");
+case_(`cat <<< "$(touch .git/x)"`, true, "a substitution in cat here-string data still runs");
+case_(`bash <<< "touch .git/x"`, true, "a shell here-string still executes its data");
+case_(`bash -c "$(cat <<< \\"touch .git/x\\")"`, true, "cat output captured for a nested shell stays blocked");
+
 case_("bash -c \"cat /etc/passwd\"", true, "nested shell command is analyzed");
 case_("eval \"cat /etc/passwd\"", true, "quoted command line is analyzed");
 case_("echo hello", false, "no path");

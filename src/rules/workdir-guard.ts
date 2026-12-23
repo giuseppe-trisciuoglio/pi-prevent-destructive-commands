@@ -35,6 +35,8 @@ import {
 	type CwdState,
 	applyCd,
 	atCommandStart,
+	controlOperatorAfter,
+	controlOperatorBefore,
 	initialCwdState,
 	isCommandPosition,
 	isRunAsCommand,
@@ -1478,6 +1480,19 @@ function runsAsLineCommand(tokens: readonly string[], index: number): boolean {
 	return !isRedirectTarget(tokens, index) && isRunAsCommand(tokens, index);
 }
 
+function isCatHereStringData(tokens: readonly string[], index: number): boolean {
+	let start = index;
+	while (start > 0 && isGluedToPrevious(tokens, start)) start--;
+	const end = joinedWord(tokens, start).end;
+	for (let k = start; k < end; k++) {
+		if (isExpandableToken(tokens[k]!) || tokens[k]!.includes("`")) return false;
+	}
+	return tokens[start - 2] === "<<" &&
+		tokens[start - 1] === "<" &&
+		commandHeadAt(tokens, start)?.word === "cat" &&
+		!textOutputIsCaptured(tokens, simpleCommandStart(tokens, start), start);
+}
+
 function hasExecutedLineShell(tokens: readonly string[]): boolean {
 	return tokens.some((token, index) => {
 		if (!SHELL_COMMANDS.has(token) && token !== "eval" && token !== "source" && token !== ".") return false;
@@ -1781,6 +1796,7 @@ function checkCommandTokens(
 	const cursor = createCommandTokenCursor<CwdState<string>>(tokens, initialCwdState(cwd));
 	/** Every directory a `cd`/`pushd` of this command line may have moved to: where `popd` can return. */
 	let visited: readonly string[] = [cwd];
+	const pushdStack: CwdState<string>[] = [];
 	const checkedAsWord = new Set<number>();
 	const findPlaceholderIndices = new Set<number>();
 	const xargsPlaceholderIndices = new Set<number>();
@@ -1892,7 +1908,11 @@ function checkCommandTokens(
 
 		const language = programIndices.get(i);
 		if (language !== undefined && !expands) {
-			const literals = extractProgramLiterals(programText(token), language);
+			const literals = extractProgramLiterals(
+				programText(token),
+				language,
+				depth === 0 && !textOutputIsCaptured(tokens, simpleCommandStart(tokens, i), i),
+			);
 			if (literals !== null) {
 				for (const literal of literals) {
 					const r = forEachCwd((candidate) => checkProgramLiteral(literal, candidate, boundaryCwd, depth));
@@ -2008,6 +2028,7 @@ function checkCommandTokens(
 			}
 			const expandedTarget = expandTmpdir(expandLiteralAssignments(target, literalAssignments));
 			const literalTarget = typeof expandedTarget === "string" ? expandedTarget : target;
+			if (token === "pushd") pushdStack.push(state);
 			const next = applyCd(tokens, i, cd.end, state, (candidate) => resolvePath(literalTarget, candidate) ?? candidate);
 			visited = [...new Set([...visited, ...next.chain])];
 			cursor.setCurrentCwd(next);
@@ -2015,8 +2036,19 @@ function checkCommandTokens(
 			continue;
 		}
 
-		// `popd` returns to a directory of the stack: any directory visited so far.
 		if (token === "popd" && isCommandPosition(tokens, i)) {
+			const popd = parseCdOperands(tokens, i);
+			const before = controlOperatorBefore(tokens, i);
+			const reached = before === null || before === ";" || before === "&&" || before === "(";
+			const previous = reached && popd.end === i + 1 ? pushdStack.at(-1) : undefined;
+			if (previous !== undefined) {
+				pushdStack.pop();
+				if (controlOperatorAfter(tokens, popd.end) === "&&") {
+					cursor.setCurrentCwd({ cwds: previous.cwds, chain: [...new Set([...state.chain, ...previous.cwds])] });
+					cursor.skipTo(popd.end);
+					continue;
+				}
+			}
 			const all = [...new Set([...cwds, ...visited])];
 			cursor.setCurrentCwd({ cwds: all, chain: [...new Set([...state.chain, ...all])] });
 			continue;
@@ -2193,6 +2225,8 @@ function checkCommandTokens(
 				continue;
 			}
 		}
+
+		if (depth === 0 && isCatHereStringData(tokens, i)) continue;
 
 		if (/\s/.test(token) && (token.includes("/") || RUNS_CD.test(token.replace(/\\(.)/gs, "$1")))) {
 			const from = simpleCommandStart(tokens, i);

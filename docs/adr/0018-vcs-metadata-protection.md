@@ -3,7 +3,7 @@
 - Status: accepted
 - Date: 2026-12-05
 - Author: Giuseppe Trisciuoglio
-- Issue: [#79](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/79), [#181](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/181)
+- Issue: [#79](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/79), [#181](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/181), [#189](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/189)
 
 ## Context
 
@@ -119,6 +119,31 @@ handling (readable, not writable; see
   at the first shell operator (git stash/reflog/remote/worktree subcommand
   checks, `crontab`, `systemctl`/`init`, registry and cloud CLIs, AWS, non-git
   VCS CLIs and `gh` subcommands) are unchanged and keep their previous verdicts.
+- **Remaining option writes and every `find` action.** The write-operand table
+  covers `cp`/`mv -t` and `--target-directory`, the `patch -r`/`--reject-file`
+  reject output, `tar --one-top-level=DIR` during extraction, and dashed or
+  old-style `tar` clusters containing both `C` and `f`, including `-Cxf`.
+  `--one-top-level` has an optional attached value, so a separate following word
+  is not consumed as its directory. `patch --dry-run` adds no reject-file write.
+  An escaped or quoted `;` terminating one `find` action no longer ends the
+  write scan: every later `-exec`, `-execdir`, `-ok` and `-okdir` action is
+  visited. These checks still add a block only when read access is allowed but
+  write access is not, leaving unresolved operands and existing verdicts intact.
+- **Completed directory-stack pairs.** After a statically resolved `pushd`, a
+  plain `popd` reached through the same unconditional chain restores the saved
+  candidate directories for a following `&&` continuation. Thus `pushd .git &&
+  ls && popd && touch src/x` is allowed. If the pop is conditional, has operands
+  or options, or its success is not required by the following command, every
+  previously visited directory remains a candidate. `cd .git && ls || true;
+  touch src/x` remains blocked: when `cd` and `ls` succeed, `touch` really runs
+  in `.git`, so allowing it would open a gap.
+- **Printed commands and here-string data.** At top level, a direct string
+  argument to Node `console.debug`/`error`/`info`/`log`/`warn` is data when its
+  output is not captured, as is a literal `cat <<< ...` word. Actual interpreter
+  execution such as `execSync`, command substitutions, nested command analysis,
+  output pipes or captured files, and here-strings given to shells retain the
+  command analysis. The exemption is deliberately not inferred for nested
+  output later consumed by `bash`, `eval` or a process substitution.
 - **Reason.** The block names the path and states that VCS metadata directories
   are read-only for the agent because deleting or altering them loses repository
   history.
@@ -160,18 +185,18 @@ handling (readable, not writable; see
   root is blocked, and the restricting-test scan does not model `find`'s
   `-o`/positional semantics (see the decision above).
 - `src/rules/write-operands.ts` holds one option table per command for `touch`,
-  `mkdir`, in-place `sed` and `perl`, the `rsync` destination, the `patch` file
-  operand and `-d`/`--directory`, and `tar`/`unzip` extraction directories. The
-  workdir guard adds a block only when a listed operand may be read but not
-  written (VCS metadata, installed skills, temp root), on top of its other
-  checks. An operand that cannot be resolved statically (`"$FILE"`, `$(...)`)
-  therefore keeps the verdict of those checks.
-- Writes by interpreters and editors stay uncovered. So do these forms:
-  `gtar`/`bsdtar`, `cp --target-directory=.git`, `tar -x`/`unzip` without
-  `-C`/`-d` after `cd .git`, operands that come from a `for` loop or a pipe
-  (`echo .git/x | xargs touch`, `find .git | xargs sed -i ...`), and, for `cp`
-  and the other write commands outside the list above, quoted paths containing
-  a space.
+  `mkdir`, in-place `sed` and `perl`, the `rsync` destination, `cp`/`mv` target
+  directories, the `patch` file operand, reject file and `-d`/`--directory`, and
+  `tar`/`unzip` extraction directories. The workdir guard adds a block only when
+  a listed operand may be read but not written (VCS metadata, installed skills,
+  temp root), on top of its other checks. An operand that cannot be resolved
+  statically (`"$FILE"`, `$(...)`) therefore keeps the verdict of those checks.
+- Writes by interpreters and editors stay uncovered, except for the existing
+  literal analysis. So do these forms: `gtar`/`bsdtar`, `tar -x`/`unzip` without
+  an extraction directory after `cd .git`, operands that come from a `for` loop
+  or a pipe (`echo .git/x | xargs touch`, `find .git | xargs sed -i ...`), and,
+  for `cp` and the other write commands outside the list above, quoted paths
+  containing a space.
 - The temp root itself counts as a write target for the listed commands, so
   `mkdir -p /tmp` and `rsync -a src/ /tmp` are blocked; paths below it, and
   `rsync -a src/ /tmp/`, are not.
