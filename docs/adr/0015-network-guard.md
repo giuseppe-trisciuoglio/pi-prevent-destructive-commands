@@ -3,7 +3,7 @@
 - Status: accepted
 - Date: 2026-11-25
 - Author: Giuseppe Trisciuoglio
-- Issues: [#65](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/65), [#167](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/167), [#179](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/179)
+- Issues: [#65](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/65), [#167](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/167), [#179](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/179), [#197](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/197)
 
 ## Context
 
@@ -95,7 +95,12 @@ Known limits:
   options (`-x`/`--proxy`, `--preproxy`, `--proxy1.0`, `--socks*`), the
   destination of `--connect-to`, the addresses of `--resolve`, `--doh-url`
   and wget `-B`/`--base`. Option values are skipped using per-client tables of
-  value-taking options, so `-H "Host: example.com"` is not a target. Shell
+  value-taking options, so `-H "Host: example.com"` is not a target. For curl
+  the table also drives short clusters, which end at the first value-taking
+  letter, and `X`/`--request` takes a value: the method of
+  `curl -X POST http://localhost:3000` (alone or at the end of a cluster,
+  `-sX POST`) is consumed as its option value and is not read as a host, while
+  a request to an external host stays blocked with any method. Shell
   output redirection operators and their destinations are removed before target
   parsing, so `2>/dev/null`, `1> out.txt` and `2>&1` cannot become phantom hosts.
   The workdir guard still validates redirection destinations independently.

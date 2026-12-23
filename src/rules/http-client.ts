@@ -18,7 +18,7 @@ import { type CheckResult, SAFE, block } from "./types";
 import { HTTPIE_VALUE_FLAGS } from "./workdir-guard";
 
 /** curl short options that take a value (they end a short-option cluster). */
-const CURL_SHORT_VALUE_LETTERS = "AbcCdDEeFHKmoPQrTtuUwxyYz";
+const CURL_SHORT_VALUE_LETTERS = "AbcCdDEeFHKmoPQrTtuUwxyYzX";
 
 /** GitHub API host appearing in a token (URL, `--url=`, `Host:` header, ...). */
 const GITHUB_API_HOST =
