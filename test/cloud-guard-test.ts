@@ -238,6 +238,18 @@ const cases: CheckCase[] = [
 	{ command: "pulumi > log preview", expectBlocked: false },
 	{ command: "gcloud 2>/dev/null compute instances list", expectBlocked: false },
 	{ command: "az 2>/dev/null group list", expectBlocked: false },
+	{ command: "kubectl &>o delete pod x", expectBlocked: true },
+	{ command: "kubectl 0<in delete pod x", expectBlocked: true },
+	{ command: "kubectl --namespace 1>o x delete pod y", expectBlocked: true },
+	{ command: "helm 1>o uninstall x", expectBlocked: true },
+	{ command: "terraform &>o destroy", expectBlocked: true },
+	{ command: "terraform 3>o destroy", expectBlocked: true },
+	{ command: "pulumi &>>o destroy", expectBlocked: true },
+	{ command: "gcloud 1>&3 compute instances delete x", expectBlocked: true },
+	{ command: "az &>o group delete -n x", expectBlocked: true },
+	{ command: "az 1>o keyvault purge -n x", expectBlocked: true },
+	{ command: "kubectl 0<in get pods", expectBlocked: false },
+	{ command: "terraform 3>o plan", expectBlocked: false },
 ];
 
 runCheckCases(cases, (command) => checkTokens(tokenize(command), CWD));

@@ -91,7 +91,29 @@ function skipRedirectionTarget(tokens: readonly string[], index: number): number
 	return end;
 }
 
+function isUnquotedDigits(tokens: readonly string[], index: number): boolean {
+	if (!/^\d+$/.test(tokens[index] ?? "")) return false;
+	const source = tokenSource(tokens);
+	const start = source?.starts[index];
+	if (source === undefined || start === undefined) return false;
+	return source.text[start] === tokens[index]![0];
+}
+
+function startsGluedRedirection(tokens: readonly string[], index: number): boolean {
+	const starts = tokenSource(tokens)?.starts;
+	const touchesNext = starts !== undefined && starts[index]! + tokens[index]!.length === starts[index + 1];
+	return touchesNext && REDIRECTIONS.has(tokens[index + 1] ?? "") && !isEscapedOrQuotedOperator(tokens, index + 1);
+}
+
+export function isRedirectionDescriptorAt(tokens: readonly string[], index: number): boolean {
+	return isUnquotedDigits(tokens, index) && !isGluedToPrevious(tokens, index) && startsGluedRedirection(tokens, index);
+}
+
 export function redirectionEndAt(tokens: readonly string[], index: number): number {
+	if (isRedirectionDescriptorAt(tokens, index)) return redirectionEndAt(tokens, index + 1);
+	if (tokens[index] === "&" && !isEscapedOrQuotedOperator(tokens, index) && (tokens[index + 1] === ">" || tokens[index + 1] === ">>") && startsGluedRedirection(tokens, index)) {
+		return redirectionEndAt(tokens, index + 1);
+	}
 	if (!REDIRECTIONS.has(tokens[index] ?? "") || isEscapedOrQuotedOperator(tokens, index)) return index;
 	let k = index;
 	while (k + 1 < tokens.length && isRedirectionContinuation(tokens, k + 1)) k++;
@@ -102,8 +124,9 @@ export function argumentIndicesAroundRedirections(tokens: readonly string[], sta
 	const indices: number[] = [];
 	for (let k = start; k < tokens.length; k++) {
 		const token = tokens[k]!;
-		if (REDIRECTIONS.has(token) && !isEscapedOrQuotedOperator(tokens, k)) {
-			k = redirectionEndAt(tokens, k) - 1;
+		const afterRedirect = redirectionEndAt(tokens, k);
+		if (afterRedirect !== k) {
+			k = afterRedirect - 1;
 		} else if (
 			token === "&" &&
 			!isEscapedOrQuotedOperator(tokens, k) &&
@@ -234,8 +257,9 @@ function skipOneValueWord(tokens: readonly string[], start: number, end: number)
 	let j = start;
 	while (j < end) {
 		const token = tokens[j]!;
-		if (REDIRECTIONS.has(token) && !isEscapedOrQuotedOperator(tokens, j)) {
-			j = Math.min(skipRedirectionTarget(tokens, j + 1), end);
+		const afterRedirect = redirectionEndAt(tokens, j);
+		if (afterRedirect !== j) {
+			j = Math.min(afterRedirect, end);
 			continue;
 		}
 		if (SHELL_OPERATORS.has(token) && !isEscapedOrQuotedOperator(tokens, j)) return j;
@@ -304,8 +328,9 @@ export function candidateSubcommandParts(
 		if (states === undefined || states.size === 0) continue;
 		pending.delete(j);
 		const token = tokens[j]!;
-		if (REDIRECTIONS.has(token) && !isEscapedOrQuotedOperator(tokens, j)) {
-			const next = Math.min(skipRedirectionTarget(tokens, j + 1), end);
+		const afterRedirect = redirectionEndAt(tokens, j);
+		if (afterRedirect !== j) {
+			const next = Math.min(afterRedirect, end);
 			carryAll(states, next);
 			j = next - 1;
 			continue;

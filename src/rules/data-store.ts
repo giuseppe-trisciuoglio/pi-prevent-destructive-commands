@@ -732,6 +732,14 @@ function parseSqlInputs(tokens: readonly string[], start: number, end: number, s
 	const inputs: SqlInputs = { inline: [], files: [], heredoc: false, informational: false, positionals: [] };
 	for (let j = start; j < end; j++) {
 		const token = tokens[j]!;
+		if (token === "&" || /^\d+$/.test(token)) {
+			const afterRedirect = redirectionEndAt(tokens, j);
+			if (afterRedirect !== j) {
+				if (/^\d+$/.test(token) && (tokens[j + 1] === "<" || tokens[j + 1] === "<<")) continue;
+				j = afterRedirect - 1;
+				continue;
+			}
+		}
 		if (REDIRECT_OPERATORS.has(token) && !isEscapedOrQuotedOperator(tokens, j)) {
 			j = redirectionEndAt(tokens, j) - 1;
 		} else if (token === "<") {

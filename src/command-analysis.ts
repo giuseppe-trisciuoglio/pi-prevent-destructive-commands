@@ -363,6 +363,17 @@ export function scriptWordReadings(tokens: readonly string[], index: number): st
 	return end > index + 1 && word !== token ? [token, word] : [token];
 }
 
+function operandAfterRedirects(tokens: readonly string[], index: number): { word: string; end: number } | undefined {
+	let cursor = index;
+	for (;;) {
+		const after = redirectionEndAt(tokens, cursor);
+		if (after === cursor) break;
+		cursor = after;
+	}
+	if (cursor >= tokens.length || SHELL_OPERATORS.has(tokens[cursor]!)) return undefined;
+	return joinedWord(tokens, cursor);
+}
+
 export function stringExecutorScripts(tokens: readonly string[], index: number): string[] {
 	if (!isRunAsCommand(tokens, index)) return [];
 	const token = tokens[index]!;
@@ -417,14 +428,16 @@ export function stringExecutorScripts(tokens: readonly string[], index: number):
 				if (attached.end > j + 1) {
 					script = attached.word.slice(argument.length);
 					j = attached.end - 1;
-				} else if (j + 1 < tokens.length && !SHELL_OPERATORS.has(tokens[j + 1]!)) {
-					const operand = joinedWord(tokens, j + 1);
-					script = operand.word;
-					j = operand.end - 1;
+				} else {
+					const operand = operandAfterRedirects(tokens, j + 1);
+					if (operand !== undefined) {
+						script = operand.word;
+						j = operand.end - 1;
+					}
 				}
 			} else if (argument === "--command" || argument === "--session-command") {
-				if (j + 1 < tokens.length && !SHELL_OPERATORS.has(tokens[j + 1]!)) {
-					const operand = joinedWord(tokens, j + 1);
+				const operand = operandAfterRedirects(tokens, j + 1);
+				if (operand !== undefined) {
 					script = operand.word;
 					j = operand.end - 1;
 				}

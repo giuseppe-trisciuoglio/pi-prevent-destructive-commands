@@ -102,6 +102,10 @@ const redisBlocked = [
 	"redis-cli FLUSHDB 2>/dev/null",
 	"redis-cli 2>/dev/null -p 6379 FLUSHALL",
 	"redis-cli -p 2>/dev/null 6379 FLUSHALL",
+	"redis-cli &>o FLUSHALL",
+	"redis-cli &>>o FLUSHALL",
+	"redis-cli 1>&3 FLUSHALL",
+	"redis-cli 0<in FLUSHALL",
 ];
 for (const command of redisBlocked) check(`blocks: ${JSON.stringify(command)}`, blocked(command), true);
 
@@ -117,6 +121,9 @@ const redisAllowed = [
 	"redis-cli 2>&1 GET k",
 	"redis-cli 2>/dev/null GET k",
 	"redis-cli > FLUSHALL",
+	"redis-cli &>o GET k",
+	"redis-cli 1>&3 GET k",
+	"redis-cli 0<in GET k",
 ];
 for (const command of redisAllowed) check(`allows: ${JSON.stringify(command)}`, blocked(command), false);
 
@@ -298,6 +305,15 @@ EOF`,
 	"mysql 2>&1 -e \"TRUNCATE TABLE t\"",
 	"bash -c 'psql 2> >(tee o) -c \"DROP TABLE t\"'",
 	"bash -c 'redis-cli 2>&1 FLUSHALL'",
+	"psql &>o -c \"DROP TABLE t\"",
+	"psql 1>&3 -c \"DROP TABLE t\"",
+	"psql -c 1>&3 \"DROP TABLE t\"",
+	"psql 0<in -c \"DROP TABLE t\"",
+	"mysql &>o -e \"DROP TABLE t\"",
+	"mysql 0<in -e \"DROP TABLE t\"",
+	"sqlite3 &>o my.db \"DROP TABLE t\"",
+	"sqlite3 3>o my.db \"DROP TABLE t\"",
+	"psql -c \"SELECT 1\" 0<in",
 ];
 for (const command of sqlBlocked) check(`blocks: ${JSON.stringify(command)}`, blocked(command), true);
 
@@ -322,6 +338,10 @@ const sqlAllowed = [
 	"psql -c \"SELECT 1\" 2> >(tee o)",
 	"sqlite3 2> >(tee o) my.db \"SELECT 1\"",
 	"sqlite3 2>&1 my.db \"DELETE FROM t WHERE id=1\"",
+	"psql &>o -c \"SELECT 1\"",
+	"psql 1>&3 -c \"SELECT 1\"",
+	"mysql &>o -e \"SELECT 1\"",
+	"sqlite3 3>o my.db \"SELECT 1\"",
 	'mysql -e "SHOW TABLES"',
 	"mysql -e \"SELECT * FROM t WHERE name = 'drop'\"",
 	"mysql --help",
