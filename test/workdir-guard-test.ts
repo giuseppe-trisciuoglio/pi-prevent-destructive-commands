@@ -3214,6 +3214,40 @@ case_("cat > a.txt <<'EOF'\nhi\nEOF\necho \"$(date)\"", false, "harmless substit
 case_("cat <<EOF\n$(ls $(pwd)/src # don't\ncat /etc/passwd)\nEOF", true, "a comment after a substitution does not break the scan");
 case_("cat <<EOF\n$(ls $(date) src # don't\nls -la)\nEOF", false,"harmless lines after a comment after a substitution");
 
+for (const wrapper of [
+	"", "env ", "env -i ", "env FOO=1 ", "sudo ", "sudo -u root ", "nice -n 5 ", "nohup ", "timeout 5 ",
+	"timeout \"$N\" ", "timeout $N ", "timeout ${N} ", "timeout \"$(cat t)\" ", "ionice -c2 ", "time ",
+	"stdbuf -o0 ", "setsid ", "doas ", "flock l ", "flock -w 5 l ", "caffeinate ", "watch -n 5 ",
+	"command ", "exec ", "builtin ", "/usr/bin/env ", "/usr/bin/sudo ", "/usr/bin/sudo -u root ",
+	"/usr/bin/nice -n 5 ", "/usr/bin/timeout 5 ",
+	"NODE_ENV=test ", "X=1 ", "X=1 Y=2 ", "PYTHONPATH=. ",
+	"2>/dev/null ", "> out.txt ", "X=1 2>/dev/null ", "2>/dev/null X=1 ", "sudo -u root 2>/dev/null ",
+	"env 2>/dev/null ", "X=1 env 2>/dev/null ", "then ", "do ", "else ",
+	"then env ", "do sudo ", "then X=1 2>/dev/null env ",
+]) {
+	case_(`${wrapper}python3 -c 'import shutil; shutil.rmtree("..")'`, true, `inline program behind wrapper is blocked: ${wrapper}`);
+	case_(`${wrapper}python3 -c 'open("/etc/x","w")'`, true, `inline program behind wrapper is blocked: ${wrapper}`);
+	case_(`${wrapper}node -e 'fs.rmSync("/etc/x")'`, true, `inline program behind wrapper is blocked: ${wrapper}`);
+	case_(`${wrapper}node -e 'require("child_process").execSync("rm -rf ..")'`, true, `inline program behind wrapper is blocked: ${wrapper}`);
+	case_(`${wrapper}node -e 'console.log(1)'`, false, `harmless inline program behind wrapper stays allowed: ${wrapper}`);
+	case_(`${wrapper}node -e 'const re=/^[a-z]+[0-9]/; console.log(re.test("a1"))'`, false, `harmless inline program behind wrapper stays allowed: ${wrapper}`);
+	case_(`${wrapper}python3 a.py`, false, `script file behind wrapper stays allowed: ${wrapper}`);
+}
+
+case_("env python3 -c 'import shutil; shutil.rmtree(\"..\")'", true, "inline program behind env is blocked");
+case_("sudo node -e 'fs.rmSync(\"/etc/x\")'", true, "inline program behind sudo is blocked");
+case_("NODE_ENV=test node -e 'fs.rmSync(\"/etc/x\")'", true, "inline program behind an assignment is blocked");
+case_("X=1 2>/dev/null env node -e 'fs.rmSync(\"/etc/x\")'", true, "inline program behind an assignment and a redirect is blocked");
+case_("2>/dev/null node -e 'fs.rmSync(\"/etc/x\")'", true, "inline program behind a leading redirect is blocked");
+case_("> out.txt python3 -c 'open(\"/etc/x\",\"w\")'", true, "inline program behind an output redirect is blocked");
+case_("sudo -u root 2>/dev/null node -e 'fs.rmSync(\"/etc/x\")'", true, "inline program behind a redirect between wrapper options is blocked");
+case_("timeout \"$N\" node -e 'fs.rmSync(\"/etc/x\")'", true, "inline program behind a variable timeout duration is blocked");
+case_("X=1 node -e 'const re=/^[a-z]+\\d$/; console.log(re.test(\"a1\"))'", false, "harmless program behind an assignment gets the plain verdict");
+case_("X=1 env node -e 'const re=/^[a-z]+\\d$/; console.log(re.test(\"a1\"))'", false, "harmless program behind an assignment and a wrapper gets the plain verdict");
+case_("echo > f node -e 'console.log(\"/x\")'", false, "an interpreter that is only an argument of an earlier command is not the wrapped program");
+case_("xargs node -e 'console.log(1)'", false, "delegation keeps its own recursion");
+case_("find . -name '*.js' -exec node -e 'console.log(1)' \\;", false, "find -exec keeps its own recursion");
+
 for (const [label, separator] of [[";", ";"], ["newline", "\n"], ["||", " || "]] as const) {
 	const command = Array.from({ length: 50 }, (_, index) => `cd d${index}`).join(separator);
 	const started = performance.now();

@@ -3,7 +3,7 @@
 - Status: accepted
 - Date: 2026-12-22 (extended 2026-12-23 for wrappers, system paths and old-style `tar`, issue #143)
 - Author: Giuseppe Trisciuoglio
-- Issue: [#125](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/125), [#143](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/143)
+- Issue: [#125](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/125), [#143](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/143), [#213](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/213)
 - Related: [ADR 0005](0005-command-operand-classification.md), [ADR 0028](0028-quoted-prose-workdir-guard.md), [#142](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/142)
 
 ## Context
@@ -149,3 +149,38 @@ Known limits:
 - Known limits kept from before: `watch` is followed only to block, `tar cfz /dev/null src`
   (`f` not last) stays blocked, and a lock file named like a command (`flock halt npm test`)
   is read as one.
+
+## Extension (#213)
+
+- Date: 2026-12-23
+- Scope: inline programs and command strings behind the wrappers.
+
+The inline-program analysis of the workdir guard (the `-c`/`-e` operand of `node` and
+`python3`, with the write-path, shell-call and home/parent-join checks) now runs for every
+interpreter the wrapper reader finds as the command of its simple command, not only at a
+command start or after a shell keyword. The reader looks through the wrappers and their
+option tables, variable assignments and redirections in any order (`X=1 2>/dev/null env
+node -e …`, `sudo -u root 2>/dev/null node -e …`), also after a shell keyword, and accepts
+a variable or substitution as the duration of `timeout` (`timeout "$N" curl …`), which the
+network guard uses to find the client it protects. Redirections are peeled with the shared
+redirect reader of `src/rules/args.ts`, and delegation (`xargs`, `parallel`, `find -exec`)
+keeps its own recursion: an interpreter behind it is not analysed twice. The flags that
+decide whether printed output is data (`console.log("/x")`) scan the tokens after the
+command word, so a prefix cannot change them; a redirect in the prefix counts like the same
+redirect written after the command.
+
+The destructive checker treats the command strings of `flock -c` / `--command` and
+`env -S` / `--split-string` like a `bash -c` script: the string is analysed as a command,
+wherever the option stands in the simple command, behind a wrapper, an assignment or a
+redirect, and in the system-path form. Harmless strings keep their verdict
+(`flock l -c 'npm test'`, `env -S 'node a.js'`).
+
+Known limits: an `-S`/`-c` inside a short-option cluster (`env -iS`, `flock -nc`) keeps the
+previous verdict, the string value is read only when it follows the option as its own word
+or an attached long form (`--command=…`), and a delegation or `find -exec` in the prefix
+leaves the interpreter to the delegation's own recursion.
+
+Compared with the previous release over 10,680 generated lines, no command blocked before
+becomes allowed except where the same command without the prefix (or with a numeric
+duration) is allowed, and no harmless command becomes blocked except where the same command
+without the prefix is also blocked.

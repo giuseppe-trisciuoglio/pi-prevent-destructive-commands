@@ -59,6 +59,7 @@ import {
 	WRAPPER_ARGUMENT_SPECS,
 	XARGS_VALUE_OPTIONS,
 	hasNonRunningOption,
+	isCommandWordBehindPrefixes,
 	isKnownCommandWord,
 	isSimpleCommandSeparator,
 	normalizeSystemCommandWords,
@@ -1309,9 +1310,15 @@ function runsAsLineCommand(tokens: readonly string[], index: number): boolean {
 	return !isRedirectTarget(tokens, index) && isRunAsCommand(tokens, index);
 }
 
-function hasLineDataExecutor(tokens: readonly string[], ignored?: number): boolean {
-	return hasExecRedirect(tokens) || tokens.some((token, index) =>
-		index !== ignored && (token === "." || LINE_EXECUTORS.has(commandName(token))),
+function hasLineDataExecutor(tokens: readonly string[], ignored?: number, scanFrom?: number): boolean {
+	if (scanFrom === undefined) {
+		return hasExecRedirect(tokens) || tokens.some((token, index) =>
+			index !== ignored && (token === "." || LINE_EXECUTORS.has(commandName(token))),
+		);
+	}
+	const rest = sliceTokens(tokens, scanFrom);
+	return hasExecRedirect(rest) || rest.some((token, index) =>
+		index !== 0 && (token === "." || LINE_EXECUTORS.has(commandName(token))),
 	);
 }
 
@@ -1750,7 +1757,11 @@ function checkCommandTokens(
 			}
 		}
 
-		if (startsCommand || (!suppressProgramMetadataRules && followsShellKeyword(tokens, i) && ["js", "python"].includes(interpreterLanguage(token) ?? ""))) {
+		if (
+			startsCommand ||
+			(!suppressProgramMetadataRules && followsShellKeyword(tokens, i) && ["js", "python"].includes(interpreterLanguage(token) ?? "")) ||
+			(["js", "python"].includes(interpreterLanguage(token) ?? "") && isCommandWordBehindPrefixes(tokens, i))
+		) {
 			const operands = classifyProgramOperands(tokens, i);
 			if (operands !== null) {
 				for (const index of operands.patternIndices) patternIndices.add(index);
@@ -1799,12 +1810,11 @@ function checkCommandTokens(
 				const result = forEachCwd((candidate) => checkProgramCalls(programText(joinedWord(tokens, i).word), language, candidate, boundaryCwd, depth));
 				if (result.dangerous) return result;
 			}
-			const head = commandHeadAt(tokens, i);
 			const literals = extractProgramLiterals(
 				program,
 				language,
 				depth === 0 &&
-					!hasLineDataExecutor(tokens, head?.index) &&
+					!hasLineDataExecutor(tokens, i, simpleCommandStart(tokens, i) === i ? undefined : i) &&
 					!textOutputIsCaptured(tokens, simpleCommandStart(tokens, i), i),
 			);
 			if (literals !== null) {

@@ -364,6 +364,11 @@ export const NETWORK_GUARD_CLIENTS: ReadonlySet<string> = new Set([
 	"rsync",
 ]);
 
+export const COMMAND_STRING_OPTIONS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+	["flock", new Set(["-c", "--command"])],
+	["env", new Set(["-S", "--split-string"])],
+]);
+
 /**
  * GraphQL mutation name prefixes treated as destructive when sent to the
  * GitHub GraphQL API (`deleteRef`, `deleteRepository`, `removeOutsideCollaborator`,

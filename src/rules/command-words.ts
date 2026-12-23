@@ -14,9 +14,10 @@ import {
 	WRAPPER_COMMANDS,
 } from "../config";
 import { COMMAND_SEPARATORS } from "../token-segments";
-import { isEscapedOrQuotedOperator, isGluedToPrevious, isShellOperator, joinedWord } from "../tokenizer";
+import { isEscapedOrQuotedOperator, isGluedToPrevious, isShellOperator, joinedWord, sliceTokens } from "../tokenizer";
 import { systemPathCommandName } from "../system-path-command";
 import { interpreterLanguage, isClassifiedToolCommand } from "./program-operands";
+import { redirectionEndAt } from "./args";
 
 export const ASSIGNMENT_PREFIX = /^([A-Za-z_][A-Za-z0-9_]*)=/;
 
@@ -74,6 +75,8 @@ interface WrapperArgumentSpec {
 }
 
 const WRAPPER_DURATION = /^(?:[0-9]*\.?[0-9]+[smhd]?|infinity|inf)$/;
+
+const WRAPPER_VARIABLE_DURATION = /[$`]/;
 
 const SUDO_LONG_VALUE_OPTIONS: ReadonlySet<string> = new Set([
 	"--user", "--group", "--host", "--prompt", "--close-from", "--role", "--type",
@@ -206,7 +209,7 @@ export function commandHeadAt(tokens: readonly string[], target: number, xargsDe
 					cursor++;
 					continue;
 				}
-				if (spec.durationBeforeCommand && WRAPPER_DURATION.test(option)) {
+				if (spec.durationBeforeCommand && (WRAPPER_DURATION.test(option) || WRAPPER_VARIABLE_DURATION.test(option))) {
 					cursor++;
 					continue;
 				}
@@ -364,4 +367,44 @@ export function normalizeSystemCommandWords(tokens: string[]): string[] {
 		tokens[i] = name;
 	}
 	return tokens;
+}
+
+function firstWordAfterRedirections(tokens: readonly string[], from: number): number {
+	let cursor = from;
+	for (;;) {
+		const after = redirectionEndAt(tokens, cursor);
+		if (after === cursor) return cursor;
+		cursor = after;
+	}
+}
+
+function segmentStart(tokens: readonly string[], index: number): number {
+	let start = index;
+	while (start > 0 && !isSimpleCommandSeparator(tokens, start - 1)) start--;
+	return start;
+}
+
+const REDIRECTION_OPERATORS: ReadonlySet<string> = new Set([">", ">>", "<", "<<", "2>", "2>>"]);
+
+export function isCommandWordBehindPrefixes(tokens: readonly string[], index: number): boolean {
+	if (index >= tokens.length) return false;
+	const first = firstWordAfterRedirections(tokens, segmentStart(tokens, index));
+	for (let k = first; k < index; k++) {
+		const token = tokens[k]!;
+		if (DELEGATION_COMMANDS.has(token) || token === "find") return false;
+	}
+	let view = tokens;
+	let target = index;
+	for (let steps = 0; steps <= tokens.length; steps++) {
+		if (firstWordAfterRedirections(view, segmentStart(view, target)) === target) return true;
+		const head = commandHeadAt(view, target);
+		if (head === null || head.index > target) return false;
+		if (head.index === target) return true;
+		if (!REDIRECTION_OPERATORS.has(view[head.index]!) || isEscapedOrQuotedOperator(view, head.index)) return false;
+		const next = firstWordAfterRedirections(view, head.index);
+		if (next <= head.index || next > target) return false;
+		view = sliceTokens(view, next);
+		target -= next;
+	}
+	return false;
 }

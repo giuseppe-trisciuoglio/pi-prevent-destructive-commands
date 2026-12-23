@@ -43,8 +43,9 @@ import {
 	SQL_CLIENT_COMMANDS,
 	VCS_DESTRUCTIVE_SUBCOMMANDS,
 	WRAPPER_COMMANDS,
+	COMMAND_STRING_OPTIONS,
 } from "./config";
-import { wordExpansionsEnd } from "./rules/args";
+import { redirectionEndAt, wordExpansionsEnd } from "./rules/args";
 import { checkAws } from "./rules/aws";
 import { checkRedisCli, checkSqlClient, checkSqlHeredocBody } from "./rules/data-store";
 import { checkDocker, checkDockerCompose } from "./rules/docker";
@@ -186,6 +187,45 @@ const nestedVerdicts = new NestedVerdicts();
 function isJsOrPython(command: string): boolean {
 	const language = interpreterLanguage(command);
 	return language === "js" || language === "python";
+}
+
+function commandStringOperands(tokens: readonly string[], index: number): string[] {
+	const options = COMMAND_STRING_OPTIONS.get(tokens[index]!);
+	if (options === undefined) return [];
+	const strings: string[] = [];
+	let optionsEnded = false;
+	for (let j = index + 1; j < tokens.length && !isShellOperator(tokens, j);) {
+		const afterRedirect = redirectionEndAt(tokens, j);
+		if (afterRedirect !== j) {
+			j = afterRedirect;
+			continue;
+		}
+		const token = tokens[j]!;
+		if (!optionsEnded && token === "--") {
+			optionsEnded = true;
+			j++;
+			continue;
+		}
+		const equals = token.indexOf("=");
+		const option = !optionsEnded && equals > 0 ? token.slice(0, equals) : token;
+		if (!optionsEnded && options.has(option)) {
+			if (equals > 0) {
+				const { word } = joinedWord(tokens, j);
+				const value = word.slice(equals + 1);
+				if (value !== "") strings.push(value);
+				j++;
+				continue;
+			}
+			const operand = joinedWord(tokens, j + 1);
+			if (operand.word !== "" && !isShellOperator(tokens, j + 1)) {
+				strings.push(operand.word);
+				j = operand.end;
+				continue;
+			}
+		}
+		j++;
+	}
+	return strings;
 }
 
 let suppressProgramShellRules = false;
@@ -444,6 +484,13 @@ export function checkTokens(
 			);
 			if (result.dangerous) return result;
 			continue;
+		}
+
+		if (COMMAND_STRING_OPTIONS.has(token)) {
+			for (const script of commandStringOperands(tokens, i)) {
+				const result = forEachCwd((candidate) => checkCommand(script, candidate, depth + 1, boundaryCwd, options));
+				if (result.dangerous) return result;
+			}
 		}
 
 		// Wrapper commands: sudo rm, env -i rm, timeout 10 rm, …

@@ -91,6 +91,17 @@ const blocked = [
 	"watch -s dir cp -t/etc a",
 	"/usr/bin/p4 delete //depot/x.c",
 	"sudo -u bob /usr/bin/p4 obliterate -y //depot/x.c",
+	"/usr/bin/env python3 -c 'import shutil; shutil.rmtree(\"..\")'",
+	"/usr/bin/sudo python3 -c 'import shutil; shutil.rmtree(\"..\")'",
+	"/usr/bin/sudo -u root python3 -c 'import shutil; shutil.rmtree(\"..\")'",
+	"/usr/bin/nice -n 5 python3 -c 'import shutil; shutil.rmtree(\"..\")'",
+	"sudo -u root /usr/bin/python3 -c 'import shutil; shutil.rmtree(\"..\")'",
+	"/usr/bin/flock l -c 'git push'",
+	"/usr/bin/flock l -c 'rm -rf ..'",
+	"/usr/bin/env -S 'git push'",
+	"sudo -u root flock l -c 'git push'",
+	"/usr/bin/timeout \"$N\" curl https://example.com",
+	"2>/dev/null /usr/bin/env python3 -c 'import shutil; shutil.rmtree(\"..\")'",
 ];
 
 const allowed = [
@@ -113,6 +124,14 @@ const allowed = [
 	"/usr/bin/env /usr/bin/curl -so /dev/null http://localhost",
 	"/usr/bin/find . -exec /usr/bin/grep x {} +",
 	"ls | /usr/bin/xargs /bin/cat",
+	"/usr/bin/env python3 a.py",
+	"/usr/bin/env node -e 'console.log(1)'",
+	"/usr/bin/sudo python3 -c 'print(1)'",
+	"/usr/bin/flock l -c 'npm test'",
+	"/usr/bin/env -S 'node a.js'",
+	"/usr/bin/env -S 'FOO=1 node a.js'",
+	"sudo /usr/bin/env python3 a.py",
+	"nice -n 5 /usr/bin/env node -e 'console.log(1)'",
 ];
 
 for (const command of blocked) check(`blocks: ${JSON.stringify(command)}`, verdict(command).dangerous, true);
