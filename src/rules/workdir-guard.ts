@@ -40,7 +40,7 @@ import {
 } from "../cwd-tracking";
 import { NestedVerdicts, checkReadings } from "../comments";
 import { hasBraceList, hasGlobMagic, hasShellVariable } from "./glob";
-import { hasUncertainOperators, isExpandableToken, isGluedToPrevious, isShellOperator, joinedWord, resetExpandableTokens, sliceTokens } from "../tokenizer";
+import { hasUncertainOperators, isEscapedOrQuotedOperator, isExpandableToken, isGluedToPrevious, isShellOperator, joinedWord, resetExpandableTokens, sliceTokens } from "../tokenizer";
 import { classifyProgramOperands, extractProgramLiterals, isClassifiedToolCommand, interpreterLanguage, RUNS_CD, type ProgramLanguage } from "./program-operands";
 import { collectSqlInlineInputs } from "./data-store";
 import { NETWORK_GUARD_CLIENTS } from "./network-guard";
@@ -798,7 +798,7 @@ function clusterPathOption(tokens: readonly string[], index: number, xargsDelega
 	const dashOptions = token.startsWith("-") && !token.startsWith("--");
 	const head = commandHeadAt(tokens, index, xargsDelegate && simpleCommandStart(tokens, index) === 0);
 	if (head === null) return null;
-	const spec = ATTACHED_PATH_OPTIONS.get(systemPathCommandName(head.word) ?? head.word);
+	const spec = ATTACHED_PATH_OPTIONS.get(head.word);
 	if (spec === undefined) return null;
 	if (!dashOptions) {
 		if (spec.archiveModes !== true || index !== head.index + 1 || !/^[A-Za-z]+$/.test(token)) return null;
@@ -819,7 +819,7 @@ function clusterPathOption(tokens: readonly string[], index: number, xargsDelega
 	const archiveMode = spec.archiveModes === true && tarCreatesArchive(tokens, head.index);
 	return {
 		position,
-		goOption: (systemPathCommandName(head.word) ?? head.word) === "go",
+		goOption: head.word === "go",
 		access: archiveMode ? "redirect" : access,
 		directory: spec.directories?.includes(option) === true,
 	};
@@ -1087,9 +1087,9 @@ const WRAPPER_ARGUMENT_SPECS: ReadonlyMap<string, WrapperArgumentSpec> = new Map
 	["stdbuf", { shortValueLetters: "ioe", longValueOptions: new Set(["--input", "--output", "--error"]), durationBeforeCommand: false }],
 	["setsid", { shortValueLetters: "", longValueOptions: new Set<string>(), durationBeforeCommand: false }],
 	["doas", { shortValueLetters: "aCu", longValueOptions: new Set<string>(), durationBeforeCommand: false }],
-	["flock", { shortValueLetters: "wE", longValueOptions: new Set(["--timeout", "--conflict-exit-code"]), durationBeforeCommand: false, operandsBeforeCommand: 1 }],
+	["flock", { shortValueLetters: "wE", longValueOptions: new Set(["--timeout", "--wait", "--conflict-exit-code"]), durationBeforeCommand: false, operandsBeforeCommand: 1 }],
 	["caffeinate", { shortValueLetters: "tw", longValueOptions: new Set<string>(), durationBeforeCommand: false }],
-	["watch", { shortValueLetters: "n", longValueOptions: new Set(["--interval"]), durationBeforeCommand: false }],
+	["watch", { shortValueLetters: "nqs", longValueOptions: new Set(["--interval", "--equexit", "--shotsdir"]), durationBeforeCommand: false }],
 	["command", { shortValueLetters: "", longValueOptions: new Set<string>(), durationBeforeCommand: false }],
 ]);
 
@@ -1246,6 +1246,78 @@ function commandHeadAt(tokens: readonly string[], target: number, xargsDelegate 
 	return null;
 }
 
+function closesSubstitution(tokens: readonly string[], close: number): boolean {
+	let depth = 0;
+	for (let k = close; k >= 0; k--) {
+		if (tokens[k] === ")") depth++;
+		else if (tokens[k] === "(" && --depth === 0) {
+			const previous = tokens[k - 1] ?? "";
+			return previous.endsWith("$") || previous === "<" || previous === ">";
+		}
+	}
+	return false;
+}
+
+export function isWrappedCommandWord(tokens: readonly string[], index: number): boolean {
+	const start = simpleCommandStart(tokens, index);
+	const previous = tokens[start - 1];
+	if (previous === ">" || previous === ">>" || (previous === ")" && closesSubstitution(tokens, start - 1))) return false;
+	return commandHeadAt(tokens, index)?.index === index;
+}
+
+const REDIRECTIONS_BEFORE_MARK: ReadonlySet<string> = new Set([">", ">>", "2>", "2>>", "<"]);
+
+const NON_RUNNING_WRAPPER_OPTIONS: ReadonlyMap<string, { letters: string; long: ReadonlySet<string> }> = new Map([
+	["command", { letters: "vV", long: new Set<string>() }],
+	["sudo", { letters: "el", long: new Set(["--edit", "--list"]) }],
+]);
+
+function hasNonRunningOption(tokens: readonly string[], start: number, end: number): boolean {
+	for (let k = start; k < end; k++) {
+		const nonRunning = NON_RUNNING_WRAPPER_OPTIONS.get(tokens[k]!);
+		if (nonRunning === undefined) continue;
+		const valueLetters = WRAPPER_ARGUMENT_SPECS.get(tokens[k]!)!.shortValueLetters;
+		for (let j = k + 1; j < end && tokens[j]!.startsWith("-") && tokens[j] !== "--"; j++) {
+			const option = tokens[j]!;
+			if (nonRunning.long.has(option)) return true;
+			if (option.startsWith("--")) continue;
+			for (const letter of option.slice(1)) {
+				if (nonRunning.letters.includes(letter)) return true;
+				if (valueLetters.includes(letter)) break;
+			}
+			if (shortOptionConsumesNext(option, valueLetters)) j++;
+		}
+	}
+	return false;
+}
+
+/** Whether `tokens[index]` is certainly run as a command; `false` whenever that is in doubt. */
+export function runsAsCommandWord(tokens: readonly string[], index: number): boolean {
+	const start = simpleCommandStart(tokens, index);
+	const previous = tokens[start - 1];
+	if (previous !== undefined) {
+		if (previous === ")" || isEscapedOrQuotedOperator(tokens, start - 1)) return false;
+		if (previous === "(" && tokens[start - 2]?.endsWith("=")) return false;
+		if ((previous === "|" || previous === "&") && REDIRECTIONS_BEFORE_MARK.has(tokens[start - 2] ?? "")) return false;
+	}
+	return isWrappedCommandWord(tokens, index) && !hasNonRunningOption(tokens, start, index);
+}
+
+/**
+ * Replaces, in place, every command word written with a system path by its base name, so that all rules
+ * read the same word as in the plain form. Indices are unchanged, so per-token information stays valid.
+ */
+export function normalizeSystemCommandWords(tokens: string[]): string[] {
+	for (let i = 0; i < tokens.length; i++) {
+		const name = systemPathCommandName(tokens[i]!);
+		if (name === null || !isKnownCommandWord(name)) continue;
+		if (isGluedToPrevious(tokens, i) || isGluedToPrevious(tokens, i + 1) || !runsAsCommandWord(tokens, i)) continue;
+		if (tokens.slice(simpleCommandStart(tokens, i), i).includes("parallel")) continue;
+		tokens[i] = name;
+	}
+	return tokens;
+}
+
 const DD_READ_DEVICES: ReadonlySet<string> = new Set([
 	"/dev/zero",
 	"/dev/urandom",
@@ -1259,7 +1331,7 @@ const COMMAND_SUBSTITUTION_START = /\$\(|`|[<>]\(/;
 function collectDdInputTargets(tokens: readonly string[], xargsDelegate: boolean): Map<number, { value: string; end: number }> {
 	const targets = new Map<number, { value: string; end: number }>();
 	for (let i = 0; i < tokens.length; i++) {
-		if ((systemPathCommandName(tokens[i]!) ?? tokens[i]!) !== "dd") continue;
+		if (tokens[i] !== "dd") continue;
 		const head = commandHeadAt(tokens, i, xargsDelegate);
 		if (head?.index !== i || head.word !== "dd") continue;
 		for (let j = i + 1; j < head.end;) {
@@ -1609,10 +1681,11 @@ function hasLoneSlashBetween(token: string): boolean {
 }
 
 function leadingWord(token: string): string | undefined {
-	return token
+	const first = token
 		.split(/\s+/)
 		.map((word) => word.replace(/["'\\]/g, ""))
 		.find((word) => word.length > 0 && word !== "!" && !ASSIGNMENT_PREFIX.test(word));
+	return first === undefined ? undefined : (systemPathCommandName(first) ?? first);
 }
 
 function startsWithKnownCommand(token: string): boolean {
@@ -1659,9 +1732,7 @@ function checkCommandTokens(
 	let acceptsInitialAssignments = true;
 
 	for (const entry of cursor) {
-		const { token: rawToken, index: i, startsCommand } = entry;
-		const systemPathName = systemPathCommandName(rawToken);
-		const token = systemPathName !== null && isCommandPosition(tokens, i) && isKnownCommandWord(systemPathName) ? systemPathName : rawToken;
+		const { token, index: i, startsCommand } = entry;
 		const assignment = standaloneAssignment(tokens, i);
 		if (assignment !== null) {
 			if (acceptsInitialAssignments && isLiteralAssignmentValue(assignment.value)) {
@@ -1709,7 +1780,7 @@ function checkCommandTokens(
 			});
 			if (resolvesToNull) {
 				const head = commandHeadAt(tokens, index, xargsDelegate);
-				if (head !== null && NULL_DEVICE_READ_COMMANDS.has(systemPathCommandName(head.word) ?? head.word)) return SAFE;
+				if (head !== null && NULL_DEVICE_READ_COMMANDS.has(head.word)) return SAFE;
 			}
 			return checkPath(p, access);
 		};
@@ -1744,7 +1815,7 @@ function checkCommandTokens(
 		}
 		if (SQL_CLIENTS[token] !== undefined && isRunAsCommand(tokens, i) && !sqlInlineClients.has(i)) {
 			sqlInlineClients.add(i);
-			for (const input of collectSqlInlineInputs(tokens, i, token)) {
+			for (const input of collectSqlInlineInputs(tokens, i)) {
 				sqlInlineIndices.set(input.index, { client: token, text: input.text });
 			}
 		}
@@ -2129,7 +2200,6 @@ function checkCommandTokens(
 		// A write target is a path even when it has no `/` (`mv .git x`, `dd of=.git/index`): the
 		// VCS metadata protection must see it. `of=` is dd's operand prefix, not part of the path.
 		const headWord = simpleCommandWord(tokens, simpleCommandStart(tokens, i), simpleCommandEnd(tokens, i));
-		if (systemPathName !== null && headWord !== null && headWord.index === i && isKnownCommandWord(systemPathName)) continue;
 		const expandedToken = expandLiteralAssignments(token, literalAssignments);
 		const writeOperand = writeTargets.has(i) && (!hasShellVariable(token) || expandedToken !== token);
 		const pathToken = writeOperand && expandedToken.startsWith("of=") ? expandedToken.slice("of=".length) : expandedToken;

@@ -576,7 +576,7 @@ const cases: CheckCase[] = [
 	{ command: "watch -n5 reboot", expectBlocked: true },
 	{ command: "doas halt", expectBlocked: true },
 	{ command: "caffeinate halt", expectBlocked: true },
-	{ command: "flock -w5 reboot", expectBlocked: true },
+	{ command: "flock -w5 l reboot", expectBlocked: true },
 	{ command: "true || halt", expectBlocked: true },
 	{ command: "bash -c \"reboot\"", expectBlocked: true },
 	{ command: "sh -c 'sudo shutdown -h now'", expectBlocked: true },
