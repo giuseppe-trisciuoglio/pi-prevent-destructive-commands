@@ -315,6 +315,220 @@ EOF`,
 		expectBlocked: true,
 		note: "interpreter output through a pipe counts as captured for a later executor",
 	},
+	...[
+		"python3 -m json.tool",
+		"sed -n 1,5p",
+		"sed 's/1/2/'",
+		"jq .",
+		"awk '{print}'",
+	].map((filter) => ({
+		command: `python3 <<'EOF' | ${filter}\nprint(1 / 2)\nEOF`,
+		expectBlocked: false,
+		note: `a data filter after the pipe keeps the literal scan: ${filter}`,
+	})),
+	{
+		command: `python3 <<'EOF' | python3 -m json.tool --sort-keys
+print(1 / 2)
+EOF`,
+		expectBlocked: false,
+		note: "json.tool with its own options keeps the literal scan",
+	},
+	{
+		command: `python3 <<'EOF' | python3 -B -m json.tool
+print(1 / 2)
+EOF`,
+		expectBlocked: false,
+		note: "an interpreter option before the json.tool module keeps the literal scan",
+	},
+	{
+		command: `node <<'EOF' | sed -n 1,5p
+10 / 4
+EOF`,
+		expectBlocked: false,
+		note: "a read-only sed filter keeps the Node literal scan",
+	},
+	{
+		command: `python3 <<'EOF' | python3
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "an interpreter reading the pipe as a program keeps the shell verdict",
+	},
+	{
+		command: `python3 <<'EOF' | python3 -
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "an interpreter reading the pipe as a program with the dash flag keeps the shell verdict",
+	},
+	{
+		command: `python3 <<'EOF' | xargs rm
+print(1 / 2)
+EOF`,
+		expectBlocked: true,
+		note: "xargs after the pipe keeps the shell verdict",
+	},
+	{
+		command: `python3 <<'EOF' | awk -f prog.awk
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "an awk program read from a file keeps the shell verdict",
+	},
+	{
+		command: `python3 <<'EOF' | jq --args .
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "a jq filter whose arguments are data keeps the shell verdict",
+	},
+	{
+		command: `python3 <<'EOF' | sed -n 'w r.sh'
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "a sed script that writes a file keeps the shell verdict",
+	},
+	{
+		command: `python3 <<'EOF' | sed 's/a/b/e'
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "the s///e flag keeps the shell verdict",
+	},
+	{
+		command: `python3 <<'EOF' | awk '{system($0)}'
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "an awk program that runs commands keeps the shell verdict",
+	},
+	{
+		command: `python3 <<'EOF' | awk '{print | "sh"}'
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "an awk program that pipes into a shell keeps the shell verdict",
+	},
+	{
+		command: `python3 <<'EOF' | awk '{print $0 | "bash"}'
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "an awk program that pipes a line into bash keeps the shell verdict",
+	},
+	{
+		command: `python3 <<'EOF' | awk '{while (getline) print}'
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "an awk program with getline keeps the shell verdict",
+	},
+	{
+		command: `python3 <<'EOF' | awk '{print > "r.sh"}'
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "an awk program with output redirection keeps the shell verdict",
+	},
+	{
+		command: `python3 <<'EOF' | awk 'BEGIN {@x = 1; print}'
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "an awk program with an @ directive keeps the shell verdict",
+	},
+	{
+		command: `python3 <<'EOF' | python3 -c 'exec(input())'
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "an interpreter with inline code that reads the pipe keeps the shell verdict",
+	},
+	{
+		command: `python3 <<'EOF' | python3 -c 'import os,sys; os.system(sys.stdin.read())'
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "an interpreter with inline code that runs the pipe keeps the shell verdict",
+	},
+	{
+		command: `node <<'EOF' | node -e 'eval(require("fs").readFileSync(0, "utf8"))'
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "node -e reading the pipe keeps the shell verdict",
+	},
+	{
+		command: `python3 <<'EOF' | python3 run.py
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "an interpreter script operand keeps the shell verdict",
+	},
+	{
+		command: `node <<'EOF' | node run.js
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "a node script operand keeps the shell verdict",
+	},
+	{
+		command: `python3 <<'EOF' | python3 -m code
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "an unknown module keeps the shell verdict",
+	},
+	{
+		command: `python3 <<'EOF' | python3 -m pdb
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "a module that reads its input as commands keeps the shell verdict",
+	},
+	{
+		command: `python3 <<'EOF' | python3 -i x.py
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "an interactive interpreter keeps the shell verdict",
+	},
+	{
+		command: `python3 <<'EOF' | python3 /dev/stdin
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "a script operand from stdin keeps the shell verdict",
+	},
+	{
+		command: `node <<'EOF' | node /dev/stdin
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "a node script operand from stdin keeps the shell verdict",
+	},
+	{
+		command: `python3 <<'EOF' | python3 -m timeit
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "another module keeps the shell verdict",
+	},
+	{
+		command: `python3 <<'EOF' | python3 -m json.tool --bogus
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "an unknown json.tool option keeps the shell verdict",
+	},
+	{
+		command: `python3 <<'EOF' | python3 -m json.tool f.json
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "a json.tool file operand keeps the shell verdict",
+	},
 	{
 		command: `tee r.sh <<'EOF' | python3
 rm -rf /etc
@@ -720,6 +934,223 @@ const guards = [
 	["command guard", (command: string) => checkCommand(command, CWD)],
 	["workdir guard", (command: string) => checkCommandWorkdir(command, CWD)],
 ] as const;
+for (const [guard, run] of guards) {
+	for (const filter of ["python3 -m json.tool", "sed -n 1,5p", "jq .", "awk '{print}'"]) {
+		const result = run(`python3 <<'EOF' | ${filter}\nprint(1 / 2)\nEOF`);
+		check(`${guard}: division after a ${filter} pipe is not an outside path`, result.dangerous, false);
+	}
+}
+const loadingAwkStages = [
+	"awk -i lib.awk '{print}'",
+	"awk -ilib.awk '{print}'",
+	"awk --include lib.awk '{print}'",
+	"awk --include=lib.awk '{print}'",
+	"sudo awk -i lib.awk '{print}'",
+	"awk -l ext '{print}'",
+	"awk -lext '{print}'",
+	"awk --load ext '{print}'",
+	"awk --load=ext '{print}'",
+	"awk -e '{print}' -i lib.awk",
+	"awk -e '{print}' -f prog.awk",
+	"awk -D '{print}'",
+	"awk --debug '{print}'",
+	"awk -f prog.awk",
+	"awk -E prog.awk",
+	"awk '{print}' -i lib.awk",
+	"awk -F, -i lib.awk '{print}'",
+	"awk -'i' lib.awk '{print}'",
+	"awk $OPTS '{print}'",
+	"awk -v n=$N '{print n}'",
+	"awk -F'|' -i lib.awk '{print}'",
+	"awk -F'|' '{system($0)}'",
+	"awk -F'|' '{print}' | sh",
+];
+const joinedScriptStages = [
+	"sed 's/a/b/'e",
+	"sed 's/a/b/'\"e\"",
+	'sed "s/a/b/"e',
+	"sed p';e'",
+	"sed -ne 's/a/b/'e",
+	"sed --expression 's/a/b/'e",
+	"sed --expression='s/a/b/'e",
+	"awk '{sys'tem'($0)}'",
+	"awk '{sys''tem($0)}'",
+	"awk '{print}'\"$X\"",
+	"awk '{print $'\"$N\"'}'",
+	'sed -n 1,5p"$X"',
+	"sed $'s/a/b/\\x65'",
+	"sed -n 1p $X",
+];
+const dataFilterStages = [
+	"sed -e 's/a/b/'",
+	"sed -n -e 1,5p",
+	"sed -E -e 's/a/b/'",
+	"sed -e 1d -e 3d",
+	"sed -ne 1,5p",
+	"sed -es/a/b/",
+	"sed --quiet 1,5p",
+	"sed --expression='s/a/b/'",
+	"sed 's/a/'\"b\"'/'",
+	'sed -n 1,5p "$F"',
+	"awk '{ print $1 }'",
+	"awk '{ print }'",
+	"awk 'END { print NR }'",
+	"awk '{ sum += $1 } END { print sum }'",
+	"awk '{print $2; print $3}'",
+	"awk '{print $1}'",
+	"awk 'NR==1'",
+	"awk -F, '{ print $1 }'",
+	"awk -F'|' '{print $2}'",
+	"awk -F '|' '{ print $2 }'",
+	"awk -vx=1 '{ print x }'",
+	"awk --field-separator=, '{ print $1 }'",
+	"awk --assign=x=1 '{ print }'",
+	"jq -cr .",
+	"jq -Sc .",
+	"jq -c .",
+	"jq -cr .a",
+	"jq -R .",
+	"python3 -m json.tool --indent=2",
+	"python3 -m json.tool --no-indent",
+];
+const continuedStages = [
+	"jq . \\\n  | bash",
+	"sed -n 1,5p \\\n  | bash",
+	"awk '{ print $1 }' \\\n  | bash",
+	"jq . \\\n  | python3",
+	"sed -n 1,5p \\\n  | python3",
+	"awk '{ print $1 }' \\\n  | python3",
+	"jq . \\\n  > r.sh && bash r.sh",
+	"sed -n 1,5p \\\n  > r.sh && bash r.sh",
+	"awk '{ print $1 }' \\\n  > r.sh && bash r.sh",
+	"sed -e 's/a/b/' \\\n  -e 's/c/d/e'",
+	"sed -n p \\\n  -f s.sed",
+	"sed s/a/b/\\\ne",
+	"python3 -m json.tool \\\n  | bash",
+	"awk -F'|' '{print}' \\\n  | bash",
+	"jq . '\n' | bash",
+	'jq . "\n" | bash',
+	"jq . `\n` | bash",
+	"jq . $'x\\'\n' | bash",
+	"jq . ${X:-\n} | bash",
+];
+const unclosedStages = [
+	"jq . > r.sh; X=$(date\n); bash r.sh",
+	"sed -n 1,5p > r.sh; X=$(date\n); bash r.sh",
+	"jq . > $(\necho r.sh); bash r.sh",
+	"sed -n 1,5p | cat - <(\n  date) | bash",
+	"jq . <(\necho f) | bash",
+	"jq . | cat $(\necho f) | bash",
+	"awk '{print}' | cat $(\necho f) | bash",
+	"python3 -m json.tool | cat $(\necho f) | bash",
+	"jq . $(\necho f) | bash",
+	"jq .; echo $((1 +\n2)); bash r.sh",
+	"sed -n p; echo $[1 +\n2]; bash r.sh",
+	"jq .; A=(a\nb); bash r.sh",
+	"jq .; x[1 +\n2]=3; bash r.sh",
+	'jq . "$(echo "\n")" | bash',
+	'sed -n p "$(echo "\n")" | bash',
+	'jq . "${X:-"\n}" | bash',
+	'jq . "`echo "\n"`" | bash',
+	"jq . $(case x in a)\n echo f;; esac) | bash",
+	"(jq .) | cat $(\necho f) | bash",
+];
+const hiddenOpenStages = [
+	"sed -n 1,5p > r.sh; echo $(date)# \\\n; bash r.sh",
+	"jq . > r.sh; echo $((1))# \\\n; bash r.sh",
+	"jq . > r.sh; echo <(true)# \\\n; bash r.sh",
+	"jq . > r.sh; echo a\\ # \\\n; bash r.sh",
+	"jq . > r.sh; echo a\\;# \\\n; bash r.sh",
+	"jq . > r.sh; echo a\\(# \\\n; bash r.sh",
+	"jq . > r.sh; A=(a)# \\\n; bash r.sh",
+	"sed -n p | cat - $(true)# \\\n| bash",
+	"awk '{print}' | cat - $(true)# \\\n| bash",
+	"python3 -m json.tool | cat - $(true)# \\\n| bash",
+	"sed -n 1,5p > r.sh; X=$(echo ${Y:-)}\n); bash r.sh",
+	'jq . > r.sh; X="$(echo ${Y:-)}"\n")"; bash r.sh',
+	'jq . > r.sh; X="$(case y in y) echo a"\n" ;; esac)"; bash r.sh',
+	"jq . > r.sh; echo $[1+$(echo ]0 | tr -d ])\n]; bash r.sh",
+	"jq . > r.sh; x[1+$(echo ])\n]=2; bash r.sh",
+	"jq . > r.sh; A=(${Y:-)}\n); bash r.sh",
+	"jq . > r.sh; echo ${Y:-$(echo })\n); bash r.sh",
+];
+const processIdStages = [
+	"sed -n 1,5p > r.sh; echo $$'\\' 'x\n'; bash r.sh #'",
+	"jq . > r.sh; echo a$$'\\'b 'x\n'; bash r.sh #'",
+	"sed -n p > r.sh; echo $X$$'\\' 'x\n'; bash r.sh #'",
+	"jq . > r.sh; echo $$$'\\'\n'; bash r.sh",
+	"jq . > r.sh; echo $${X:-'\n'}; bash r.sh",
+	"jq . > r.sh; echo $$(\n); bash r.sh",
+	"jq . > r.sh; X=$(# )\n); bash r.sh",
+];
+const miscountedStages = [
+	"python3 -x - -m json.tool",
+	"python3 -ux - -m json.tool",
+	"python3 -x run.py -m json.tool",
+	"python3 -x -mcode -m json.tool",
+	"python3 -W $X -m json.tool",
+	"sed -l 1p e",
+	"sed -l 1p 's/x/y/e'",
+	"sed -nl 1p e",
+	"sed -l 5 -n p",
+	"sed --line-length 5 p",
+	"sed --line-length=5 p",
+	"sed -H p",
+	"awk --assign 'x=1{system($0)}' '{print}'",
+	"awk --field-separator , '{ print $1 }'",
+];
+const countedStages = [
+	"python3 -x -m json.tool",
+	"jq --arg x 1 .",
+	"jq --argjson x 1 .",
+	"jq --slurpfile x f.json .",
+	"jq --rawfile x f.txt .",
+	"awk -F ';' '{ print $1 }'",
+	"awk -F';' '{ print $1 }'",
+	"jq . # don't",
+	"jq . --arg p \"$$\"",
+	"jq . --arg p $$'\\'",
+	"jq . --arg p $$$'\\''",
+	"jq . > $${OUT}",
+	"jq .; # don't",
+	"jq . | head -n $((1 + 2))",
+	"jq . > ${OUT}",
+	"sed -n 1p # a \\",
+	"jq . # (",
+	"jq '.a | length(1)'",
+	'jq --arg d "$(date)" .',
+	'jq --arg d "${HOME}" .',
+	"sed -n 1p <(date)",
+];
+const closedCommands = [
+	"X=$(python3 <<'EOF' | jq .\nprint(1 / 2)\nEOF\n)",
+	"(cd sub && python3 <<'EOF' | jq .\nprint(1 / 2)\nEOF\n)",
+	"X=$(python3 <<'EOF' | sed -n 1,5p\nprint(1 / 2)\nEOF\n)",
+	"(cd sub && python3 <<'EOF' | awk '{ print $1 }'\nprint(1 / 2)\nEOF\n)",
+	"echo \"$(date)\"; python3 <<'EOF' | jq .\nprint(1 / 2)\nEOF",
+];
+for (const command of closedCommands) {
+	check(`a closed heredoc line keeps the data filter: ${command}`, guards.some(([, run]) => run(command).dangerous), false);
+}
+const stageVerdicts = [
+	{ stages: continuedStages, blocked: true },
+	{ stages: unclosedStages, blocked: true },
+	{ stages: hiddenOpenStages, blocked: true },
+	{ stages: processIdStages, blocked: true },
+	{ stages: miscountedStages, blocked: true },
+	{ stages: countedStages, blocked: false },
+	{ stages: loadingAwkStages, blocked: true },
+	{ stages: joinedScriptStages, blocked: true },
+	{ stages: dataFilterStages, blocked: false },
+];
+for (const { stages, blocked } of stageVerdicts) {
+	for (const stage of stages) {
+		for (const body of ["print(1 / 2)", "rm -rf /etc"]) {
+			const command = `python3 <<'EOF' | ${stage}\n${body}\nEOF`;
+			check(`${body} into ${stage} ${blocked ? "stays blocked" : "is allowed"}`, guards.some(([, run]) => run(command).dangerous), blocked);
+		}
+	}
+}
 const hintCases: { note: string; command: string; plain: string }[] = [
 	{ note: "$(...)", command: "cat > a.md <<EOF\n$(rm -rf /etc)\nEOF", plain: "rm -rf /etc" },
 	{ note: "Markdown backtick", command: "cat > a.md <<EOF\nRun `rm -rf /etc` to reset.\nEOF", plain: "rm -rf /etc" },
