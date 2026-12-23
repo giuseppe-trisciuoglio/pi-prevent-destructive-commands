@@ -55,7 +55,7 @@ import { checkPathSensitive, scanDeleteExpansions } from "./rules/path-sensitive
 import { checkCloud } from "./rules/cloud";
 import { checkRegistry } from "./rules/registry";
 import { checkVcs } from "./rules/vcs";
-import { createGlobBudget, isOutsideCwd, resolvePath } from "./rules/path-utils";
+import { isOutsideCwd, resolvePath } from "./rules/path-utils";
 import {
 	checkCrontab,
 	checkInitPowerCommand,
@@ -281,7 +281,7 @@ function checkFindDelete(
 		if (base.dangerous) return base;
 	}
 	if (namePathRestricted) return SAFE;
-	return forEachCwd((candidate) => scanDeleteExpansions("find -delete", roots, candidate, boundaryCwd, createGlobBudget()).result);
+	return forEachCwd((candidate) => scanDeleteExpansions("find -delete", roots, candidate, boundaryCwd));
 }
 
 /**

@@ -327,7 +327,15 @@ populateDirectories(join(LINKED, "outside"), 2);
 mkdirSync(join(LINKED, "outside", "d0", ".git"), { recursive: true });
 
 const nodeModulesCases: Array<[string, boolean]> = [];
+const twoLevelCases: Array<[string, boolean]> = [];
 {
+	const lastEntry = (dir: string): string => {
+		let last = "";
+		const handle = opendirSync(dir);
+		for (let entry = handle.readSync(); entry !== null; entry = handle.readSync()) last = entry.name;
+		handle.closeSync();
+		return last;
+	};
 	const makeNodeModules = (folders: number): string => {
 		const dir = makeProject();
 		mkdirSync(join(dir, ".git"), { recursive: true });
@@ -353,6 +361,28 @@ const nodeModulesCases: Array<[string, boolean]> = [];
 	for (const folders of [1000, 2500, 3900]) {
 		const dir = makeNodeModules(folders);
 		for (const command of commands) nodeModulesCases.push([command, checkCommand(command, dir, 0, dir).dangerous]);
+		rmSync(dir, { recursive: true, force: true });
+	}
+	const makeTwoLevel = (groups: number, size: number): string => {
+		const dir = makeProject();
+		mkdirSync(join(dir, ".git"), { recursive: true });
+		for (const name of ["dist/a", "build/a", "packages/app"]) mkdirSync(join(dir, name), { recursive: true });
+		for (let g = 0; g < groups; g++) for (let i = 0; i < size; i++) mkdirSync(join(dir, "big", `g${g}`, `p${i}`), { recursive: true });
+		for (const group of ["g0", lastEntry(join(dir, "big"))]) {
+			mkdirSync(join(dir, "big", group, lastEntry(join(dir, "big", group)), ".git"), { recursive: true });
+		}
+		return dir;
+	};
+	const twoLevelCommands = [
+		"rm -rf big/*/* dist/*",
+		"rm -rf big/*/* dist/* build/*",
+		"rm -rf {big,dist,build}/*/*",
+		"rm -rf big/*/*",
+		"find big/*/* dist/* -delete",
+	];
+	for (const [groups, size] of [[1, 3000], [3, 1000]] as const) {
+		const dir = makeTwoLevel(groups, size);
+		for (const command of twoLevelCommands) twoLevelCases.push([command, checkCommand(command, dir, 0, dir).dangerous]);
 		rmSync(dir, { recursive: true, force: true });
 	}
 	const extra = makeProject();
@@ -397,6 +427,9 @@ for (const [command, expected] of linkedCases) {
 }
 for (const [index, [command, blocked]] of nodeModulesCases.entries()) {
 	check(`node_modules last repository ${index}: ${command}`, blocked, true);
+}
+for (const [index, [command, blocked]] of twoLevelCases.entries()) {
+	check(`two-level last repository ${index}: ${command}`, blocked, true);
 }
 check("{node_modules,dist,build}/* reaches node_modules", checkCommand("rm -rf {node_modules,dist,build}/*", PROJECT, 0, PROJECT).dangerous, false);
 check("glob reaching the working directory from above", checkCommand(`rm -rf ${LINKED}/a*`, join(LINKED, "app"), 0, join(LINKED, "app")).dangerous, false);

@@ -3,19 +3,13 @@
 import { SHELL_OPERATORS } from "../config";
 import {
 	createGlobBudget,
-	createGlobScanState,
-	findGlobDirectory,
-	globBudgetShare,
+	globWalk,
 	isGlobBudgetExhausted,
 	isOutsideCwd,
 	isRepositoryRoot,
 	isSystemTempRoot,
 	isVcsMetadataBlock,
 	resolvePath,
-	type GlobBudget,
-	type GlobScanResult,
-	type GlobScanState,
-	type GlobTargetScan,
 } from "./path-utils";
 import { type CheckResult, SAFE, block } from "./types";
 import { argumentsAroundRedirections } from "./args";
@@ -45,49 +39,14 @@ export function checkRepositoryRootDeletion(
 }
 
 
-function countExpansions(args: readonly string[]): number {
-	let expansions = 0;
-	for (const arg of args) {
-		if (hasGlobMagic(arg) || hasBraceList(arg)) {
-			const braces = expandBraces(arg);
-			expansions += braces === null ? 1 : braces.filter((expansion) => hasGlobMagic(expansion)).length;
-		}
-	}
-	return expansions;
-}
 
-export function countDeleteExpansions(targets: readonly string[]): number {
-	return countExpansions(targets);
-}
 
-function globMatchesRepositoryRoot(
-	token: string,
-	expansion: string,
-	resolveCwd: string,
-	boundaryCwd: string,
-	budget: GlobBudget,
-	state: GlobScanState,
-): CheckResult {
-	const match = findGlobDirectory(
-		expansion,
-		resolveCwd,
-		(directory) => isWithinBoundary(directory, boundaryCwd) || isWithinBoundary(boundaryCwd, directory),
-		(directory) => isWithinBoundary(directory, boundaryCwd) && isRepositoryRoot(directory),
-		budget,
-		state,
-	);
-	if (match === null) return SAFE;
-	return block(
-		`${JSON.stringify(token)} targets ${repositoryRootReason(expansion)} — it expands to ${JSON.stringify(match)}`,
-	);
-}
-
-export function collectDeleteExpansions(operands: readonly string[], includeBareBraces: boolean): string[] {
+function collectDeleteExpansions(operands: readonly string[]): string[] {
 	const targets: string[] = [];
 	for (const operand of operands) {
 		if (operand === "") continue;
 		if (!hasGlobMagic(operand) && !hasBraceList(operand)) {
-			if (includeBareBraces) targets.push(operand);
+			targets.push(operand);
 			continue;
 		}
 		const braces = expandBraces(operand);
@@ -97,20 +56,10 @@ export function collectDeleteExpansions(operands: readonly string[], includeBare
 		}
 		for (const expansion of braces) {
 			if (expansion === "") continue;
-			if (hasGlobMagic(expansion) || includeBareBraces) targets.push(expansion);
+			targets.push(expansion);
 		}
 	}
 	return targets;
-}
-
-export function scanDeleteTargets(
-	token: string,
-	operands: readonly string[],
-	resolveCwd: string,
-	boundaryCwd: string,
-	budget: GlobBudget,
-): CheckResult {
-	return scanDeleteExpansions(token, operands, resolveCwd, boundaryCwd, budget).result;
 }
 
 export function scanDeleteExpansions(
@@ -118,50 +67,48 @@ export function scanDeleteExpansions(
 	operands: readonly string[],
 	resolveCwd: string,
 	boundaryCwd: string,
-	budget: GlobBudget,
-): GlobScanResult {
-	for (const target of collectDeleteExpansions(operands, true)) {
+): CheckResult {
+	const targets = collectDeleteExpansions(operands);
+	for (const target of targets) {
 		if (hasGlobMagic(target)) continue;
 		const literal = checkRepositoryRootDeletion(token, target, resolveCwd, boundaryCwd);
-		if (literal.dangerous) return { result: literal, remaining: [] };
+		if (literal.dangerous) return literal;
 	}
-	const pending: GlobTargetScan[] = collectDeleteExpansions(operands, true)
-		.filter((target) => hasGlobMagic(target))
-		.map((target) => ({ target, state: createGlobScanState() }));
-	let remaining = pending.length;
-	for (const scan of pending) {
-		const share = globBudgetShare(budget, remaining);
-		const r = globMatchesRepositoryRoot(token, scan.target, resolveCwd, boundaryCwd, share.budget, scan.state);
-		share.refund(share.budget);
-		if (r.dangerous) return { result: r, remaining: [] };
-		remaining--;
-	}
-	let cutShort = pending.filter((scan) => scan.state.offset > 0 && !scan.state.done);
-	while (cutShort.length > 0 && !isGlobBudgetExhausted(budget)) {
-		const stillCut: GlobTargetScan[] = [];
-		for (const scan of cutShort) {
-			const before = scan.state.offset;
-			const r = globMatchesRepositoryRoot(token, scan.target, resolveCwd, boundaryCwd, budget, scan.state);
-			if (r.dangerous) return { result: r, remaining: [] };
-			if (scan.state.offset > before) stillCut.push(scan);
-			if (isGlobBudgetExhausted(budget)) break;
+	const budget = createGlobBudget();
+	let active = targets.filter((target) => hasGlobMagic(target)).map((target) => ({
+		target,
+		walk: globWalk(
+			target,
+			resolveCwd,
+			(directory) => isWithinBoundary(directory, boundaryCwd) || isWithinBoundary(boundaryCwd, directory),
+			(directory) => isWithinBoundary(directory, boundaryCwd) && isRepositoryRoot(directory),
+			budget,
+		),
+	}));
+	const all = [...active];
+	let result: CheckResult = SAFE;
+	try {
+		while (active.length > 0 && !isGlobBudgetExhausted(budget) && !result.dangerous) {
+			const next: typeof active = [];
+			for (const entry of active) {
+				const share = Math.max(1, Math.ceil(budget.directories / active.length));
+				let finished = false;
+				let steps = 0;
+				while (!finished && steps < share && budget.directories > 0 && budget.entries > 0) {
+					const step = entry.walk.next();
+					steps++;
+					if (step.done) finished = true;
+					else if (step.value !== "tick") result = block(`${JSON.stringify(token)} targets ${repositoryRootReason(entry.target)} — it expands to ${JSON.stringify(step.value)}`);
+				}
+				if (result.dangerous) break;
+				if (!finished) next.push(entry);
+			}
+			active = next;
 		}
-		cutShort = stillCut;
+	} finally {
+		for (const entry of all) entry.walk.return(null);
 	}
-	return { result: SAFE, remaining: pending.filter((scan) => scan.state.offset > 0 && !scan.state.done) };
-}
-
-export function checkDeleteRepositoryRoot(
-	token: string,
-	target: string,
-	resolveCwd: string,
-	boundaryCwd: string,
-	globBudget: GlobBudget,
-): CheckResult {
-	const literal = checkRepositoryRootDeletion(token, target, resolveCwd, boundaryCwd);
-	if (literal.dangerous) return literal;
-	if (!hasGlobMagic(target) && !hasBraceList(target)) return SAFE;
-	return scanDeleteTargets(token, [target], resolveCwd, boundaryCwd, globBudget);
+	return result;
 }
 
 /**
@@ -190,36 +137,12 @@ export function checkPathSensitive(
 		break;
 	}
 	let hasExplicitTarget = false;
-	const globBudget = createGlobBudget();
 	const commandArgs = argumentsAroundRedirections(tokens, i + 1);
-	const repositoryTargets = protectRepositoryRoot ? collectDeleteExpansions(commandArgs.filter((arg) => arg && arg !== "--" && !arg.startsWith("-")), true) : [];
-	const globScans: GlobTargetScan[] = repositoryTargets.filter((target) => hasGlobMagic(target)).map((target) => ({ target, state: createGlobScanState() }));
-	let globBlock: CheckResult | null = null;
-	if (protectRepositoryRoot && globScans.length > 0) {
-		let remaining = globScans.length;
-		for (const scan of globScans) {
-			const share = globBudgetShare(globBudget, remaining);
-			const r = globMatchesRepositoryRoot(token, scan.target, resolveCwd, boundaryCwd, share.budget, scan.state);
-			share.refund(share.budget);
-			if (r.dangerous) { globBlock = r; break; }
-			remaining--;
-		}
-		if (globBlock === null) {
-			let cutShort = globScans.filter((scan) => scan.state.offset > 0 && !scan.state.done);
-			while (cutShort.length > 0 && !isGlobBudgetExhausted(globBudget)) {
-				const stillCut: GlobTargetScan[] = [];
-				for (const scan of cutShort) {
-					const before = scan.state.offset;
-					const r = globMatchesRepositoryRoot(token, scan.target, resolveCwd, boundaryCwd, globBudget, scan.state);
-					if (r.dangerous) { globBlock = r; break; }
-					if (scan.state.offset > before) stillCut.push(scan);
-					if (isGlobBudgetExhausted(globBudget)) break;
-				}
-				cutShort = stillCut;
-			}
-		}
+	if (protectRepositoryRoot) {
+		const targets = collectDeleteExpansions(commandArgs.filter((arg) => arg && arg !== "--" && !arg.startsWith("-")));
+		const globBlock = scanDeleteExpansions(token, targets, resolveCwd, boundaryCwd);
+		if (globBlock.dangerous) return globBlock;
 	}
-	if (globBlock !== null) return globBlock;
 	for (const arg of commandArgs) {
 		if (!arg) break;
 		if (arg === "--") continue;
@@ -235,14 +158,6 @@ export function checkPathSensitive(
 		if (isVcsMetadataBlock(r)) return block(`${JSON.stringify(token)} targets ${r.reason}`);
 		if (!r.dangerous && protectRepositoryRoot && resolvedTarget !== null && isWithinBoundary(resolvedTarget, boundaryCwd) && isRepositoryRoot(resolvedTarget) && arg !== "") {
 			return block(`${JSON.stringify(token)} targets ${repositoryRootReason(arg)}`);
-		}
-		if (!r.dangerous && protectRepositoryRoot && hasBraceList(arg)) {
-			for (const expansion of collectDeleteExpansions([arg], true)) {
-				const resolvedExpansion = resolvePath(expansion, resolveCwd);
-				if (resolvedExpansion !== null && isWithinBoundary(resolvedExpansion, boundaryCwd) && isRepositoryRoot(resolvedExpansion)) {
-					return block(`${JSON.stringify(token)} targets ${repositoryRootReason(expansion)}`);
-				}
-			}
 		}
 		if (r.dangerous) {
 			return block(
