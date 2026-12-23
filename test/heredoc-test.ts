@@ -1074,6 +1074,15 @@ const hiddenOpenStages = [
 	"jq . > r.sh; A=(${Y:-)}\n); bash r.sh",
 	"jq . > r.sh; echo ${Y:-$(echo })\n); bash r.sh",
 ];
+const processIdStages = [
+	"sed -n 1,5p > r.sh; echo $$'\\' 'x\n'; bash r.sh #'",
+	"jq . > r.sh; echo a$$'\\'b 'x\n'; bash r.sh #'",
+	"sed -n p > r.sh; echo $X$$'\\' 'x\n'; bash r.sh #'",
+	"jq . > r.sh; echo $$$'\\'\n'; bash r.sh",
+	"jq . > r.sh; echo $${X:-'\n'}; bash r.sh",
+	"jq . > r.sh; echo $$(\n); bash r.sh",
+	"jq . > r.sh; X=$(# )\n); bash r.sh",
+];
 const miscountedStages = [
 	"python3 -x - -m json.tool",
 	"python3 -ux - -m json.tool",
@@ -1099,6 +1108,10 @@ const countedStages = [
 	"awk -F ';' '{ print $1 }'",
 	"awk -F';' '{ print $1 }'",
 	"jq . # don't",
+	"jq . --arg p \"$$\"",
+	"jq . --arg p $$'\\'",
+	"jq . --arg p $$$'\\''",
+	"jq . > $${OUT}",
 	"jq .; # don't",
 	"jq . | head -n $((1 + 2))",
 	"jq . > ${OUT}",
@@ -1123,6 +1136,7 @@ const stageVerdicts = [
 	{ stages: continuedStages, blocked: true },
 	{ stages: unclosedStages, blocked: true },
 	{ stages: hiddenOpenStages, blocked: true },
+	{ stages: processIdStages, blocked: true },
 	{ stages: miscountedStages, blocked: true },
 	{ stages: countedStages, blocked: false },
 	{ stages: loadingAwkStages, blocked: true },

@@ -120,6 +120,10 @@ function staysOpen(line: string): boolean {
 			i++;
 			continue;
 		}
+		if (character === "$" && next === "$" && quote !== "'") {
+			i++;
+			continue;
+		}
 		const expands = character === "`"
 			|| (character === "$" && (next === "{" || next === "[" || (next === "(" && quote === '"')));
 		if (expands && (quote === null || quote === '"')) {
