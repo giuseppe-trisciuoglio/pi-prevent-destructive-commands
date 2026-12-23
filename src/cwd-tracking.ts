@@ -42,7 +42,7 @@ export function unionCandidates<T>(...lists: readonly (readonly T[])[]): readonl
 const REDIRECT_OPERATORS: ReadonlySet<string> = new Set([">", "<", ">>", "<<", "2>", "2>>"]);
 
 /** Whether `tokens[index]` separates commands; the `&` of `2>&1` and `&>` does not. */
-function isControlOperator(tokens: readonly string[], index: number): boolean {
+export function isControlOperator(tokens: readonly string[], index: number): boolean {
 	const token = tokens[index]!;
 	if (!COMMAND_SEPARATORS.has(token) || !isShellOperator(tokens, index)) return false;
 	if (token === "&") {
