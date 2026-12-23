@@ -3,7 +3,7 @@
 - Status: accepted
 - Date: 2026-12-22
 - Author: Giuseppe Trisciuoglio
-- Issue: [#110](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/110), [#135](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/135), [#122](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/122)
+- Issue: [#110](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/110), [#135](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/135), [#122](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/122), [#127](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/127)
 - Updated: 2026-12-23
 
 ## Context
@@ -161,6 +161,67 @@ Gaps:
 - The runner lists cannot be complete: a runner they do not name, given the
   quoted word as its own argument on a line with none of the characters above,
   is allowed.
+
+## Quoted escaped paths
+
+A backslash before `/` is literal inside both quote styles, so the first shell
+leaves `echo "\/etc\/hosts"` as text. `xargs`, `read` and a second shell remove
+the backslash, and the path becomes real.
+
+The workdir guard checks only the text that reaches such a consumer:
+
+- the arguments of `echo` and `printf` piped to it through the same pipeline,
+  also from an enclosing group, subshell or loop and through commands in between;
+- the here-string of the consumer;
+- a variable assigned on the same line, when it is part of one of those texts,
+  of a `-c` command string or of an `eval` argument.
+
+Inside a loop, group or subshell that receives the text, a consumer counts only
+when it reads the stdin of that construct: it has no `<`, here-string or heredoc
+of its own, it is not inside `$(...)`, and if it follows a pipe, the first
+command of that pipeline is `cat`, `sort`, `uniq`, `head`, `tail`, `tr`, `tee`,
+`grep` or `sed` without a file operand.
+
+A variable's value is forgotten after `read`, `unset` and `for` with its name. A
+prefix assignment (`RE=x rg ...`) and an assignment inside `(...)` or `$(...)`
+do not set it for the commands outside. After `&&` or `||` the earlier value is
+read together with the new one. A value or consumed text longer than 100,000
+characters is not read.
+
+The text is taken as the first shell passes it on. For a shell and for `eval` it
+is analysed as a nested command, so its quotes and backslashes are read as the
+second shell reads them; a block counts only when the same text without its
+backslash words is allowed. For `xargs` and `read` it is split into words and
+each word that loses a backslash is checked as a path. `read -r`, `xargs -0`
+and `xargs -d` remove nothing and get no reading, and neither does a word with
+`$(...)` or backticks, whose substitutions are analysed as commands already.
+The check only adds blocks.
+
+### Consequences
+
+- The three commands of issue #127 are blocked in both quote styles.
+- Text that reaches no consumer keeps its verdict, as do patterns of other
+  commands (`find src -name '*.ts' | xargs grep -l "\/api\/v1"`).
+- Printed text piped to `xargs` or `read` is checked even when the command only
+  prints it, so `echo "\/etc\/hosts" | xargs echo` is blocked.
+- Commands between the text and the consumer are assumed to pass it on, so
+  `echo '\/api' | rg -l -f - src | xargs wc -l` is blocked although `rg` replaces
+  the text.
+
+### Known limits
+
+- Text that travels through a file, a process substitution or a function is not
+  followed (`echo "\/etc\/hosts" | tee l.txt; xargs cat < l.txt`,
+  `done < <(echo ...)`, `echo ... | f`).
+- Only `echo`, `printf` and the consumer's here-string are sources, so
+  `cat <<< "\/etc\/hosts" | xargs cat` and the words of a `for` list are not.
+- A variable run as a command or a script is not read (`$CMD`, `sh "$CMD"`,
+  `. $CMD`, `source <(echo "$CMD")`), and neither are `+=`, arrays and
+  `${CMD:-x}`.
+- A redirect or here-string before the command is not followed
+  (`<<< "\/etc\/hosts" xargs cat`, `2>/dev/null xargs cat <<< "\/etc\/hosts"`).
+- `busybox`, `parallel` and a consumer inside the `-c` string of the piped shell
+  (`| sh -c 'xargs cat'`) are not recognised.
 
 ## Consequences
 
