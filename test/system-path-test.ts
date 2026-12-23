@@ -15,6 +15,8 @@ function verdict(command: string): CheckResult {
 }
 
 const blocked = [
+	'xargs psql -c "/* x */ SELECT 1"',
+	'nix-shell --run "! /usr/bin/rm -rf / x"',
 	"echo x > /usr/local/bin/node",
 	"cat a.sh > /usr/local/bin/python3",
 	"curl -s http://localhost/k > /usr/local/bin/kubectl",
@@ -90,6 +92,11 @@ const blocked = [
 ];
 
 const allowed = [
+	'doas echo "a / b" >&2',
+	"command -v cp -t/etc a",
+	"command -v curl -o/etc/x http://localhost",
+	"/usr/bin/git status",
+	"/usr/local/bin/node server.js",
 	"stdbuf -oL grep reboot app.log",
 	"tail -f app.log | stdbuf -oL grep shutdown",
 	"command -v shutdown",

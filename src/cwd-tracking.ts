@@ -74,8 +74,7 @@ export const SHELL_COMMAND_KEYWORDS: ReadonlySet<string> = new Set([
 	"!",
 ]);
 
-/** Wrappers after which every later word counts as run, their options not being parsed here. */
-const ANY_WORD_WRAPPERS: ReadonlySet<string> = new Set(["sudo", "env", "nice", "nohup", "timeout", "ionice", "time"]);
+export const ANY_WORD_WRAPPERS: ReadonlySet<string> = new Set(["sudo", "env", "nice", "nohup", "timeout", "ionice", "time"]);
 
 const SHELL_PREFIX_WORDS: readonly string[] = [...SHELL_COMMAND_KEYWORDS, "builtin", "command", "eval", "exec"];
 
@@ -113,10 +112,12 @@ export function isCommandPosition(tokens: readonly string[], index: number, pref
  */
 export function isRunAsCommand(tokens: readonly string[], i: number): boolean {
 	if (isCommandPosition(tokens, i)) return true;
+	let followsParsedWrapper = false;
 	for (let k = i - 1; k >= 0 && !isShellOperator(tokens, k); k--) {
 		if (ANY_WORD_WRAPPERS.has(tokens[k]!) && isCommandPosition(tokens, k, ANY_WORD_WRAPPER_PREFIXES)) return true;
+		followsParsedWrapper ||= WRAPPER_COMMANDS.has(tokens[k]!) && !ANY_WORD_WRAPPERS.has(tokens[k]!);
 	}
-	return runsAsCommandWord(tokens, i);
+	return followsParsedWrapper && runsAsCommandWord(tokens, i);
 }
 
 export interface CdOperands {

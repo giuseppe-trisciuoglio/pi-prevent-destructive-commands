@@ -1,6 +1,7 @@
 import { basename, extname, normalize } from "node:path";
 import { HEREDOC_EXECUTOR_COMMANDS, SHELL_COMMANDS, SHELL_OPERATORS, SQL_CLIENT_COMMANDS, WRAPPER_COMMANDS } from "./config";
 import { extractHeredocs } from "./heredoc";
+import { systemPathCommandName } from "./system-path-command";
 import { forEachPositionalArg } from "./rules/args";
 import { interpreterLanguage, interpreterProgramInput, simpleProgramLiterals } from "./rules/program-operands";
 import { COMMAND_SEPARATORS } from "./token-segments";
@@ -136,7 +137,7 @@ export function analyzeHeredocCommand(
 			|| (literals !== null && !analyzeProgramLiterals(literals).dangerous);
 		const bodyResult = passesLiteralScan ? SAFE : analyzeBody(body);
 		if (bodyResult.dangerous) return bodyResult;
-	} else if (extraction.bodies.length > 0 && lineTokens.some((token) => HEREDOC_EXECUTOR_COMMANDS.has(token))) {
+	} else if (extraction.bodies.length > 0 && lineTokens.some((token) => HEREDOC_EXECUTOR_COMMANDS.has(systemPathCommandName(token) ?? token))) {
 		const programLanguage = stdinProgramLanguage(lineTokens, extraction.bodies, extraction.openLine);
 		for (let index = 0; index < extraction.bodies.length; index++) {
 			const body = extraction.bodies[index]!;
@@ -714,7 +715,7 @@ function plainDataHeredoc(tokens: readonly string[], body: string, expands: bool
 	for (let index = 0; index < commands.length; index++) {
 		if (index === receiverIndex) continue;
 		const command = commands[index]!;
-		const executorIndices = command.flatMap((token, tokenIndex) => HEREDOC_EXECUTOR_COMMANDS.has(token) ? [tokenIndex] : []);
+		const executorIndices = command.flatMap((token, tokenIndex) => HEREDOC_EXECUTOR_COMMANDS.has(systemPathCommandName(token) ?? token) ? [tokenIndex] : []);
 		let scriptIndex = -1;
 		if (executorIndices.length > 0) {
 			const name = command[0]!;

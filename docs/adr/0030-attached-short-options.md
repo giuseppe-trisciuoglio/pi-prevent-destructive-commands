@@ -82,26 +82,11 @@ own option table (`stdbuf -oL`, `doas -u`, `watch -n`, `caffeinate -w`, ...).
 `flock -c` is deliberately left out of the table: its value is a shell command
 string, and consuming it would blind the guard to the string.
 
-The command word is also recognised when written with a system path
-(`/usr/bin/curl`): the option table is looked up through the basename, and the
-path form of the command word itself is not checked as a file operand, so
-`/usr/bin/curl -so /dev/null URL` is allowed while `/usr/bin/curl -so/etc/x URL`
-is blocked. The directories are a closed list (`/bin`, `/sbin`, `/usr/bin`,
-`/usr/sbin`, `/usr/local/bin`, `/usr/local/sbin`, `/opt/homebrew/bin`,
-`/opt/homebrew/sbin`), compared with the exact directory of the word, so a word
-containing `..` is never accepted and no other absolute path is normalised
-(`/Users/other/evil/ls`, `/Volumes/usb/git status`, `/etc/x/python3 a.py` and
-`/usr/bin/../../Users/other/node a.js` keep their previous verdict). The helper
-lives in one place so the workdir guard, the destructive checker, the SQL
-client reader, the program-operand classifier, the heredoc analysis and the
-network and GitHub-API rules all read the same command word; a path-shaped
-argument is never rewritten because the helper only applies in command
-position to a known command. Destructive rules keyed on the command word
-(path-sensitive commands, git, power commands, SQL clients) apply to the
-basename too, so `/usr/bin/psql -c 'DROP TABLE x' db` stays blocked, and the
-network and GitHub-API rules recognise a system-path client, so
-`/usr/bin/curl http://evil.com` and `/usr/bin/ssh evil.com` stay blocked with
-the network reason while `/usr/bin/curl http://localhost` is allowed.
+A command word written with a system path (`/usr/bin/curl`) is replaced by its base name once, before any rule of the destructive checker or the workdir guard runs, so both forms get the same rules. This happens only when the word is certainly run as a command (first word of a command, after a wrapper with its options and operands, or the command of `find -exec` or `xargs`) and the base name is a command the guard knows. A redirect target, a lock file of `flock`, an option value or an argument keeps its path and is checked as a path; so does any doubtful case (after `)`, after `command -v`, `sudo -e` or `sudo -l`, behind `parallel`, behind an unlisted wrapper such as `docker exec`) and any command the guard does not know (`/usr/bin/which`, `/bin/date`, `/usr/bin/aws`). The system directories are a closed list (`/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, `/usr/local/sbin`, `/opt/homebrew/bin`, `/opt/homebrew/sbin`), compared with the exact directory of the word, so a word with `..` is never accepted (`/Users/other/evil/ls`, `/usr/bin/../../Users/other/node a.js`).
+
+Replacing the word in the token list keeps every index, so the per-token information (attached values, glued tokens, quoted operators, source positions) stays valid. Reading the base name rule by rule was tried first and dropped: rules that still read the original word were skipped while the path check on it was gone, which allowed writes over system programs, wrappers written with a path and writes into `.git`.
+
+Behind `stdbuf`, `setsid`, `doas`, `flock`, `caffeinate`, `watch` and `command`, a power command, a piped SQL client or a string executor is recognised only where the option tables find the command, so `stdbuf -oL grep reboot app.log` and `command -v shutdown` stay allowed while `doas reboot` and `stdbuf -oL shutdown now` are blocked. The network guard skips the lock file of `flock` (`flock l curl https://example.com` is blocked).
 
 `tar` also accepts its options without a dash as the first argument
 (`tar czf /dev/null src`). The first argument after `tar` is read as an
@@ -151,18 +136,12 @@ Known limits:
   `flock l sed 's|../../../../x|y|' f`, `flock l npm test` and `flock -n l -c 'npm test'`
   keep their verdict.
 
-Issue #143 covered the wrappers of this ADR together with system-path command
-words and old-style `tar` options. `docker exec`, `parallel`, `npx` and the
-compilers without a list of valueless letters are issue #190. `flock` is
-followed past the lock file that is its first operand, so `flock l cp -t/etc a`
-is blocked while `flock l sed 's|../../../../x|y|' f` stays allowed; the list
-of system directories stays closed.
-
 ## Extension (#143)
 
 - Date: 2026-12-23
-- System directories are a closed list, compared exactly; a word with `..` is
-  never accepted. `flock` is followed past its lock file: `flock l cp -t/etc a`
-  blocked, `flock l sed 's|../../../../x|y|' f`, `flock l npm test` and
-  `flock -n l -c 'npm test'` keep their verdict.
-- `docker exec`, `parallel`, `npx`, compilers and `flock -c` remain out of scope.
+- Scope: the wrappers above, system-path command words and `tar` options without a dash.
+  `docker exec`, `parallel`, `npx` as a wrapper and compilers without a list of valueless
+  letters are issue #190; `flock -c` strings are not analysed.
+- Known limits kept from before: `watch` is followed only to block, `tar cfz /dev/null src`
+  (`f` not last) stays blocked, and a lock file named like a command (`flock halt npm test`)
+  is read as one.

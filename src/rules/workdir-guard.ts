@@ -30,6 +30,7 @@ import {
 	WRAPPER_COMMANDS,
 } from "../config";
 import {
+	ANY_WORD_WRAPPERS,
 	type CwdState,
 	applyCd,
 	atCommandStart,
@@ -1053,7 +1054,7 @@ function commandWordOf(tokens: readonly string[], start: number, end: number): n
 			j = joinedWord(tokens, j).end;
 			continue;
 		}
-		if (COMMAND_WORD_PREFIXES.has(word) || WRAPPER_COMMANDS.has(word)) {
+		if (COMMAND_WORD_PREFIXES.has(word) || ANY_WORD_WRAPPERS.has(word)) {
 			j++;
 			continue;
 		}
@@ -1175,6 +1176,7 @@ function commandHeadAt(tokens: readonly string[], target: number, xargsDelegate 
 			continue;
 		}
 		if (WRAPPER_ARGUMENT_SPECS.has(token)) {
+			if (token === "command" && hasNonRunningOption(tokens, position, target + 1)) return head(token, position);
 			const spec = WRAPPER_ARGUMENT_SPECS.get(token)!;
 			let cursor = position + 1;
 			let optionsEnded = false;
@@ -1291,7 +1293,6 @@ function hasNonRunningOption(tokens: readonly string[], start: number, end: numb
 	return false;
 }
 
-/** Whether `tokens[index]` is certainly run as a command; `false` whenever that is in doubt. */
 export function runsAsCommandWord(tokens: readonly string[], index: number): boolean {
 	const start = simpleCommandStart(tokens, index);
 	const previous = tokens[start - 1];
@@ -1303,10 +1304,6 @@ export function runsAsCommandWord(tokens: readonly string[], index: number): boo
 	return isWrappedCommandWord(tokens, index) && !hasNonRunningOption(tokens, start, index);
 }
 
-/**
- * Replaces, in place, every command word written with a system path by its base name, so that all rules
- * read the same word as in the plain form. Indices are unchanged, so per-token information stays valid.
- */
 export function normalizeSystemCommandWords(tokens: string[]): string[] {
 	for (let i = 0; i < tokens.length; i++) {
 		const name = systemPathCommandName(tokens[i]!);
