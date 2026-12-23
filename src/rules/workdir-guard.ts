@@ -973,6 +973,26 @@ function collectWriteTargetIndices(tokens: string[], xargsDelegate: boolean): {
 	for (let i = 0; i < tokens.length; i++) {
 		const token = tokens[i]!;
 
+		if (
+			(token === ">" || token === "2>") &&
+			(tokens[i + 1] === "|" || tokens[i + 1] === "&") &&
+			isShellOperator(tokens, i) &&
+			isShellOperator(tokens, i + 1) &&
+			!isEscapedOrQuotedOperator(tokens, i) &&
+			!isEscapedOrQuotedOperator(tokens, i + 1)
+		) {
+			const target = tokens[i + 2];
+			if (target !== undefined && !SHELL_OPERATORS.has(target)) {
+				const word = joinedWord(tokens, i + 2).word;
+				const descriptor = tokens[i + 1] === "&" && (/^\d+$/.test(word) || word === "-");
+				if (!descriptor) {
+					writeTargets.add(i + 2);
+					redirectTargets.add(i + 2);
+				}
+			}
+			continue;
+		}
+
 		if (WRITE_REDIRECT_OPERATORS.has(token)) {
 			const next = tokens[i + 1];
 			if (next && !SHELL_OPERATORS.has(next)) {
@@ -1569,7 +1589,20 @@ function hasFunctionDefinition(tokens: readonly string[]): boolean {
 
 function isRedirectTarget(tokens: readonly string[], index: number): boolean {
 	const previous = tokens[index - 1];
-	return previous !== undefined && (WRITE_REDIRECT_OPERATORS.has(previous) || previous === "<" || previous === "<<");
+	if (previous !== undefined && (WRITE_REDIRECT_OPERATORS.has(previous) || previous === "<" || previous === "<<")) return true;
+	if (
+		(previous === "|" || previous === "&") &&
+		(tokens[index - 2] === ">" || tokens[index - 2] === "2>") &&
+		!isEscapedOrQuotedOperator(tokens, index - 1) &&
+		!isEscapedOrQuotedOperator(tokens, index - 2)
+	) {
+		if (previous === "&") {
+			const word = joinedWord(tokens, index).word;
+			if (/^\d+$/.test(word) || word === "-") return false;
+		}
+		return true;
+	}
+	return false;
 }
 
 function runsAsLineCommand(tokens: readonly string[], index: number): boolean {
