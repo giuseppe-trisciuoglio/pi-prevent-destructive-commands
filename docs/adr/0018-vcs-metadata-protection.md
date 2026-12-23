@@ -216,16 +216,13 @@ handling (readable, not writable; see
 - **Shell keywords.** An inline Node or Python program after `then`, `do`,
   `else`, `elif`, `if`, `while`, `until`, `{`, `!` or `time`, function bodies
   included, is classified like one at the start of a command.
-- **Data heredocs.** A heredoc written by `cat` or `tee` to a file without a
-  script extension (`.sh`, `.js`, `.py` and the like) is data unless a later
-  command of the line can run that file: as the script operand or the input of a
-  shell or an interpreter, sourced, run as a command, substituted into a shell or
-  `eval`, launched by `xargs` or `find -exec`, or copied to a name that is then
-  run. Reading, searching, formatting or committing it is not running it. When
-  it is run, the body is analysed for what runs it: as a shell script, or as a
-  Node or Python program. A body read directly by a shell or an interpreter is
-  analysed whatever file its output goes to. `<<-` with a quoted delimiter is
-  read like `<<`.
+- **Data heredocs.** A body that `cat` or `tee` writes to a file keeps the
+  verdict it had without these rules, whatever the file or the later commands.
+  A file written on the same line is analysed with these rules only in the
+  simple written-and-run form (`cat > a.mjs <<'EOF' ... EOF`, then `node a.mjs`).
+  A body that a shell or an interpreter reads itself (`bash <<'EOF' > notes.txt`,
+  `cat <<'EOF' | bash`, also through `tee`) is analysed with them. `<<-` with a
+  quoted delimiter is read like `<<`.
 - **CRLF.** A quoted delimiter followed by a carriage return at the end of its
   line is accepted; the closing line carries the same carriage return, as in the
   shell, and the body is analysed without them.
@@ -287,8 +284,7 @@ handling (readable, not writable; see
   inline program after a variable assignment or a redirection (`X=1 node -e ...`,
   `2>/dev/null node -e ...`; see #213), a CRLF line where the quoted delimiter is
   followed by more than the carriage return (`node <<'EOF' > out.txt`), mixed
-  line endings, and a written file run by a script that only receives its name
-  (`bash run.sh notes.txt`) or by an earlier function or loop. In
+  line endings. In
   JavaScript a method named like an `fs` write call on another object
   (`store.unlink(".git")`) is blocked. So do these forms: `gtar`/`bsdtar`,
   `tar -x`/`unzip` without an extraction directory after `cd .git`, operands

@@ -2076,7 +2076,7 @@ function checkCommandTokens(
 			}
 		}
 
-		if (startsCommand || (followsShellKeyword(tokens, i) && ["js", "python"].includes(interpreterLanguage(token) ?? ""))) {
+		if (startsCommand || (!suppressProgramMetadataRules && followsShellKeyword(tokens, i) && ["js", "python"].includes(interpreterLanguage(token) ?? ""))) {
 			const operands = classifyProgramOperands(tokens, i);
 			if (operands !== null) {
 				for (const index of operands.patternIndices) patternIndices.add(index);

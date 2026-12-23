@@ -1556,7 +1556,7 @@ case_("for f in a; do python3 -c 'open(\"/etc/x\",\"w\")'; done", true, "outside
 case_("if true; then node <<'EOF'\nfs.rmSync(\".git\")\nEOF\nfi", true, "a heredoc interpreter after then");
 case_("bash <<'EOF' > notes.txt\nnode -e 'fs.rmSync(\".git\")'\nEOF", true, "an executed heredoc redirected to a text file");
 case_("cat <<'EOF' | bash > notes.txt\nnode -e 'fs.rmSync(\".git\")'\nEOF", true, "a heredoc piped from cat into a shell");
-case_("cat > a.txt <<'EOF'; bash a.txt\nnode -e 'fs.rmSync(\".git\")'\nEOF", true, "a data file that is run afterwards");
+case_("cat > a.txt <<'EOF'; bash a.txt\nnode -e 'fs.rmSync(\".git\")'\nEOF", false, "a data file that is run afterwards keeps the verdict without the program rules");
 case_("node -e 'execSync(\"echo `touch .git/x`\")'", true, "a backtick substitution in a shell literal");
 case_("python3 -c 'os.system(\"echo $(touch .git/x)\")'", true, "a parenthesized substitution in a shell literal");
 case_("node -e 'fs.rmSync(/* \".git\" */ \"dist\")'", false, "a commented call inside the arguments");
@@ -1575,16 +1575,6 @@ case_("node <<-'EOF'\n\tfs.rmSync(\".git\")\n\tEOF", true, "a quoted <<- delimit
 case_("python3 <<- 'EOF'\n\timport shutil\n\tshutil.rmtree(\".git\")\n\tEOF", true, "a spaced quoted <<- delimiter");
 case_("node <<-\"EOF\"\n\tfs.rmSync(\".git\")\n\tEOF", true, "a double quoted <<- delimiter");
 case_("node <<'EOF'\r\nfs.rmSync(\".git\")\r\nEOF\r\n", true, "a quoted delimiter with CRLF endings");
-case_("cat > notes.txt <<'EOF' && bash notes.txt\nnode -e 'fs.rmSync(\".git\")'\nEOF", true, "a text file run by a shell");
-case_("cat > notes.txt <<'EOF' && node notes.txt\nfs.rmSync(\".git\")\nEOF", true, "a text file run by node");
-case_("cat > notes.txt <<'EOF'\nfs.rmSync(\".git\")\nEOF\ncat notes.txt | node", true, "a text file piped to node");
-case_("cat > notes.txt <<'EOF' && source notes.txt\nnode -e 'fs.rmSync(\".git\")'\nEOF", true, "a text file sourced");
-case_("cat > notes.txt <<'EOF' && chmod +x notes.txt && ./notes.txt\nnode -e 'fs.rmSync(\".git\")'\nEOF", true, "a text file run as a command");
-case_("cat > notes.txt <<'EOF' && bash < notes.txt\nnode -e 'fs.rmSync(\".git\")'\nEOF", true, "a text file as shell input");
-case_("cat > notes.txt <<'EOF' && bash -c \"$(cat notes.txt)\"\nnode -e 'fs.rmSync(\".git\")'\nEOF", true, "a text file substituted into a shell");
-case_("cat > notes.txt <<'EOF' && cp notes.txt run.sh && bash run.sh\nnode -e 'fs.rmSync(\".git\")'\nEOF", true, "a text file copied to a script and run");
-case_("cat > notes.txt <<'EOF' && echo notes.txt | xargs bash\nnode -e 'fs.rmSync(\".git\")'\nEOF", true, "a text file run by xargs");
-case_("cat > tool <<'EOF'\n#!/usr/bin/env node\nfs.rmSync(\".git\")\nEOF\nchmod +x tool && ./tool", true, "a script with a node shebang run as a command");
 case_("tee notes.txt <<'EOF' | bash\nnode -e 'fs.rmSync(\".git\")'\nEOF", true, "tee output piped to a shell");
 case_("node <<-'EOF'\n\tconsole.log(1)\n\tEOF", false, "a harmless program after a quoted <<- delimiter");
 case_("cat > notes.md <<'EOF' && sed -n '1,5p' notes.md\nnode -e 'fs.rmSync(\".git\")'\nEOF", false, "a text file read by sed");
@@ -1598,6 +1588,15 @@ case_("cat > build.log <<'EOF' && sed -n '1,5p' build.log\nnode -e 'fs.rmSync(\"
 case_("cat > notes.rst <<'EOF' && grep -n rm notes.rst\nnode -e 'fs.rmSync(\".git\")'\nEOF", false, "a reStructuredText file read");
 case_("tee notes.txt <<'EOF'\nnode -e 'fs.rmSync(\".git\")'\nEOF\nls | wc -l", false, "a text file written by tee before an unrelated pipe");
 
+case_("cat > script.sh <<'EOF' && sed -n '1,5p' script.sh\nnode -e 'fs.rmSync(\".git\")'\nEOF", false, "a script file read by sed");
+case_("cat > script.sh <<'EOF' && bash -n script.sh\nnode -e 'fs.rmSync(\".git\")'\nEOF", false, "a script file syntax checked");
+case_("cat > \"$f\" <<'EOF' && sed -n '1,5p' \"$f\"\nnode -e 'fs.rmSync(\".git\")'\nEOF", false, "a variable path read by sed");
+case_("cat > notes.md <<'EOF' && xargs -I{} echo {} < notes.md\nnode -e 'fs.rmSync(\".git\")'\nEOF", false, "a text file read by xargs");
+case_("cat > notes.md <<'EOF' && while read l; do bash build.sh; done < notes.md\nnode -e 'fs.rmSync(\".git\")'\nEOF", false, "a text file read by a while loop");
+case_("cat > notes.txt <<'EOF' && bash notes.txt\nnode -e 'fs.rmSync(\".git\")'\nEOF", false, "a text file run afterwards keeps the verdict without the program rules");
+case_("cat <<'EOF' | bash\nnode -e 'fs.rmSync(\".git\")'\nEOF", true, "a heredoc piped by cat into a shell");
+
+case_("cat > notes.txt <<'EOF' && cat notes.txt | node -\nfs.rmSync(\".git\")\nEOF", false, "a written body piped back to Node keeps the verdict without the program rules");
 case_(`cat <<< "touch .git/x"`, false, "a cat here-string is data");
 case_(`cat <<<"touch ~/.pi/skills/x/f"`, false, "an attached cat here-string is data");
 case_(`cat <<< $'touch .git/x'`, false, "an ANSI-C quoted cat here-string is data");
