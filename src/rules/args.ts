@@ -5,9 +5,10 @@
 
 import { SHELL_OPERATORS } from "../config";
 import { isEscapedOrQuotedOperator, isGluedToPrevious, tokenSource } from "../tokenizer";
-import { scanShellWords } from "./shell-words";
+import { scanShellWords, type ShellScan } from "./shell-words";
 
 const REDIRECTIONS: ReadonlySet<string> = new Set([">", "<", ">>", "<<", "2>", "2>>"]);
+const scannedShellWords = new WeakMap<object, ShellScan | null>();
 
 function isRedirectionContinuation(tokens: readonly string[], index: number): boolean {
 	const token = tokens[index];
@@ -34,7 +35,11 @@ function scannedRedirectionTargetEnd(tokens: readonly string[], index: number): 
 	if (source === undefined) return null;
 	const start = source.starts[index];
 	if (start === undefined) return null;
-	const scan = scanShellWords(source.text);
+	let scan = scannedShellWords.get(source);
+	if (scan === undefined) {
+		scan = scanShellWords(source.text);
+		scannedShellWords.set(source, scan);
+	}
 	if (scan === null) return null;
 	if (scan.wordIndexByCharacter[start] !== -1) return null;
 	const command = scan.commandNumberByCharacter[start];
@@ -50,10 +55,10 @@ function scannedRedirectionTargetEnd(tokens: readonly string[], index: number): 
 }
 
 function skipRedirectionTarget(tokens: readonly string[], index: number): number {
-	if (tokens[index] === "(" && !isEscapedOrQuotedOperator(tokens, index)) return skipBalancedParentheses(tokens, index);
-	if (tokens[index] === "$" && tokens[index + 1] === "(" && !isEscapedOrQuotedOperator(tokens, index + 1)) return skipBalancedParentheses(tokens, index + 1);
 	const scanned = scannedRedirectionTargetEnd(tokens, index);
 	if (scanned !== null) return scanned;
+	if (tokens[index] === "(" && !isEscapedOrQuotedOperator(tokens, index)) return skipBalancedParentheses(tokens, index);
+	if (tokens[index] === "$" && tokens[index + 1] === "(" && !isEscapedOrQuotedOperator(tokens, index + 1)) return skipBalancedParentheses(tokens, index + 1);
 	let end = index;
 	while (end + 1 < tokens.length && isGluedToPrevious(tokens, end + 1)) end++;
 	return end + 1;
@@ -73,7 +78,10 @@ export function argumentIndicesAroundRedirections(tokens: readonly string[], sta
 			!isEscapedOrQuotedOperator(tokens, k + 1)
 		) {
 			continue;
-		} else if (SHELL_OPERATORS.has(token) && !isEscapedOrQuotedOperator(tokens, k)) {
+		} else if (
+			SHELL_OPERATORS.has(token) &&
+			!(REDIRECTIONS.has(token) && isEscapedOrQuotedOperator(tokens, k))
+		) {
 			break;
 		} else {
 			indices.push(k);

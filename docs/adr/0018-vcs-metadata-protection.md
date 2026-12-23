@@ -104,10 +104,17 @@ handling (readable, not writable; see
   and `rm -rf dist >/dev/null 2>&1; ls .git` stay allowed. The whole target
   word is skipped in any order, including text before and after substitutions,
   variables, backticks and quoted pieces (`logs/$(date +%F).log`,
-  `"$D"/$(x).log`), after `>>`, `2>` and `&>` and with several redirects;
-  descriptors and chained redirection operators (`2>>`, `2>&1`, `&>`, here-strings
-  and process substitutions) are skipped with their targets. A quoted or escaped
-  operator is an operand, not a redirect (`rm -rf ">" .git`, `rm -rf \> .git`).
+  `$(x)/file`, `$(x)$(y).log`, `$(x)-$(y).log`, `"$D"/$(x).log`), also when a
+  leading substitution is followed by more text, after `>>`, `2>` and `&>` and
+  with several redirects; descriptors and chained redirection operators (`2>>`,
+  `2>&1`, `&>`, here-strings and process substitutions) are skipped with their
+  targets. The source word scan is cached per token list (`WeakMap`), so long
+  redirect-heavy command lines scale linearly (timing test in
+  `test/vcs-metadata-test.ts`). A quoted or escaped redirect operator is an
+  operand, not a redirect (`rm -rf ">" .git`, `rm -rf \> .git`), while quoted or
+  escaped `;`, `|`, `&`, `(` and `)` still end the scan as before (`find dist
+  -exec rm -f dist/x \;` followed by `cat .git/HEAD`, and grouped `find`
+  expressions keep their previous verdicts).
   Other guards that still stop
   at the first shell operator (git stash/reflog/remote/worktree subcommand
   checks, `crontab`, `systemctl`/`init`, registry and cloud CLIs, AWS, non-git

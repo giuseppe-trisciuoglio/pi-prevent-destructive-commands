@@ -256,6 +256,23 @@ const cases: CheckCase[] = [
 	{ command: "rm -rf \\> /etc", expectBlocked: true, note: "escaped redirect operator is an operand" },
 	{ command: "rm -rf '<' /etc", expectBlocked: true, note: "quoted input redirect operator is an operand" },
 	{ command: "rm -rf \">\" dist", expectBlocked: false, note: "quoted operator and inside target" },
+	{ command: "rm -rf > $(x)_$VAR.log dist", expectBlocked: false, note: "leading substitution in redirect target before inside operand" },
+	{ command: "rm -rf > $(x)_$VAR.log .git", expectBlocked: true, note: "leading substitution in redirect target before .git operand" },
+	{ command: "rm -rf > $(x)/file dist", expectBlocked: false, note: "leading substitution with path suffix before inside operand" },
+	{ command: "rm -rf > $(x)/file .git", expectBlocked: true, note: "leading substitution with path suffix before .git operand" },
+	{ command: "rm -rf > $(x)$(y).log dist", expectBlocked: false, note: "two substitutions in redirect target before inside operand" },
+	{ command: "rm -rf > $(x)$(y).log .git", expectBlocked: true, note: "two substitutions in redirect target before .git operand" },
+	{ command: "rm -rf > $(x)-$(y).log dist", expectBlocked: false, note: "substitutions separated by text before inside operand" },
+	{ command: "rm -rf > $(x)-$(y).log .git", expectBlocked: true, note: "substitutions separated by text before .git operand" },
+	{ command: "rm -rf > `date +%F`_$VAR.log dist", expectBlocked: false, note: "backtick and variable in redirect target before inside operand" },
+	{ command: "rm -rf > `date +%F`_$VAR.log .git", expectBlocked: true, note: "backtick and variable in redirect target before .git operand" },
+	{ command: "rm -rf > `date +%F`.log dist", expectBlocked: false, note: "backtick with suffix in redirect target before inside operand" },
+	{ command: "rm -rf > `date +%F`.log .git", expectBlocked: true, note: "backtick with suffix in redirect target before .git operand" },
+	{ command: "rm -rf dist > $(date +%F)_$USER.log", expectBlocked: false, note: "leading substitution redirect target with operand before" },
+	{ command: "rm -rf dist > $(pwd)/clean.log 2>&1", expectBlocked: false, note: "leading substitution redirect target with path suffix" },
+	{ command: "git rm --cached a.txt > $(date +%F)_$USER.log", expectBlocked: false, note: "leading substitution redirect target on git rm" },
+	{ command: "find dist -exec rm -f dist/x \\;\ncat .git/HEAD", expectBlocked: false, note: "escaped -exec terminator ends the find delegate scan" },
+	{ command: "find . \\( -name rm -o -name mv \\) -not -path './.git/*'", expectBlocked: false, note: "escaped parentheses in find expression end the operand scan" },
 
 	// ─── cd tracking ────────────────────────────────────────────────────────
 	{
