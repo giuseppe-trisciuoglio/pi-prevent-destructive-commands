@@ -5,6 +5,7 @@
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { performance } from "node:perf_hooks";
 import { checkTokens, type CheckResult } from "../src/checker";
 import { PROJECT_CONFIG_RELATIVE_PATH, resetProjectConfigCache } from "../src/project-config";
 import { tokenize } from "../src/tokenizer";
@@ -206,4 +207,58 @@ export function finishTest(label: string): void {
 	} else {
 		console.log(`\nAll ${label} tests passed.`);
 	}
+}
+
+const TIMING_MIN_RUNS = 5;
+const TIMING_MAX_RUNS = 40;
+const TIMING_ABSOLUTE_LIMIT_MS = 10_000;
+const TIMING_TOTAL_LIMIT_MS = 20_000;
+
+function scalingIsLinear(smallSize: number, largeSize: number, smallMs: number, largeMs: number): boolean {
+	const sizeRatio = largeSize / smallSize;
+	return largeMs <= TIMING_ABSOLUTE_LIMIT_MS && largeMs <= smallMs * sizeRatio * 2;
+}
+
+export function hasLinearScaling(run: (size: number) => unknown, smallSize: number, largeSize: number): boolean {
+	let smallMs = Number.POSITIVE_INFINITY;
+	let largeMs = Number.POSITIVE_INFINITY;
+	const totalStarted = performance.now();
+	for (let attempt = 0; attempt < TIMING_MAX_RUNS; attempt++) {
+		const smallStarted = performance.now();
+		run(smallSize);
+		const smallElapsed = performance.now() - smallStarted;
+		if (smallElapsed > TIMING_ABSOLUTE_LIMIT_MS || performance.now() - totalStarted > TIMING_TOTAL_LIMIT_MS) return false;
+		smallMs = Math.min(smallMs, smallElapsed);
+		const largeStarted = performance.now();
+		run(largeSize);
+		const largeElapsed = performance.now() - largeStarted;
+		if (largeElapsed > TIMING_ABSOLUTE_LIMIT_MS || performance.now() - totalStarted > TIMING_TOTAL_LIMIT_MS) return false;
+		largeMs = Math.min(largeMs, largeElapsed);
+		if (attempt + 1 >= TIMING_MIN_RUNS && scalingIsLinear(smallSize, largeSize, smallMs, largeMs)) return true;
+	}
+	return false;
+}
+
+export async function hasLinearScalingAsync(
+	run: (size: number) => Promise<unknown>,
+	smallSize: number,
+	largeSize: number,
+): Promise<boolean> {
+	let smallMs = Number.POSITIVE_INFINITY;
+	let largeMs = Number.POSITIVE_INFINITY;
+	const totalStarted = performance.now();
+	for (let attempt = 0; attempt < TIMING_MAX_RUNS; attempt++) {
+		const smallStarted = performance.now();
+		await run(smallSize);
+		const smallElapsed = performance.now() - smallStarted;
+		if (smallElapsed > TIMING_ABSOLUTE_LIMIT_MS || performance.now() - totalStarted > TIMING_TOTAL_LIMIT_MS) return false;
+		smallMs = Math.min(smallMs, smallElapsed);
+		const largeStarted = performance.now();
+		await run(largeSize);
+		const largeElapsed = performance.now() - largeStarted;
+		if (largeElapsed > TIMING_ABSOLUTE_LIMIT_MS || performance.now() - totalStarted > TIMING_TOTAL_LIMIT_MS) return false;
+		largeMs = Math.min(largeMs, largeElapsed);
+		if (attempt + 1 >= TIMING_MIN_RUNS && scalingIsLinear(smallSize, largeSize, smallMs, largeMs)) return true;
+	}
+	return false;
 }
