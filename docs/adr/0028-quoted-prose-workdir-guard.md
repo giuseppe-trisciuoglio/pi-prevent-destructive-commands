@@ -100,28 +100,59 @@ branch.
 
 ## Quoted leading tilde
 
-A word whose leading `~` is written inside quotes (`'~/x'`, `"~4 px"`, `"~4px"`)
-never expands to the home directory: the shell leaves the tilde literal and the
-word names a path under a folder called `~`. The tokenizer records per token
-array which tokens start with a quoted `~`; the operand check prefixes such
-tokens with `./` before the path is resolved, so the word is checked as a
-relative path against the working directory. The prefix is withheld, and the
-home-expansion reading of the token text kept, when the simple command contains
-a string executor (`eval cat "~/x"`, `xargs cat "~/x"` — `eval` re-parses the
-line after the shell has removed the quotes, so the tilde expands then), when
-the token is an operand of the destructive file commands (`rm`, `rmdir`,
-`unlink`, `shred`), and in the paths of the `read`, `write` and `edit` tools.
-An unquoted leading `~` (`cat ~/x`, `cat ~4`, `echo ~4px`) keeps the home
-expansion, and so does a `~` quoted after the first character of the word
-(`cat ~"x"`).
+In bash, a word whose leading `~` is written inside quotes (`'~/x'`, `"~4 px"`) is
+literal when the shell first reads it. It can still be expanded later, when the
+text reaches another shell. The guard therefore reads such a word as `./~...`,
+resolved against the working directory, only when all of these hold. In every
+other case the word keeps the home-expansion reading it had before.
 
-- `echo "~4px"`, `echo "~4 px"`, `echo '~/x'`, `cat "~/x"`, `echo a~4` and
-  `ls "~"` are allowed.
-- `cat "~/../../x"` is blocked: it leaves the project through a folder named `~`.
-- `cat ~/x`, `cat ~/.ssh/x`, `cat ~4`, `bash -c "cat ~/x"`,
-  `eval "cat ~/.ssh/x"`, `eval cat "~/x"`, `ssh host "cat ~/x"`,
-  `rm -rf "~/x"` and
-  `python3 -c 'open(os.path.expanduser("~/.ssh/x"))'` stay blocked.
+- The tool is not `powershell`: its cmdlets expand `~` inside quotes too.
+  `src/index.ts` passes this to `checkCommandWorkdir` explicitly.
+- The word belongs to the command line itself, not to text analysed as nested
+  (a command or process substitution, a string given to another command).
+- Its simple command has no string executor and is not `rm`, `rmdir`, `unlink`,
+  `shred`, `del` or `erase`.
+- The line scan in `src/rules/quoted-tilde.ts`, run once per command line with
+  quotes and backslashes removed, finds no shell, interpreter, `eval`, `source`,
+  `.`, `trap`, `alias` or other listed runner anywhere on the line. The lists are
+  separate from the shared ones, so other verdicts do not change.
+- If the line contains `$`, a backtick, `|`, `<` or `>`, every command on it is
+  in a short list of commands that do not run their input (`echo`, `printf`,
+  `cat`, `ls`, `grep`, `sort`, `tee`, `cd`, ...). This covers variables, loops,
+  pipes and scripts written and then run on the same line, including runners the
+  first list does not name.
+
+The paths of the `read`, `write` and `edit` tools are unchanged. The tokenizer
+records per token array which tokens start with a quoted `~`.
+
+- Allowed: `echo "~4px"`, `echo "~4 px"`, `echo '~/x'`, `cat "~/x"`,
+  `echo a~4`, `echo "~/x" | grep x`, `echo "~4px" && npm test`.
+- Blocked: `cat "~/../../x"`, `cat ~/x`, `rm -rf "~/x"`, `echo "~/x" | sh`,
+  `for f in "~/x"; do bash -c "cat $f"; done`, `$SHELL -c "~/x"`,
+  `flock l -c "~/x"`, `cat "~/x"; bash build.sh`.
+
+### Known limits
+
+Wrong blocks, the same verdict as before this change:
+
+- Some quoted forms are not covered: `cat "~/a b"`, `cd "~/x"`, `D="~/x"`,
+  `dd if="~/x" of=y`, `cat "~"/x`.
+- Text given to a listed executor: `git commit -m "~4px"`,
+  `npm install "~1.2.3"`.
+- A listed name anywhere on the line, also in prose (`echo "~4px at top"`), and
+  a pipe or redirect next to a command outside the short list
+  (`echo "~4px" > f && git add f`).
+
+Gaps:
+
+- Programs that expand `~` themselves are read as if they did not:
+  `gpg -o "~/x"`, `emacs "~/.bashrc"`, `ansible-playbook -i "~/hosts"` are
+  allowed.
+- The check covers one command line. A file written now and run by a later tool
+  call (`echo "~/x" > run.sh`) is allowed.
+- The runner lists cannot be complete: a runner they do not name, given the
+  quoted word as its own argument on a line with none of the characters above,
+  is allowed.
 
 ## Consequences
 
