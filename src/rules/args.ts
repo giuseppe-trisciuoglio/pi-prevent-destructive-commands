@@ -10,7 +10,7 @@ import { scanShellWords, type ShellScan } from "./shell-words";
 const REDIRECTIONS: ReadonlySet<string> = new Set([">", "<", ">>", "<<", "2>", "2>>"]);
 const scannedShellWords = new WeakMap<object, ShellScan | null>();
 
-function isRedirectionContinuation(tokens: readonly string[], index: number): boolean {
+export function isRedirectionContinuation(tokens: readonly string[], index: number): boolean {
 	const token = tokens[index];
 	if (token === undefined || isEscapedOrQuotedOperator(tokens, index)) return false;
 	return token === "&" || token === "|" || REDIRECTIONS.has(token);
@@ -26,7 +26,7 @@ export function expansionEnd(tokens: readonly string[], headIndex: number): numb
 	let cursor = headIndex + 1;
 	while (cursor < tokens.length) {
 		const token = tokens[cursor]!;
-		if (isShellOperator(tokens, cursor) && (token === "(" || token === "<" || token === ">")) depth++;
+		if (isShellOperator(tokens, cursor) && token === "(") depth++;
 		else if (isShellOperator(tokens, cursor) && token === ")") {
 			depth--;
 			cursor++;
@@ -79,7 +79,7 @@ function scannedRedirectionTargetEnd(tokens: readonly string[], index: number): 
 	return end;
 }
 
-function skipRedirectionTarget(tokens: readonly string[], index: number): number {
+export function skipRedirectionTarget(tokens: readonly string[], index: number): number {
 	const scanned = scannedRedirectionTargetEnd(tokens, index);
 	if (scanned !== null) return scanned;
 	if (index >= tokens.length) return index + 1;
