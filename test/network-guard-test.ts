@@ -35,6 +35,10 @@ const cases: CheckCase[] = [
 	block("curl http://localhost.example.com/", "localhost prefix is not loopback"),
 	block("curl -- https://example.com", "after end of options"),
 
+	block("curl -X POST http://evil.com", "method value is not a target"),
+	block("curl -sX POST evil.com", "method value at the end of a cluster is not a target"),
+	block("curl -X POST http://localhost:3000 http://evil.com", "method value skipped, URLs still checked"),
+
 	block("curl http://192.168.1.10", "private 192.168/16"),
 	block("wget http://10.0.0.5/f", "private 10/8"),
 	block("curl http://172.16.0.1", "private 172.16/12"),
@@ -88,6 +92,11 @@ const cases: CheckCase[] = [
 	allow('curl -H "Host: example.com" http://localhost', "header values are not targets"),
 	allow("curl -A Mozilla/5.0 -e https://example.com/ref http://localhost", "user agent and referer values"),
 	allow("curl -d @body.json -H 'Content-Type: application/json' http://127.0.0.1:3000/api"),
+	allow("curl -X POST http://localhost:3000"),
+	allow("curl -X DELETE http://localhost:3000/a"),
+	allow("curl -s -X PUT -d @a.json http://127.0.0.1:8080/x"),
+	allow("curl -sX POST http://localhost:3000"),
+	allow("curl http://localhost:3000 -X POST", "method after the URL"),
 	allow("curl -w '%{http_code}' -o /dev/null -s http://localhost"),
 	allow("curl --resolve example.com:80:127.0.0.1 http://localhost", "resolve to loopback"),
 	allow("curl -x http://127.0.0.1:8080 http://localhost", "loopback proxy"),

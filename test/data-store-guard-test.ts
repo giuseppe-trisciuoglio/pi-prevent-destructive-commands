@@ -388,6 +388,88 @@ for (const [command, expected] of [
 	check(`mariadb parity: ${JSON.stringify(replaced)}`, blocked(replaced), expected);
 }
 
+const body = "<<'SQL'\nDROP TABLE t;\nSQL";
+const piped = (receiver: string) => `cat <<'SQL' | ${receiver}\nDROP TABLE t;\nSQL`;
+
+const argumentOnly = [
+	`cat > m.sql ${body}\ndocker compose up -d @`,
+	`cat > m.sql ${body}\ndocker compose restart @`,
+	`cat > m.sql ${body}\ndocker logs @`,
+	`cat > m.sql ${body}\n@ --version`,
+	`cat > m.sql ${body}\nbrew services restart @`,
+	`cat > m.sql ${body}\nnpm install @`,
+	`cat > m.sql ${body}\ngrep -c DROP m.sql && echo @`,
+	"docker exec -i @ cat < drop.sql",
+	'docker exec @ echo -e "DROP TABLE t"',
+	"docker run --rm -i @ cat < drop.sql",
+	"docker compose up @ < drop.sql",
+	"docker compose exec -T @ cat < drop.sql",
+	"docker exec -i @ sh -c 'cat > /tmp/m.sql' < drop.sql",
+	"kubectl exec -i @ -- cat < drop.sql",
+	"cat @ < drop.sql",
+	"ls @ < drop.sql",
+	"npm install @ < drop.sql",
+	"systemctl status @ < drop.sql",
+	"node --require @ app.js < drop.sql",
+	'echo @ -e "DROP TABLE t"',
+	"printf '%s\\n' @ -e \"DROP TABLE t\"",
+	piped("grep @"),
+	piped("docker exec -i @ cat"),
+	piped("docker compose exec -T @ cat"),
+	piped("ssh @ cat"),
+	`docker run --rm -i @ cat ${body}`,
+	`node --require @ app.js ${body}`,
+];
+const runsAsClient = [
+	'docker exec @ @ -e "DROP TABLE t"',
+	"docker exec -i @ @ app < drop.sql",
+	"docker exec -i @ sh -c '@ app' < drop.sql",
+	"docker exec -i $C @ app < drop.sql",
+	"kubectl exec -i @ -- @ app < drop.sql",
+	`docker run --rm -i @ @ -h db ${body}`,
+	'docker run --entrypoint @ img -e "DROP TABLE t"',
+	'sudo -u @ @ -e "DROP TABLE t"',
+	'$SUDO @ -e "DROP TABLE t"',
+	'stdbuf -o0 @ -e "DROP TABLE t"',
+	'docker exec --unknown x @ echo -e "DROP TABLE t"',
+	'ssh @ cat x ";" @ -e "DROP TABLE t"',
+	'echo @ -e "DROP TABLE t" | sh',
+	'echo @ -e "DROP TABLE t" > x.sh && sh x.sh',
+	"sh -c \"$(echo @ -e 'DROP TABLE t')\"",
+	'echo a | xargs @ -e "DROP TABLE t"',
+	'if true; then @ -e "DROP TABLE t"; fi',
+	piped("@ app"),
+	piped("docker exec -i @ @ app"),
+	piped("tee log | @ app"),
+	piped("$DB; @ --version"),
+	piped("docker exec -i db sh -c '@ app'; @ --version"),
+	`cat > m.sql ${body}\n@ app < m.sql`,
+	`cat > m.sql ${body}\ncat m.sql | @ app`,
+	`cat > schema.sql ${body}\n@ app < schema.sql`,
+	`cat > schema.sql ${body}\n@ app -e "source schema.sql"`,
+	`{ @ app; } ${body}`,
+	`(cd . && @ app) ${body}`,
+];
+for (const name of ["mariadb", "mysql", "psql"]) {
+	const forClient = (command: string) => {
+		const named = command.replaceAll("@", name);
+		return name === "psql" ? named.replaceAll('-e "DROP', '-c "DROP').replaceAll("-e 'DROP", "-c 'DROP").replaceAll('-e "source schema.sql', '-c "\\i schema.sql').replaceAll("psql -h db", "psql -d db") : named;
+	};
+	for (const command of argumentOnly.map(forClient)) check(`client word as argument: ${JSON.stringify(command)}`, blocked(command), false);
+	for (const command of runsAsClient.map(forClient)) check(`client word as command: ${JSON.stringify(command)}`, blocked(command), true);
+}
+
+for (const name of ["mariadb", "mysql"]) {
+	for (const sql of ["/*M!100100 DROP TABLE t */", "/*M! DROP TABLE t */", "/*M!100100 TRUNCATE TABLE t */", "/*M!100100 DELETE FROM t */"]) {
+		for (const command of [`${name} -e "${sql}"`, `docker exec db ${name} app -e "${sql}"`, `${name} app <<< "${sql}"`, `${name} app <<'SQL'\n${sql};\nSQL`]) {
+			check(`executable comment: ${JSON.stringify(command)}`, blocked(command), true);
+		}
+	}
+	for (const sql of ["/*M!100100 SELECT 1 */", "/* M! drop table t */ SELECT 1"]) {
+		check(`harmless comment: ${name} ${sql}`, blocked(`${name} -e "${sql}"`), false);
+	}
+}
+
 // ─── Reasons ─────────────────────────────────────────────────────────────────
 
 check("pipe reason points to -c/-e/-f", reasonOf("cat x.sql | psql").includes("-c/-e"), true);

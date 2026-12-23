@@ -6,7 +6,13 @@
  */
 
 import {
+	ARGUMENT_ONLY_COMMANDS,
+	ARGUMENT_ONLY_SUBCOMMANDS,
+	CONTAINER_CLIS,
+	OUTPUT_DATA_COMMANDS,
 	REDIS_DESTRUCTIVE_COMMANDS,
+	type ContainerCli,
+	SHELL_COMMANDS,
 	SHELL_OPERATORS,
 	SQL_CLIENTS,
 	SQL_CLIENT_LAUNCHERS,
@@ -14,7 +20,7 @@ import {
 	type SqlClientLauncher,
 	type SqlClientSpec,
 } from "../config";
-import { isCommandPosition, isRunAsCommand } from "../cwd-tracking";
+import { SHELL_COMMAND_KEYWORDS, isCommandPosition, isControlOperator, isRunAsCommand } from "../cwd-tracking";
 import { isAttachedToParenthesis, isGluedToPrevious, isShellOperator } from "../tokenizer";
 import { isUnresolvable, readPayloadFile, segmentEnd } from "./remote-api";
 import { type CheckResult, SAFE, block } from "./types";
@@ -109,8 +115,8 @@ function neutraliseSql(text: string, mysql: boolean): string {
 		} else if (mysql && ch === "#") {
 			i = skipToLineEnd(text, i);
 			out += " ";
-		} else if (mysql && ch === "/" && next === "*" && text[i + 2] === "!") {
-			i += 3;
+		} else if (mysql && ch === "/" && next === "*" && (text[i + 2] === "!" || text.startsWith("M!", i + 2))) {
+			i += text[i + 2] === "!" ? 3 : 4;
 			while (/\d/.test(text[i] ?? "")) i++;
 			conditionalComments++;
 			out += " ";
@@ -453,6 +459,160 @@ export function isLaunchedSqlClient(tokens: readonly string[], i: number): boole
 	}
 }
 
+const COMMAND_WORD_PREFIXES: ReadonlySet<string> = new Set([...SHELL_COMMAND_KEYWORDS, "command", "builtin"]);
+
+const UNREADABLE_FLOW_WORDS: ReadonlySet<string> = new Set([
+	"{", "}", "then", "do", "done", "fi", "case", "esac", "function", "coproc", "exec", "eval", "source", ".", "alias",
+]);
+
+const ARGUMENT_FILE_VARIABLES = /^(?:PSQLRC|MYSQL_HOME)=/;
+
+const CLIENT_NAME = new RegExp(`\\b(?:${Object.keys(SQL_CLIENTS).join("|")})\\b`);
+
+function mentionsClient(token: string): boolean {
+	return /\s/.test(token) && CLIENT_NAME.test(token);
+}
+
+function isExpansion(token: string): boolean {
+	return token.includes("$") || token.includes("`");
+}
+
+function segmentStart(tokens: readonly string[], i: number): number {
+	let start = i;
+	while (start > 0 && !isControlOperator(tokens, start - 1)) start--;
+	return start;
+}
+
+function commandWord(tokens: readonly string[], start: number, end: number): number {
+	let j = start;
+	while (j < end) {
+		if (COMMAND_WORD_PREFIXES.has(tokens[j]!)) {
+			j++;
+		} else if (/^[A-Za-z_][A-Za-z0-9_]*\+?=/.test(tokens[j]!)) {
+			j++;
+			while (j < end && isGluedToPrevious(tokens, j)) j++;
+		} else {
+			break;
+		}
+	}
+	return j;
+}
+
+function outputStaysData(tokens: readonly string[]): boolean {
+	return tokens.every((token, k) => {
+		if (token.includes("`") || token === "exec" || token === "eval") return false;
+		if (!isShellOperator(tokens, k)) return token !== "{" && token !== "}";
+		if (token === "(" || token === ")") return false;
+		if (token === ">" || token === ">>") return tokens[k + 1] === "/dev/null" || tokens[k + 1] === "&";
+		if (token !== "|") return true;
+		const next = tokens[k + 1] === "&" ? k + 2 : k + 1;
+		return OUTPUT_DATA_COMMANDS.has(tokens[next] ?? "");
+	});
+}
+
+function isIdleSubcommand(tokens: readonly string[], head: number, cli: ContainerCli): boolean {
+	const [subcommand] = startedCommands(launcherWords(tokens, head + 1), cli.globals);
+	if (subcommand === undefined) return false;
+	const group = cli.groups.get(tokens[subcommand]!);
+	return group === undefined ? cli.idle.has(tokens[subcommand]!) : isIdleSubcommand(tokens, subcommand, group);
+}
+
+function isArgumentOfLauncher(tokens: readonly string[], head: number, i: number, depth: number, nested: boolean): boolean {
+	const name = tokens[head]!;
+	const cli = CONTAINER_CLIS.get(name);
+	if (cli !== undefined && isIdleSubcommand(tokens, head, cli)) return true;
+	const wrapper = SQL_WRAPPER_LAUNCHERS.get(name);
+	const specs = SQL_CLIENT_LAUNCHERS.get(name) ?? (wrapper === undefined ? [] : [wrapper]);
+	const words = launcherWords(tokens, head + 1);
+	if (wrapper === undefined) words.push({ index: tokens.length, text: "\0" });
+	const commands = specs.flatMap((spec) => startedCommands(words, { ...spec, unknownOptions: "stop" }));
+	return (
+		commands.length > 0 &&
+		commands.every((command) => {
+			if (command > i) return true;
+			return command < i && name !== "ssh" && isArgumentOfCommand(tokens, command, i, depth + 1, nested);
+		})
+	);
+}
+
+function isArgumentOfCommand(tokens: readonly string[], head: number, i: number, depth: number, nested: boolean): boolean {
+	if (head >= i || depth > MAX_LAUNCHER_DEPTH) return false;
+	const name = tokens[head]!;
+	if (ARGUMENT_ONLY_COMMANDS.has(name)) return true;
+	if (name === "echo" || name === "printf") return !nested && outputStaysData(tokens);
+	if (ARGUMENT_ONLY_SUBCOMMANDS.get(name)?.has(tokens[head + 1]!) === true) return true;
+	if (name === "node") return ["-r", "--require", "--import"].includes(tokens[i - 1]!);
+	if (!SQL_CLIENT_LAUNCHERS.has(name) && !SQL_WRAPPER_LAUNCHERS.has(name) && !CONTAINER_CLIS.has(name)) return false;
+	for (let j = head + 1; j < i; j++) {
+		if (isExpansion(tokens[j]!)) return false;
+	}
+	return isArgumentOfLauncher(tokens, head, i, depth, nested);
+}
+
+function startsClientFromText(tokens: readonly string[], i: number): boolean {
+	const rest = tokens.slice(i + 1, clientEnd(tokens, i + 1));
+	const shell = rest.findIndex((token) => SHELL_COMMANDS.has(token.slice(token.lastIndexOf("/") + 1)));
+	return shell >= 0 && rest.slice(shell + 1).some((token) => mentionsClient(token) || isExpansion(token));
+}
+
+function isArgumentWord(tokens: readonly string[], i: number, nested: boolean): boolean {
+	if (tokens[i - 1] === "--entrypoint" || startsClientFromText(tokens, i)) return false;
+	const start = segmentStart(tokens, i);
+	if (tokens[start - 1] === ")") return false;
+	return isArgumentOfCommand(tokens, commandWord(tokens, start, i), i, 0, nested);
+}
+
+function pipelineNumbers(tokens: readonly string[]): number[] {
+	let pipeline = 0;
+	return tokens.map((token, k) => {
+		const isPipe = token === "|" || (token === "&" && tokens[k - 1] === "|");
+		if (!isPipe && isControlOperator(tokens, k)) pipeline++;
+		return pipeline;
+	});
+}
+
+function hasUnreadableFlow(tokens: readonly string[]): boolean {
+	return tokens.some((token, k) => {
+		if ((token === "(" || token === ")") && isShellOperator(tokens, k)) return true;
+		if (token.includes("`") || token.includes("$(")) return true;
+		return UNREADABLE_FLOW_WORDS.has(token) && isCommandPosition(tokens, k);
+	});
+}
+
+function canReadWrittenText(tokens: readonly string[], i: number): boolean {
+	const spec = SQL_CLIENTS[tokens[i]!]!;
+	const end = clientEnd(tokens, i + 1);
+	const inputs = parseSqlInputs(tokens, i + 1, end, spec);
+	if (inputs.informational) return false;
+	const head = tokens[commandWord(tokens, segmentStart(tokens, i), i)];
+	const launcher = findLaunchedCommands(tokens).get(i);
+	return (
+		inputs.files.length > 0 ||
+		head === "xargs" ||
+		head === "find" ||
+		isPipedInto(tokens, i) ||
+		(launcher !== undefined && isPipedInto(tokens, launcher)) ||
+		tokens.slice(i + 1, end).some((token) => token.startsWith("--defaults") || isExpansion(token)) ||
+		inputs.inline.some((sql) => extractIncludes(sql.text).files.length > 0) ||
+		tokens.some((token) => ARGUMENT_FILE_VARIABLES.test(token))
+	);
+}
+
+export function sqlHeredocBodies(tokens: readonly string[], bodies: readonly string[]): readonly string[] {
+	const clients = tokens.flatMap((token, i) => (SQL_CLIENTS[token] !== undefined && !isArgumentWord(tokens, i, false) ? [i] : []));
+	if (clients.length === 0) return [];
+	const heredocs = tokens.flatMap((token, k) => (token === "<<" && tokens[k + 1] !== "<" ? [k] : []));
+	if (heredocs.length !== bodies.length || hasUnreadableFlow(tokens) || clients.some((i) => canReadWrittenText(tokens, i))) return bodies;
+	const pipelines = pipelineNumbers(tokens);
+	return bodies.filter((_, n) => {
+		const pipeline = pipelines[heredocs[n]!];
+		return (
+			clients.some((i) => pipelines[i] === pipeline) ||
+			tokens.some((token, k) => pipelines[k] === pipeline && (isExpansion(token) || mentionsClient(token)))
+		);
+	});
+}
+
 export interface SqlInlineInput {
 	index: number;
 	text: string;
@@ -571,10 +731,10 @@ export function collectSqlInlineInputs(tokens: readonly string[], i: number): Sq
  * @param i Index of the client token in `tokens`.
  * @param cwd Directory SQL files resolve against.
  */
-export function checkSqlClient(tokens: readonly string[], i: number, cwd: string): CheckResult {
+export function checkSqlClient(tokens: readonly string[], i: number, cwd: string, nested = false): CheckResult {
 	const client = tokens[i]!;
 	const spec = SQL_CLIENTS[client];
-	if (spec === undefined) return SAFE;
+	if (spec === undefined || isArgumentWord(tokens, i, nested)) return SAFE;
 	const inputs = parseSqlInputs(tokens, i + 1, clientEnd(tokens, i + 1), spec);
 
 	for (const sql of inputs.inline) {

@@ -26,9 +26,34 @@ Command and statement tables live in `src/config.ts` (`SQL_CLIENTS`,
 `SQL_STATEMENT_CLASSES`, `REDIS_DESTRUCTIVE_COMMANDS`). The `mysql` and `mariadb`
 names share one entry in `SQL_CLIENTS`, so they follow the same rules; names that
 only start with `mariadb` (`mariadb-dump`, `mariadb-admin`) are not entries and
-keep their previous verdict, and a container, image or service named `mariadb`
-(`docker exec mariadb ls`, `docker run mariadb`, `docker compose up mariadb`) is
-not taken for the client.
+keep their previous verdict.
+
+### When a client word counts ([#227](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/227))
+
+The word `psql`, `mysql`, `mariadb` or `sqlite3` may also name a container, service,
+image, host or package. One rule for all four names: the word is ignored for inline
+SQL, input redirects and heredocs only when the command line shows that it is an
+argument (`isArgumentWord`). That is the case when:
+
+- its command only takes operands (`cat`, `ls`, `grep`, `systemctl`, …), or it is an
+  operand of a listed package command (`npm install`, `brew services`) or of
+  `node --require`;
+- it is given to `echo`/`printf` at the top level and the line has no pipe into another
+  command, output redirect, group or substitution;
+- it follows a `docker`, `podman` or `kubectl` subcommand that runs no command
+  (`compose up`, `logs`);
+- a known launcher or wrapper starts another command: the word is a container, host or
+  option value, or an argument of a started command from this same list.
+
+Everything else counts as a client, as before: unknown commands and options, a
+variable or substitution before the word, the value of `--entrypoint`, a command
+behind `ssh` that the remote shell joins again, and a started shell whose text names
+a client (`docker exec -i mariadb sh -c 'mariadb app' < drop.sql`).
+
+A heredoc is read as SQL when a client is in the same pipeline, or when a client on
+the line reads something that may be the written text (a file, a pipe, an include,
+`--defaults-file`, `PSQLRC`, `xargs`). With a group, loop, `if`, substitution or
+`exec` on the line, any client counts.
 
 ### redis-cli
 
@@ -52,7 +77,7 @@ is blocked.
    `sqlite3 -init`): read with `readPayloadFile` relative to each candidate cwd and
    classified, following includes up to three levels. A missing, unreadable, oversized
    or non-static file (`-f -`, `-f $FILE`) blocks.
-3. **Heredoc on the client's command line**: the body is static text. It is handed to the
+3. **Heredoc that a client can receive** (see above): the body is static text. It is handed to the
    classifier through a new optional callback of `analyzeHeredocCommand`, in addition
    to the unchanged shell analysis of the body. A heredoc that cannot be parsed while
    feeding a SQL client blocks.
@@ -71,7 +96,7 @@ comments, single-quoted strings (`''` escapes), double-quoted and backtick-quote
 identifiers. PostgreSQL dollar-quote delimiters are removed but their content is kept
 as code, because `DO $$ BEGIN DROP TABLE t; END $$` executes it. The text is neutralised
 twice, once with PostgreSQL/SQLite lexing and once with MySQL lexing (`#` comments,
-backslash escapes, executable `/*! ... */` comments, non-nesting block comments), and
+backslash escapes, executable `/*! ... */` and MariaDB `/*M! ... */` comments, non-nesting block comments), and
 blocks when either reading finds a destructive statement. This keeps dialect
 differences from hiding a statement. It then splits on `;` and matches, case-insensitively
 and on word boundaries, the statement classes:
@@ -91,6 +116,12 @@ and on word boundaries, the statement classes:
 - Conservative false positives: `$tag$` dollar quotes and `$VAR` in inline SQL, the
   dual lexing (a statement that is a comment in one dialect only), and a Redis password
   named like a flush command.
+- Known strict case: `mariadb -e "SELECT 1 # drop"` is blocked, like `mysql`, because
+  the PostgreSQL reading does not treat `#` as a comment.
+- A container or image named like a client, started without a command
+  (`docker run -i mariadb < drop.sql`), is allowed: the image's entrypoint is not known.
+- `docker exec mariadb $CMD -e "DROP TABLE t"` reads `mariadb` as the container and is
+  allowed, as the same line with `db` is.
 - The classifier is intentionally small; it adds no dependency.
 
 ### Known limitations

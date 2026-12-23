@@ -50,7 +50,7 @@ export const NETWORK_GUARD_CLIENTS: ReadonlySet<string> = new Set(TARGET_PARSERS
 const REMOTE_ACCESS_CLIENTS: ReadonlySet<string> = new Set(["ssh", "scp", "sftp", "rsync"]);
 
 /** curl short options that take a value (they end a short-option cluster). */
-const CURL_SHORT_VALUE_LETTERS = "AbcCdDEeFHKmoPQrTtuUwxyYz";
+const CURL_SHORT_VALUE_LETTERS = "AbcCdDEeFHKmoPQrTtuUwxyYzX";
 
 /** curl long options that take a separate value. */
 const CURL_LONG_VALUE_OPTIONS: ReadonlySet<string> = new Set([

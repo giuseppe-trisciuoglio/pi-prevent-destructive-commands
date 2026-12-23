@@ -27,7 +27,7 @@ The markers are not replaced when `/*` may be a real glob:
    since #115);
 2. for `sqlite3`, a line whose first non-blank character is `.`, or the word
    `edit` (`edit()` runs a shell command);
-3. for `mysql`, the words `system`, `source`, `tee`, `pager`, `edit` or
+3. for `mysql` and `mariadb`, the words `system`, `source`, `tee`, `pager`, `edit` or
    `delimiter`, case-insensitive;
 4. for `psql`, the word `PROGRAM`, case-insensitive: `COPY … TO/FROM PROGRAM`
    runs its string in a shell;
@@ -62,8 +62,10 @@ a `/*` differently from the guard, which hid executed SQL from the scan.
 
 ## Consequences
 
-- `psql -c "/* x */ SELECT 1"`, `mysql -e "SELECT 1 /* note */"` and
-  `sqlite3 app.db "/* c */ SELECT 1"` are allowed by the workdir guard.
+- `psql -c "/* x */ SELECT 1"`, `mysql -e "SELECT 1 /* note */"`,
+  `mariadb -e "SELECT 1 /* note */"` and `sqlite3 app.db "/* c */ SELECT 1"` are
+  allowed by the workdir guard. Destructive SQL inside an executable comment
+  (`/*! … */`, `/*M! … */`) is blocked by the data-store guard.
 - The same forms are allowed when the client runs inside a container or a pod:
   `docker exec db psql -c '/* x */ SELECT 1'`,
   `docker compose exec db psql -c '/* x */ SELECT 1'`,
