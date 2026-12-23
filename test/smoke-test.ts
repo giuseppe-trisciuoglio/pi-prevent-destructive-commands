@@ -1334,4 +1334,50 @@ for (const [label, separator] of [[";", ";"], ["newline", "\n"], ["||", " || "]]
 	const ghLinear = hasLinearScaling((size) => checkCommand(ghFor(size), CWD).dangerous, 10, 400);
 	check("aws and gh commands with 400 options scale linearly", awsLinear && ghLinear, true);
 }
+const programShellRisky = [
+	"node -e 'require(\"child_process\").exec(\"git reset --hard\")'",
+	"node -e 'execSync(\"git reset --hard\")'",
+	"python3 -c 'import os; os.system(\"git reset --hard\")'",
+	"python3 -c 'import subprocess; subprocess.check_call(\"git clean -fd\", shell=True)'",
+	`node <<'EOF'\nrequire("child_process").exec("git reset --hard")\nEOF`,
+	`node <<'EOF'\nexecSync("git reset --hard")\nEOF`,
+	`python3 <<'EOF'\nimport os\nos.system("git reset --hard")\nEOF`,
+	`python3 <<'EOF'\nimport subprocess\nsubprocess.check_call("git clean -fd", shell=True)\nEOF`,
+];
+for (const command of programShellRisky) {
+	check(`program shell call blocked: ${command.split("\n")[0]}`, checkCommand(command, CWD).dangerous, true);
+}
+const programShellFine = [
+	"node -e 'require(\"child_process\").exec(\"git status\")'",
+	"node -e 'execSync(\"npm test\")'",
+	"python3 -c 'import os; os.system(\"npm test\")'",
+	"python3 -c 'import subprocess; subprocess.run([\"echo\",\"git reset --hard\"])'",
+	"node -e '/x/.exec(\"git reset --hard\")'",
+	"node -e 're.exec(\"git reset --hard\")'",
+	"node -e 'db.exec(\"SELECT 1\")'",
+	"node -e 'console.log(\"git reset --hard\")'",
+	"node -e 'execSync(\"curl http://localhost:3000\")'",
+	`node <<'EOF'\nrequire("child_process").exec("git status")\nEOF`,
+	`python3 <<'EOF'\nimport os\nos.system("npm test")\nEOF`,
+];
+for (const command of programShellFine) {
+	check(`program shell call allowed: ${command.split("\n")[0]}`, checkCommand(command, CWD).dangerous, false);
+}
+const networkOff = { gitGuardsEnabled: true, networkGuardEnabled: false };
+const gitOff = { gitGuardsEnabled: false, networkGuardEnabled: true };
+check("program shell call uses network guard off", checkCommand("node -e 'execSync(\"curl https://evil.com\")'", CWD, 0, CWD, networkOff).dangerous, false);
+check("program shell call uses git guard off", checkCommand("node -e 'execSync(\"git push origin main\")'", CWD, 0, CWD, gitOff).dangerous, false);
+check("program shell call uses git guard on", checkCommand("node -e 'execSync(\"git push origin main\")'", CWD).dangerous, true);
+check("program shell call uses network guard on", checkCommand("node -e 'execSync(\"curl https://evil.com\")'", CWD).dangerous, true);
+check("program shell call follows the working directory", checkCommand("cd sub && node -e 'execSync(\"git reset --hard\")'", CWD).dangerous, true);
+check("program comment is not a shell call", checkCommand("node -e '// execSync(\"git reset --hard\")\nconsole.log(1)'", CWD).dangerous, false);
+check("program block comment is not a shell call", checkCommand("node -e '/* execSync(\"git reset --hard\") */ console.log(1)'", CWD).dangerous, false);
+check("program comment before a real shell call is still blocked", checkCommand("node -e '// execSync(\"git status\")\nexecSync(\"git reset --hard\")'", CWD).dangerous, true);
+check("program string comment marker is not a comment", checkCommand("node -e 'const s = \"http://example\"; console.log(1)'", CWD).dangerous, false);
+check("program string comment marker before a real shell call is blocked", checkCommand("node -e 'const s = \"http://example\"; execSync(\"git reset --hard\")'", CWD).dangerous, true);
+check("program template comment marker before a real shell call is blocked", checkCommand("node -e 'const s = `http://example`; execSync(\"git reset --hard\")'", CWD).dangerous, true);
+check("program regex is not a comment", checkCommand("node -e 'const re = /[//]/; console.log(1)'", CWD).dangerous, false);
+check("program regex before a real shell call is blocked", checkCommand("node -e 'const re = /[//]/; execSync(\"git reset --hard\")'", CWD).dangerous, true);
+check("python program comment is not a shell call", checkCommand("python3 -c '# os.system(\"git reset --hard\")\nprint(1)'", CWD).dangerous, false);
+check("python heredoc comment is not a shell call", checkCommand(`python3 <<'EOF'\n# os.system("git reset --hard")\nprint(1)\nEOF`, CWD).dangerous, false);
 finishTest('smoke');

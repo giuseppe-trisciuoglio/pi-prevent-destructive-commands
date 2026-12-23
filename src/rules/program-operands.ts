@@ -924,6 +924,46 @@ function classifyLiteralCall(program: string, stack: readonly ProgramCallFrame[]
 	return "unknown";
 }
 
+const JS_REGEX_PREFIX_WORDS: ReadonlySet<string> = new Set([
+	"return", "typeof", "case", "in", "of", "delete", "void", "new", "do", "else", "yield", "await", "throw",
+]);
+
+function jsRegexCanStart(program: string, index: number): boolean {
+	let k = index - 1;
+	while (k >= 0 && /\s/.test(program[k]!)) k--;
+	if (k < 0) return true;
+	const character = program[k]!;
+	if ("([{,;:=!?&|+-*%^~<>/".includes(character)) return true;
+	if (/[A-Za-z_$]/.test(character)) {
+		let start = k;
+		while (start >= 0 && /[A-Za-z0-9_$]/.test(program[start]!)) start--;
+		return JS_REGEX_PREFIX_WORDS.has(program.slice(start + 1, k + 1));
+	}
+	return false;
+}
+
+function jsRegexEndAt(program: string, start: number): number | null {
+	let inClass = false;
+	let index = start + 1;
+	while (index < program.length) {
+		const character = program[index]!;
+		if (character === "\\") {
+			index += 2;
+			continue;
+		}
+		if (character === "\n" || character === "\r") return null;
+		if (inClass) {
+			if (character === "]") inClass = false;
+		} else if (character === "[") {
+			inClass = true;
+		} else if (character === "/") {
+			return index + 1;
+		}
+		index++;
+	}
+	return null;
+}
+
 /**
  * Extracts the string literals of an inline program. Returns `null` when the
  * scan ends inside an unterminated literal (e.g. a quote inside a regex
@@ -934,12 +974,37 @@ export function extractProgramLiterals(program: string, language: ProgramLanguag
 	const quotes = LITERAL_QUOTES[language];
 	const literals: ProgramLiteral[] = [];
 	const stack: ProgramCallFrame[] = [];
+	let jsCommentEnd = -1;
+	let jsRegexEnd = -1;
 	let i = 0;
 	while (i < program.length) {
 		const character = program[i]!;
 		if (language === "python" && character === "#") {
 			while (i < program.length && program[i] !== "\n") i++;
 			continue;
+		}
+		const inComment = language === "js" && i < jsCommentEnd;
+		if (inComment && !quotes.includes(character)) {
+			i++;
+			continue;
+		}
+		if (language === "js" && !inComment && character === "/" && i >= jsRegexEnd) {
+			const next = program[i + 1];
+			if (next === "/") {
+				jsCommentEnd = lineEndIndex(program, i + 2);
+				i += 2;
+				continue;
+			}
+			if (next === "*") {
+				const close = program.indexOf("*/", i + 2);
+				jsCommentEnd = close < 0 ? program.length : close + 2;
+				i += 2;
+				continue;
+			}
+			if (jsRegexCanStart(program, i)) {
+				const end = jsRegexEndAt(program, i);
+				if (end !== null) jsRegexEnd = end;
+			}
 		}
 		const quoteLike = QUOTE_LIKE[language];
 		if (quoteLike !== undefined && (language !== "perl" || i === 0 || !/[\w$@%&]/.test(program[i - 1]!))) {
@@ -954,7 +1019,7 @@ export function extractProgramLiterals(program: string, language: ProgramLanguag
 			}
 		}
 		if (!quotes.includes(character)) {
-			updateProgramCallStack(program, i, stack);
+			if (!inComment) updateProgramCallStack(program, i, stack);
 			i++;
 			continue;
 		}
@@ -995,7 +1060,7 @@ export function extractProgramLiterals(program: string, language: ProgramLanguag
 			PRINT_CALL.test(before);
 		if (!precededByRegexCall && !separator && !printed) {
 			const call = language === "js" || language === "python"
-				? (fragment ? "unknown" : classifyLiteralCall(program, stack, language, i - (prefixMatch?.[1]?.length ?? 0)))
+				? (fragment || inComment ? "unknown" : classifyLiteralCall(program, stack, language, i - (prefixMatch?.[1]?.length ?? 0)))
 				: "unknown";
 			literals.push({ value: fragment ? value.replace(/^\/+/, "") : value, call });
 		}

@@ -1514,6 +1514,22 @@ case_("node -e 'fs.openSync(\".git/config\", \"r\")'", false, "Node open in read
 case_(`python3 <<'EOF'\nfrom pathlib import Path\nPath(".git/HEAD").read_text()\nEOF`, false, "pathlib reading metadata stays allowed");
 case_(`node <<'EOF'\nfs.readFileSync(".git/HEAD")\nEOF`, false, "a Node heredoc reading metadata stays allowed");
 case_(`python3 <<'EOF'\nprint(".git")\nEOF`, false, "a Python heredoc printing metadata stays allowed");
+case_( "node -e '// fs.rmSync(\".git\")\nconsole.log(1)'", false, "a JavaScript line comment is not a write call");
+case_( "node -e '/* fs.rmSync(\".git\") */ console.log(1)'", false, "a JavaScript block comment is not a write call");
+case_( "node -e '// fs.rmSync(\".git\")\nfs.writeFileSync(\".git/config\",\"\")'", true, "a real write after a JavaScript comment is still blocked");
+case_( "node -e 'const s = \"http://example\"; console.log(1)'", false, "a comment marker inside a JavaScript string is not a comment");
+case_( "node -e 'const s = \"http://example\"; fs.rmSync(\".git\")'", true, "a real write after a string containing a comment marker is blocked");
+case_( "node -e 'const s = `http://example`; console.log(1)'", false, "a comment marker inside a JavaScript template is not a comment");
+case_( "node -e 'const s = `http://example`; fs.rmSync(\".git\")'", true, "a real write after a template containing a comment marker is blocked");
+case_( "node -e 'const re = /[//]/; console.log(1)'", false, "a comment marker inside a regular expression class is not a comment");
+case_( "node -e 'const re = /[//]/; fs.rmSync(\".git\")'", true, "a real write after a regular expression containing a comment marker is blocked");
+case_( "node -e 'const re = /a\\\\/\\\\/b/; fs.rmSync(\".git\")'", true, "a real write after an escaped-slash regular expression is blocked");
+case_( "python3 -c '# shutil.rmtree(\".git\")\nprint(1)'", false, "a Python comment is not a write call");
+case_( "python3 -c '# shutil.rmtree(\".git\")\nimport shutil; shutil.rmtree(\".git\")'", true, "a real write after a Python comment is still blocked");
+case_(`python3 <<'EOF'\n# shutil.rmtree(".git")\nprint(1)\nEOF`, false, "a Python heredoc comment is not a write call");
+case_(`python3 <<'EOF'\n# shutil.rmtree(".git")\nimport shutil; shutil.rmtree(".git")\nEOF`, true, "a Python heredoc blocks a real write after a comment");
+case_(`node <<'EOF'\n// fs.rmSync(".git")\nfs.writeFileSync(".git/config","")\nEOF`, true, "a Node heredoc blocks a real write after a comment");
+case_(`node <<'EOF'\nconst re = /[//]/;\nfs.rmSync(".git");\nEOF`, true, "a Node heredoc blocks a write after a regex comment marker");
 
 case_(`cat <<< "touch .git/x"`, false, "a cat here-string is data");
 case_(`cat <<<"touch ~/.pi/skills/x/f"`, false, "an attached cat here-string is data");

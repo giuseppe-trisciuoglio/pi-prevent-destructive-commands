@@ -201,13 +201,19 @@ handling (readable, not writable; see
   `open("w")`) with the VCS segment rule, even when the path has no slash. A
   literal passed to `exec`, `execSync`, `os.system`, `os.popen`,
   `asyncio.create_subprocess_shell` or `subprocess` with `shell=True` is
-  analysed as a full shell command, so destructive checks apply too. Inline
-  programs and interpreter heredocs get the same verdicts, reading calls
-  (`readFileSync`, `open` in reading mode, `existsSync`, pathlib read methods)
-  stay allowed, and `.gitignore`, `.github/x`, `foo.git` and `.git` in a printed or
-  compared string stay allowed. An unknown call, a path built at runtime or kept
-  in a variable, other languages and script files run by an interpreter keep
-  their previous verdict and are out of scope.
+  analysed as a full shell command by both guards: the workdir guard checks its
+  paths and destructive workdir commands, and `src/checker.ts` checks it with
+  the same working directory, depth limit and git/network guard options as a
+  `bash -c` string. Inline programs and interpreter heredocs get the same
+  verdicts, reading calls (`readFileSync`, `open` in reading mode, `existsSync`,
+  pathlib read methods) stay allowed, and `.gitignore`, `.github/x`, `foo.git`
+  and `.git` in a printed or compared string stay allowed. A literal in a
+  JavaScript `//` or `/* */` comment or a Python comment is never a call
+  argument and is classified unknown, keeping the verdict of main; `//` inside
+  strings, template literals and regular expressions is code, not a comment.
+  An unknown call, a path built at runtime or kept in a variable, other
+  languages and script files run by an interpreter keep their previous verdict
+  and are out of scope.
 - **Reason.** The block names the path and states that VCS metadata directories
   are read-only for the agent because deleting or altering them loses repository
   history.
