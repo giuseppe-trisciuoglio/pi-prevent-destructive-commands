@@ -1,5 +1,3 @@
-/** Splits a command line into the words and simple commands the shell sees, keeping source positions. */
-
 const MAX_DEPTH = 100;
 const FAILED = -1;
 const DESCRIPTOR = /^(?:\d+|\{[A-Za-z_]\w*\})$/;
@@ -12,13 +10,11 @@ export interface ShellWord {
 
 export interface ShellScan {
 	words: ShellWord[];
-	/** Per character: index into `words`, or -1 for blanks, comments, separators and redirections. */
-	wordAt: Int32Array;
-	/** Per character: number of the simple command it belongs to. */
-	commandAt: Int32Array;
+	wordIndexByCharacter: Int32Array;
+	commandNumberByCharacter: Int32Array;
 }
 
-function closing(text: string, start: number, close: string, depth: number): number {
+function endOfEnclosure(text: string, start: number, close: string, depth: number): number {
 	if (depth > MAX_DEPTH) return FAILED;
 	let parentheses = 0;
 	let index = start;
@@ -34,7 +30,7 @@ function closing(text: string, start: number, close: string, depth: number): num
 			index = newline < 0 ? text.length : newline;
 			continue;
 		}
-		const nested = close === "`" ? null : construct(text, index, close === '"', depth + 1);
+		const nested = close === "`" ? null : endOfQuoteOrExpansion(text, index, close === '"', depth + 1);
 		if (nested === FAILED) return FAILED;
 		if (nested !== null) {
 			index = nested;
@@ -47,15 +43,14 @@ function closing(text: string, start: number, close: string, depth: number): num
 	return FAILED;
 }
 
-/** End of the quoted text or expansion starting at `index`, `null` when none starts there. */
-function construct(text: string, index: number, quoted: boolean, depth: number): number | null {
+function endOfQuoteOrExpansion(text: string, index: number, quoted: boolean, depth: number): number | null {
 	const character = text[index]!;
 	const next = text[index + 1];
-	if (character === "`") return closing(text, index + 1, "`", depth);
+	if (character === "`") return endOfEnclosure(text, index + 1, "`", depth);
 	if (character === "$") {
 		if (next === "$") return index + 2;
-		if (next === "(") return closing(text, index + 2, ")", depth);
-		if (next === "{") return closing(text, index + 2, "}", depth);
+		if (next === "(") return endOfEnclosure(text, index + 2, ")", depth);
+		if (next === "{") return endOfEnclosure(text, index + 2, "}", depth);
 		if (next === "'" && !quoted) {
 			let end = index + 2;
 			while (end < text.length && text[end] !== "'") end += text[end] === "\\" ? 2 : 1;
@@ -64,20 +59,19 @@ function construct(text: string, index: number, quoted: boolean, depth: number):
 		return null;
 	}
 	if (quoted) return null;
-	if (character === '"') return closing(text, index + 1, '"', depth);
+	if (character === '"') return endOfEnclosure(text, index + 1, '"', depth);
 	if (character === "'") {
 		const end = text.indexOf("'", index + 1);
 		return end < 0 ? FAILED : end + 1;
 	}
-	if ((character === "<" || character === ">") && next === "(") return closing(text, index + 2, ")", depth);
+	if ((character === "<" || character === ">") && next === "(") return endOfEnclosure(text, index + 2, ")", depth);
 	return null;
 }
 
-/** `null` when a quote or an expansion is left open, so the words cannot be told apart. */
 export function scanShellWords(text: string): ShellScan | null {
 	const words: ShellWord[] = [];
-	const wordAt = new Int32Array(text.length).fill(-1);
-	const commandAt = new Int32Array(text.length);
+	const wordIndexByCharacter = new Int32Array(text.length).fill(-1);
+	const commandNumberByCharacter = new Int32Array(text.length);
 	let command = 0;
 	let start = -1;
 	let redirectTarget = false;
@@ -86,14 +80,14 @@ export function scanShellWords(text: string): ShellScan | null {
 	const endWord = () => {
 		if (start === -1) return;
 		if (!redirectTarget) {
-			wordAt.fill(words.length, start, index);
+			wordIndexByCharacter.fill(words.length, start, index);
 			words.push({ start, end: index });
 		}
 		redirectTarget = false;
 		start = -1;
 	};
 	const advance = (end: number) => {
-		commandAt.fill(command, index, end);
+		commandNumberByCharacter.fill(command, index, end);
 		index = end;
 	};
 
@@ -131,10 +125,10 @@ export function scanShellWords(text: string): ShellScan | null {
 			continue;
 		}
 		if (start === -1) start = index;
-		const end = character === "\\" ? index + 2 : (construct(text, index, false, 0) ?? index + 1);
+		const end = character === "\\" ? index + 2 : (endOfQuoteOrExpansion(text, index, false, 0) ?? index + 1);
 		if (end === FAILED) return null;
 		advance(Math.min(end, text.length));
 	}
 	endWord();
-	return { words, wordAt, commandAt };
+	return { words, wordIndexByCharacter, commandNumberByCharacter };
 }

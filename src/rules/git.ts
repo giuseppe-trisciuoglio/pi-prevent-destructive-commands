@@ -187,15 +187,15 @@ function checkoutArguments(tokens: string[], subIndex: number): CheckoutArgument
 	const scan = source === undefined ? null : scanShellWords(source.text);
 	if (source === undefined || scan === null) return { tokens: own, words: null };
 	const subStart = source.starts[subIndex]!;
-	const subWord = scan.words[scan.wordAt[subStart]!];
+	const subWord = scan.words[scan.wordIndexByCharacter[subStart]!];
 	if (subWord?.start !== subStart) return { tokens: own, words: null };
 
 	const words = new Map<number, string>();
 	let decided = true;
 	for (let k = subIndex + 1; k < tokens.length; k++) {
 		const position = source.starts[k]!;
-		if (scan.commandAt[position] !== scan.commandAt[subStart]) break;
-		const id = scan.wordAt[position]!;
+		if (scan.commandNumberByCharacter[position] !== scan.commandNumberByCharacter[subStart]) break;
+		const id = scan.wordIndexByCharacter[position]!;
 		if (id === -1) continue;
 		const token = tokens[k]!;
 		const raw = source.text.slice(scan.words[id]!.start, scan.words[id]!.end).replaceAll("\\\n", "");
@@ -205,7 +205,7 @@ function checkoutArguments(tokens: string[], subIndex: number): CheckoutArgument
 		words.set(id, (words.get(id) ?? "") + token);
 	}
 	return {
-		tokens: own.filter((_, k) => scan.wordAt[source.starts[subIndex + 1 + k]!] !== -1),
+		tokens: own.filter((_, k) => scan.wordIndexByCharacter[source.starts[subIndex + 1 + k]!] !== -1),
 		words: decided ? [...words.values()] : null,
 	};
 }
