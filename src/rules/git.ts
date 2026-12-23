@@ -5,7 +5,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { SHELL_OPERATORS } from "../config";
 import { isGluedToPrevious, isShellOperator, tokenSource } from "../tokenizer";
-import { argumentsAroundRedirections, expansionEnd } from "./args";
+import { argumentsAroundRedirections } from "./args";
 import { resolvePath } from "./path-utils";
 import { type ShellWord, scanShellWords } from "./shell-words";
 import { type CheckResult, SAFE, block } from "./types";
@@ -169,35 +169,6 @@ function ownArguments(rest: string[]): string[] {
 	return end === -1 ? rest : rest.slice(0, end);
 }
 
-const REDIRECT_OPERATORS: ReadonlySet<string> = new Set([">", "<", ">>", "<<", "2>", "2>>"]);
-
-function ownArgumentsWithExpansions(tokens: string[], start: number): string[] {
-	const out: string[] = [];
-	let cursor = start;
-	while (cursor < tokens.length) {
-		const token = tokens[cursor]!;
-		if (isShellOperator(tokens, cursor) && (token === "<" || token === ">") && tokens[cursor + 1] === "(" && isShellOperator(tokens, cursor + 1)) {
-			cursor = expansionEnd(tokens, cursor);
-			continue;
-		}
-		if (REDIRECT_OPERATORS.has(token) && isShellOperator(tokens, cursor)) {
-			cursor++;
-			while (cursor < tokens.length && (tokens[cursor] === "&" || tokens[cursor] === "|" || REDIRECT_OPERATORS.has(tokens[cursor]!))) cursor++;
-			if (cursor < tokens.length) {
-				let target = cursor;
-				while (target + 1 < tokens.length && isGluedToPrevious(tokens, target + 1)) target++;
-				cursor = target + 1;
-			}
-			continue;
-		}
-		if (isShellOperator(tokens, cursor)) break;
-		out.push(token);
-		const expanded = expansionEnd(tokens, cursor);
-		cursor = expanded > cursor + 1 ? expanded : cursor + 1;
-	}
-	return out;
-}
-
 const ONLY_QUOTE_CHARACTERS = /^[\\'"`]+$/;
 const EMPTY_REMNANT_VALUES: ReadonlySet<string> = new Set(["", "``"]);
 const BLANK_REST_OF_LINE = /[ \t\r]*(?:\n|$)/y;
@@ -233,10 +204,11 @@ function subcommandArguments(tokens: string[], subIndex: number): SubcommandArgu
 	const unclosedFallback = () => {
 		const hasNewline = own.some((token) => token.includes("\n"));
 		const firstNewlineIndex = own.findIndex((token) => token.includes("\n"));
+		const dashesBeforeNewline = firstNewlineIndex !== -1 && own.slice(0, firstNewlineIndex).includes("--");
 		return own.filter((token, k) => {
 			if (token === "") return false;
 			if (token.startsWith("\n") || token.startsWith("\r\n")) return false;
-			if (firstNewlineIndex !== -1 && k > firstNewlineIndex && own.slice(0, firstNewlineIndex).includes("--")) return false;
+			if (dashesBeforeNewline && k > firstNewlineIndex) return false;
 			if (token === "." && !hasNewline && isGluedToPrevious(tokens, subIndex + 1 + k)) return false;
 			return true;
 		});
@@ -248,6 +220,7 @@ function subcommandArguments(tokens: string[], subIndex: number): SubcommandArgu
 
 	const words = new Map<number, string>();
 	let decided = true;
+	let dashWords = 0;
 	for (let k = subIndex + 1; k < tokens.length; k++) {
 		const position = source.starts[k]!;
 		if (scan.commandNumberByCharacter[position] !== scan.commandNumberByCharacter[subStart]) break;
@@ -255,11 +228,13 @@ function subcommandArguments(tokens: string[], subIndex: number): SubcommandArgu
 		if (id === -1) continue;
 		const token = tokens[k]!;
 		const raw = source.text.slice(scan.words[id]!.start, scan.words[id]!.end).replaceAll("\\\n", "");
-		if (SHELL_OPERATORS.has(token) && raw.length <= token.length + 2) break;
-		const afterDashes = [...words.values()].includes("--");
-		if (isCommentRemnant(source.text, scan.words[id]!) && (!afterDashes || EMPTY_REMNANT_VALUES.has(token))) continue;
+		if (isShellOperator(tokens, k) && raw.length <= token.length + 2) break;
+		if (isCommentRemnant(source.text, scan.words[id]!) && (dashWords === 0 || EMPTY_REMNANT_VALUES.has(token))) continue;
 		if (raw.includes("\n")) decided = false;
-		words.set(id, (words.get(id) ?? "") + token);
+		const previous = words.get(id) ?? "";
+		const word = previous + token;
+		dashWords += Number(word === "--") - Number(previous === "--");
+		words.set(id, word);
 	}
 	const leadingTokens = own.filter((_, k) => {
 		const position = source.starts[subIndex + 1 + k]!;
@@ -472,18 +447,18 @@ function checkLocalDataLoss(
 	sub: string,
 	args: string[],
 	commandArgs: string[],
-	subArgs: SubcommandArguments | null,
+	subArgs: SubcommandArguments,
 	stdinArgs: boolean,
 ): CheckResult {
 	if (sub === "stash" && (args[0] === "drop" || args[0] === "clear")) {
 		return block(`git stash ${args[0]} permanently deletes stashed changes`);
 	}
-	if (sub === "restore" && restoreTouchesWorktree(subArgs?.words ?? args)) {
+	if (sub === "restore" && restoreTouchesWorktree(subArgs.words ?? commandArgs)) {
 		return block(
 			"git restore without --staged overwrites working tree files and discards local changes (use --staged to unstage only)",
 		);
 	}
-	if (sub === "checkout" && subArgs !== null && checkoutRestoresPaths(subArgs, stdinArgs)) {
+	if (sub === "checkout" && checkoutRestoresPaths(subArgs, stdinArgs)) {
 		return block("git checkout -- <path> / git checkout . overwrites working tree files and discards local changes");
 	}
 	if (sub === "reflog" && firstPositional(args) === "delete") {
@@ -493,7 +468,7 @@ function checkLocalDataLoss(
 		const dashes = args.indexOf("--");
 		const options = dashes === -1 ? args : args.slice(0, dashes);
 		if (options.includes("-n") || options.includes("--dry-run")) return SAFE;
-		if (pruneHasDryRun(subArgs?.words ?? commandArgs)) return SAFE;
+		if (pruneHasDryRun(subArgs.words ?? commandArgs)) return SAFE;
 		return block("git prune permanently deletes unreachable objects");
 	}
 	if (sub === "remote") {
@@ -520,12 +495,9 @@ export function checkGit(
 	if (subIndex === -1) return SAFE;
 	const sub = tokens[subIndex];
 	const rest = tokens.slice(subIndex + 1);
-	const commandArgs = argumentsAroundRedirections(tokens, subIndex + 1);
-	const subArgs =
-		sub === "checkout" || sub === "restore" || sub === "prune" || sub === "branch"
-			? subcommandArguments(tokens, subIndex)
-			: null;
-	const ownWords = subArgs?.words ?? ownArgumentsWithExpansions(tokens, subIndex + 1);
+	const commandArgs = argumentsAroundRedirections(tokens, subIndex + 1, true);
+	const subArgs = subcommandArguments(tokens, subIndex);
+	const ownWords = subArgs.words ?? commandArgs;
 	const ownMatches = (name: string) => ownWords.some((t) => longOptionMatches(t, name));
 
 	if (sub === "worktree" && rest[0] === "remove") {
