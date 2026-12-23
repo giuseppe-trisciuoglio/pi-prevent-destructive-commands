@@ -1,10 +1,11 @@
-# ADR 0004: Allow shell redirection to the Unix null device
+# ADR 0004: Allow Unix null device redirection and selected reads
 
 - Status: accepted
 - Date: 2026-10-27
 - Author: Giuseppe Trisciuoglio
 - Issue: [#31](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/31)
 - Amends: [ADR 0002](0002-workdir-guard.md)
+- Amended by: [#153](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/153)
 
 ## Context
 
@@ -24,6 +25,11 @@ A broad exception would weaken the boundary. In particular, allowing the path
 through file tools, ordinary write commands, or destructive commands would
 also allow access that the issue does not need to permit.
 
+Reading the null device is similarly useful for commands that need an empty
+input, for example `grep -n "^A" /dev/null` or `diff /dev/null src/a.ts`.
+Issue #153 extends the exception to this case without opening other devices or
+allowing writes.
+
 ## Decision
 
 The workdir guard distinguishes a shell redirect destination from an ordinary
@@ -40,10 +46,19 @@ command (`rm -o /dev/null`, `cp -o ./file /dev/null` stay blocked), and output
 options pointing anywhere else (`curl -o /etc/passwd`, `curl -o /dev/stdout`)
 remain blocked.
 
-The null-device exception does not apply to direct reads, file-tool writes,
-ordinary write commands, or destructive commands. Other paths under `/dev`
-remain blocked. Redirecting into an installed skills directory remains blocked
-because the redirect is still a write operation for that location.
+The exact normalized path `/dev/null` is also allowed as a read operand when
+the command word of its simple command is `grep`, `egrep`, `fgrep`, `cat`,
+`diff`, `cmp`, `wc`, `head` or `tail`. Command-head detection reuses the
+existing wrapper, nested-shell, `xargs` and `find -exec` analysis. Quoted and
+quote-joined operands are checked as whole shell words. Separate option
+arguments classified with read access, such as `grep -f /dev/null`, receive
+the same exception.
+
+The null-device exception does not apply to unlisted commands, file-tool reads
+or writes, ordinary write commands, or destructive commands. Other paths under `/dev` remain blocked, and another outside operand
+in the same command remains blocked. Redirecting into an installed skills
+directory remains blocked because the redirect is still a write operation for
+that location.
 
 The redirect classification lives in `src/rules/workdir-guard.ts`. The shared
 path decision in `src/rules/path-utils.ts` enforces the narrow null-device
@@ -55,8 +70,11 @@ exception and keeps the existing read, write, and skill protections.
   `/dev/null` work without disabling the workdir guard.
 - Output options that discard downloads or build output (`curl -o /dev/null`,
   `wget -O /dev/null`) work without disabling the workdir guard.
-- Direct access to `/dev/null` remains blocked, preserving the boundary for
-  file tools and commands that are not redirects.
+- Selected reading commands can consume an empty input without disabling the
+  workdir guard, including through separate read-option values, while unlisted
+  commands keep their previous behavior.
+- Direct file-tool access, writes and destructive access to `/dev/null` remain
+  blocked.
 - Other special devices remain outside the exception and are blocked.
 - The behavior is covered by regression tests in
   `test/workdir-guard-test.ts`.

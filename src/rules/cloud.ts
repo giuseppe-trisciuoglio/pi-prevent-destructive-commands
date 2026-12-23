@@ -30,14 +30,20 @@ function isApplyDestroy(tokens: string[], i: number, rule: CloudRule): boolean {
 	return apply >= 0 && hasDestroyFlag(tokens, apply + 1);
 }
 
+function matchesStages(tokens: string[], start: number, stages: CloudSubcommandPath["stages"], stageIndex: number): boolean {
+	if (stageIndex >= stages.length) return true;
+	const verbs = stages[stageIndex];
+	let position = findSubcommandIndex(tokens, start, verbs);
+	while (position >= 0) {
+		if (matchesStages(tokens, position + 1, stages, stageIndex + 1)) return true;
+		position = findSubcommandIndex(tokens, position + 1, verbs);
+	}
+	return false;
+}
+
 function matchesPath(tokens: string[], i: number, path: CloudSubcommandPath): boolean {
 	if (path.stages.length === 0) return false;
-	let position = i;
-	for (const verbs of path.stages) {
-		position = findSubcommandIndex(tokens, position + 1, verbs);
-		if (position < 0) return false;
-	}
-	return true;
+	return matchesStages(tokens, i + 1, path.stages, 0);
 }
 
 function describePath(path: CloudSubcommandPath): string {

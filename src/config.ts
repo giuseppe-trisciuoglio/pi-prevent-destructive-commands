@@ -55,6 +55,18 @@ export const FILE_READING_COMMANDS: ReadonlySet<string> = new Set([
 	"rev",
 ]);
 
+export const NULL_DEVICE_READ_COMMANDS: ReadonlySet<string> = new Set([
+	"grep",
+	"egrep",
+	"fgrep",
+	"cat",
+	"diff",
+	"cmp",
+	"wc",
+	"head",
+	"tail",
+]);
+
 /**
  * File name patterns considered sensitive. Matching is case-insensitive
  * and checks both `includes` and `endsWith`, as in the original Claude plugin.
@@ -195,9 +207,9 @@ function terraformLikePaths(stateEffect: string, workspaceEffect: string, destro
 }
 
 const FLY_PATHS: readonly CloudSubcommandPath[] = [
-	{ stages: [new Set(["apps"]), DESTROY], effect: "destroys the Fly.io app and its machines" },
-	{ stages: [new Set(["machine"]), DESTROY], effect: "destroys a Fly.io machine" },
-	{ stages: [new Set(["volumes"]), DESTROY], effect: "destroys a Fly.io volume and its data" },
+	{ stages: [new Set(["apps", "app"]), new Set(["destroy", "delete", "remove", "rm"])], effect: "destroys the Fly.io app and its machines" },
+	{ stages: [new Set(["machine", "machines", "m"]), new Set(["destroy", "remove", "rm"])], effect: "destroys a Fly.io machine" },
+	{ stages: [new Set(["volumes", "volume", "vol", "v"]), new Set(["destroy", "delete", "rm"])], effect: "destroys a Fly.io volume and its data" },
 ];
 
 export const CLOUD_RULES: ReadonlyMap<string, CloudRule> = new Map<string, CloudRule>([
