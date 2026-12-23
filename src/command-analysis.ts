@@ -4,7 +4,7 @@ import { extractHeredocs } from "./heredoc";
 import { sqlHeredocBodies } from "./rules/data-store";
 import { systemPathCommandName } from "./system-path-command";
 import { forEachPositionalArg } from "./rules/args";
-import { interpreterLanguage, interpreterProgramInput, simpleProgramLiterals } from "./rules/program-operands";
+import { interpreterLanguage, interpreterProgramInput, simpleProgramLiterals, type ProgramLiteral } from "./rules/program-operands";
 import { COMMAND_SEPARATORS } from "./token-segments";
 import { type CheckResult, SAFE } from "./rules/types";
 import { hasShellVariable, hasUncertainOperators, isAttachedValue, isEscapedOrQuotedOperator, isExpandableToken, isGluedToPrevious, isShellOperator, joinedWord, readStaticWord, type StaticWord, tokenize, tokenSource } from "./tokenizer";
@@ -12,7 +12,7 @@ import { isRunAsCommand } from "./cwd-tracking";
 import { normalizeSystemCommandWords } from "./rules/workdir-guard";
 
 export interface ProgramLiteralScan {
-	literals: readonly string[];
+	literals: readonly ProgramLiteral[];
 	specifiers: readonly string[];
 	scriptFile: string | null;
 }
@@ -102,7 +102,7 @@ const HEREDOC_SUBSTITUTION_HINT =
 export function analyzeHeredocCommand(
 	command: string,
 	analyzeTokens: (tokens: string[]) => CheckResult,
-	analyzeBody: (body: string) => CheckResult,
+	analyzeBody: (body: string, data?: boolean) => CheckResult,
 	analyzeSqlBody?: (body: string | null) => CheckResult,
 	analyzeProgramLiterals: (scan: ProgramLiteralScan) => CheckResult = () => SAFE,
 	analyzeSubstitution?: (substitution: string) => CheckResult,
@@ -151,10 +151,11 @@ export function analyzeHeredocCommand(
 				specifiers: scan.specifiers,
 				scriptFile: dataHeredoc.scriptFile,
 			}).dangerous);
-		const bodyResult = passesLiteralScan ? SAFE : analyzeBody(body);
+		const bodyResult = passesLiteralScan ? SAFE : analyzeBody(body, true);
 		if (bodyResult.dangerous) return bodyResult;
 	} else if (extraction.bodies.length > 0 && lineTokens.some((token) => HEREDOC_EXECUTOR_COMMANDS.has(systemPathCommandName(token) ?? token))) {
 		const programLanguage = stdinProgramLanguage(lineTokens, extraction.bodies, extraction.openLine);
+		const dataBody = programLanguage === null && writesDataFile(lineTokens);
 		for (let index = 0; index < extraction.bodies.length; index++) {
 			const body = extraction.bodies[index]!;
 			const expanded = extraction.expands[index]! && /[$`\\]/.test(body);
@@ -168,7 +169,7 @@ export function analyzeHeredocCommand(
 				specifiers: scan.specifiers,
 				scriptFile: null,
 			}).dangerous;
-			const bodyResult = passesLiteralScan ? SAFE : analyzeBody(body);
+			const bodyResult = passesLiteralScan ? SAFE : analyzeBody(body, dataBody);
 			if (bodyResult.dangerous) return bodyResult;
 		}
 	}
@@ -719,6 +720,24 @@ const TEXT_READER_COMMANDS: ReadonlySet<string> = new Set(["cat", "head", "tail"
 const IMPLICITLY_RUN_FILES: ReadonlySet<string> = new Set(["makefile", "gnumakefile", "justfile", "package.json"]);
 const WORD_SPLITTERS = /[\s;&|<>()'"`=:,@]+/;
 const DATA_EXTENSIONS: ReadonlySet<string> = new Set([".md", ".txt", ".json", ".yml", ".yaml", ".toml", ".csv", ".html", ".css"]);
+
+function writesDataFile(tokens: readonly string[]): boolean {
+	for (let index = 0; index < tokens.length; index++) {
+		const token = tokens[index]!;
+		if (token === ">" || token === ">>") {
+			const path = staticPath(tokens[index + 1]);
+			if (path !== null && DATA_EXTENSIONS.has(extname(path))) return true;
+		}
+		if (token === "tee") {
+			for (let k = index + 1; k < tokens.length && !SHELL_OPERATORS.has(tokens[k]!); k++) {
+				if (tokens[k]!.startsWith("-")) continue;
+				const path = staticPath(tokens[k]);
+				if (path !== null && DATA_EXTENSIONS.has(extname(path))) return true;
+			}
+		}
+	}
+	return false;
+}
 const NODE_EXTENSIONS: ReadonlySet<string> = new Set([".js", ".mjs", ".cjs", ".ts"]);
 const REJECTED_SIMPLE_TOKENS: ReadonlySet<string> = new Set([
 	"|", "&", "(", ")", "{", "}", "2>", "2>>", "!",

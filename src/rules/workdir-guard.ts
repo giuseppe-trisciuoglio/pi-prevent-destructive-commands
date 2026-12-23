@@ -47,7 +47,7 @@ import { NestedVerdicts, checkReadings } from "../comments";
 import { hasBraceList, hasGlobMagic, hasShellVariable } from "./glob";
 import { lineMayExpandQuotedTilde } from "./quoted-tilde";
 import { hasUncertainOperators, hasShellVariable as hasTokenShellVariable, isAttachedValue, isEscapedOrQuotedOperator, isExpandableToken, isGluedToPrevious, isShellOperator, joinedWord, resetExpandableTokens, sliceTokens, startsWithQuotedTilde, tokenSource } from "../tokenizer";
-import { classifyProgramOperands, extractProgramLiterals, isClassifiedToolCommand, interpreterLanguage, joinedProgramOutsideRoot, RUNS_CD, type ProgramLanguage } from "./program-operands";
+import { classifyProgramOperands, extractProgramLiterals, isClassifiedToolCommand, interpreterLanguage, joinedProgramOutsideRoot, RUNS_CD, type ProgramLanguage, type ProgramLiteralCall } from "./program-operands";
 import { collectSqlInlineInputs, isLaunchedSqlClient } from "./data-store";
 import { NETWORK_GUARD_CLIENTS } from "./network-guard";
 import { collectWrittenOperands } from "./write-operands";
@@ -779,6 +779,8 @@ let tmpdirMayChange = false;
 
 let quotedTildeIsLiteral = false;
 
+let suppressProgramMetadataRules = false;
+
 /**
  * Replaces `$TMPDIR`/`${TMPDIR}` in a bash path with the value of `TMPDIR` in the environment, the
  * in-worktree scratch directory an orchestrator sets for its agents. Returns the expanded path, or a
@@ -1053,9 +1055,14 @@ const LITERAL_FILE_COMMANDS: ReadonlySet<string> = new Set(["mv", "cp", "ln", "d
  * command line (whitespace and a `/`) are analyzed as commands, other
  * path-like literals as paths. URLs are skipped.
  */
-function checkProgramLiteral(literal: string, cwd: string, boundaryCwd: string, depth: number): CheckResult {
+function checkProgramLiteral(literal: string, cwd: string, boundaryCwd: string, depth: number, call: ProgramLiteralCall = "unknown"): CheckResult {
+	if (call === "shell" && !suppressProgramMetadataRules) return checkCommandWorkdir(literal, cwd, depth + 1, false);
 	if (literal.includes("://")) return SAFE;
 	literal = neutraliseMarkup(literal);
+	if (call === "write" && !suppressProgramMetadataRules) {
+		const vcs = isOutsideCwd(literal, cwd, boundaryCwd, "write");
+		if (vcs.dangerous && vcs.kind === "vcs-metadata") return vcs;
+	}
 	if (/\s/.test(literal) && literal.includes("/")) {
 		if (hasLoneSlashBetween(literal) && !startsWithKnownCommand(literal) && !LITERAL_FILE_COMMANDS.has(leadingWord(literal) ?? "") && !hasLoneSlashStructure(literal)) {
 			const filtered = literal.split(/\s+/).filter((part) => part !== "/").join(" ");
@@ -2071,7 +2078,7 @@ function checkCommandTokens(
 			);
 			if (literals !== null) {
 				for (const literal of literals) {
-					const r = forEachCwd((candidate) => checkProgramLiteral(literal, candidate, boundaryCwd, depth));
+					const r = forEachCwd((candidate) => checkProgramLiteral(literal.value, candidate, boundaryCwd, depth, literal.call));
 					if (r.dangerous) return r;
 				}
 				continue;
@@ -2864,7 +2871,7 @@ export function checkCommandWorkdir(
 	shellExpandsQuotedTilde = false,
 ): CheckResult {
 	if (depth === 0) quotedTildeIsLiteral = !shellExpandsQuotedTilde && !lineMayExpandQuotedTilde(command);
-	return nestedVerdicts.get(depth, `${cwd}\0${runsSubstitutions}\0${command}`, () =>
+	return nestedVerdicts.get(depth, `${cwd}\0${runsSubstitutions}\0${suppressProgramMetadataRules ? 1 : 0}\0${command}`, () =>
 		checkReadings(command, depth, (text) => analyzeCommandWorkdir(text, cwd, depth, runsSubstitutions)),
 	);
 }
@@ -2890,11 +2897,19 @@ function analyzeCommandWorkdir(command: string, cwd: string, depth: number, runs
 	return analyzeHeredocCommand(
 		command,
 		(tokens) => checkCommandTokens(tokens, cwd, depth, cwd),
-		(body) => checkCommandWorkdir(body, cwd, depth + 1),
+		(body, data = false) => {
+			const previous = suppressProgramMetadataRules;
+			suppressProgramMetadataRules = previous || data;
+			try {
+				return checkCommandWorkdir(body, cwd, depth + 1);
+			} finally {
+				suppressProgramMetadataRules = previous;
+			}
+		},
 		undefined,
 		(scan) => {
 			for (const literal of scan.literals) {
-				const r = checkProgramLiteral(literal, cwd, cwd, depth);
+				const r = checkProgramLiteral(literal.value, cwd, cwd, depth, literal.call);
 				if (r.dangerous) return r;
 			}
 			if (scan.scriptFile === null) {
@@ -2922,7 +2937,18 @@ function analyzeCommandWorkdir(command: string, cwd: string, depth: number, runs
 		runsSubstitutions ? substitution : undefined,
 		(program, language) => {
 			const root = joinedProgramOutsideRoot(program, language);
-			return root === null ? SAFE : block(`interpreter program joins ${root} to a path outside the working directory`);
+			if (root !== null) return block(`interpreter program joins ${root} to a path outside the working directory`);
+			if (suppressProgramMetadataRules) return SAFE;
+			for (const literal of extractProgramLiterals(program, language) ?? []) {
+				if (literal.call === "write") {
+					const vcs = isOutsideCwd(literal.value, cwd, cwd, "write");
+					if (vcs.dangerous && vcs.kind === "vcs-metadata") return vcs;
+				} else if (literal.call === "shell") {
+					const result = checkCommandWorkdir(literal.value, cwd, depth + 1, false);
+					if (result.dangerous) return result;
+				}
+			}
+			return SAFE;
 		},
 	);
 }

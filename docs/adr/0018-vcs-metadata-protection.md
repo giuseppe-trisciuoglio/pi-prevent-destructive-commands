@@ -3,7 +3,7 @@
 - Status: accepted
 - Date: 2026-12-05
 - Author: Giuseppe Trisciuoglio
-- Issue: [#79](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/79), [#181](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/181), [#188](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/188), [#189](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/189)
+- Issue: [#79](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/79), [#181](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/181), [#188](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/188), [#189](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/189), [#232](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/232)
 
 ## Context
 
@@ -182,6 +182,24 @@ handling (readable, not writable; see
   given to shells retain the command analysis. Thus an `exec > a.sh` followed by
   a later shell running that file, and a function whose output is evaluated by
   an `eval` on the same line, cannot use either exemption.
+- **Inline Node and Python programs.** In `src/rules/program-operands.ts`, each
+  string literal of an inline Node or Python program is returned with the call it
+  is an argument of, classified as write, read, shell or unknown. The workdir
+  guard checks a literal of a write call (Node `fs` deleting, writing, moving,
+  creating or permission-changing calls; Python `shutil` delete/move/copy calls,
+  `os` remove/unlink/rmdir/rename/replace/mkdir/makedirs/truncate/chmod/symlink
+  calls, `open` and pathlib `Path` calls with a writing mode, and their pathlib
+  equivalents such as `unlink()`, `write_text()`, `mkdir()`, `rename()` and
+  `open("w")`) with the VCS segment rule, even when the path has no slash. A
+  literal passed to `exec`, `execSync`, `os.system`, `os.popen`,
+  `asyncio.create_subprocess_shell` or `subprocess` with `shell=True` is
+  analysed as a full shell command, so destructive checks apply too. Inline
+  programs and interpreter heredocs get the same verdicts, reading calls
+  (`readFileSync`, `open` in reading mode, `existsSync`, pathlib read methods)
+  stay allowed, and `.gitignore`, `.github/x`, `foo.git` and `.git` in a printed or
+  compared string stay allowed. An unknown call, a path built at runtime or kept
+  in a variable, other languages and script files run by an interpreter keep
+  their previous verdict and are out of scope.
 - **Reason.** The block names the path and states that VCS metadata directories
   are read-only for the agent because deleting or altering them loses repository
   history.
@@ -227,12 +245,16 @@ handling (readable, not writable; see
   a listed operand may be read but not written (VCS metadata, installed skills,
   temp root), on top of its other checks. An operand that cannot be resolved
   statically (`"$FILE"`, `$(...)`) therefore keeps the verdict of those checks.
-- Writes by interpreters and editors stay uncovered, except for the existing
-  literal analysis. So do these forms: `gtar`/`bsdtar`, `tar -x`/`unzip` without
-  an extraction directory after `cd .git`, operands that come from a `for` loop
-  or a pipe (`echo .git/x | xargs touch`, `find .git | xargs sed -i ...`), and,
-  for `cp` and the other write commands outside the list above, quoted paths
-  containing a space.
+- Writes by interpreters and editors outside the literal calls above stay
+  uncovered, including paths built at runtime or kept in a variable, paths
+  passed to an unknown call, other languages, script files run by an interpreter
+  (except a script written by a heredoc and run on the same line), and programs
+  behind a wrapper such as `env` or `sudo`. So do these forms:
+  `gtar`/`bsdtar`, `tar -x`/`unzip` without an extraction directory after
+  `cd .git`, operands that come from a `for` loop or a pipe
+  (`echo .git/x | xargs touch`, `find .git | xargs sed -i ...`), and, for `cp`
+  and the other write commands outside the list above, quoted paths containing
+  a space.
 - A function that prints through `cat <<<` is not linked to later execution
   unless a listed executor appears on the line. Output run through `$(f)`,
   `f > a.sh; ./a.sh`, `x=$(f); $x`, or `read`/`while` from `<(f)` is a known
