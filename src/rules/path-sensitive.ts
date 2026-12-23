@@ -11,6 +11,7 @@ import {
 	resolvePath,
 } from "./path-utils";
 import { type CheckResult, SAFE, block } from "./types";
+import { argumentsAroundRedirections } from "./args";
 import { hasGlobMagic } from "./glob";
 
 /** `true` when `resolved` is the working directory or below it. */
@@ -73,19 +74,19 @@ export function checkPathSensitive(
 	stdinArgs = false,
 	protectRepositoryRoot = true,
 ): CheckResult {
-	let j = i + 1;
+	let hasExplicitTargetBeforeOperator = false;
+	for (let j = i + 1; j < tokens.length; j++) {
+		const prior = tokens[j];
+		if (!prior || SHELL_OPERATORS.has(prior)) break;
+		if (prior === "--" || prior.startsWith("-")) continue;
+		hasExplicitTargetBeforeOperator = true;
+		break;
+	}
 	let hasExplicitTarget = false;
-	while (j < tokens.length) {
-		const arg = tokens[j];
-		if (!arg || SHELL_OPERATORS.has(arg)) break;
-		if (arg === "--") {
-			j++;
-			continue;
-		}
-		if (arg.startsWith("-")) {
-			j++;
-			continue;
-		}
+	for (const arg of argumentsAroundRedirections(tokens, i + 1)) {
+		if (!arg) break;
+		if (arg === "--") continue;
+		if (arg.startsWith("-")) continue;
 		hasExplicitTarget = true;
 		const resolvedTarget = resolvePath(arg, resolveCwd);
 		if (resolvedTarget !== null && isSystemTempRoot(resolvedTarget)) {
@@ -108,9 +109,8 @@ export function checkPathSensitive(
 				r.kind === "unresolved-variable" ? "unresolved-variable" : r.kind,
 			);
 		}
-		j++;
 	}
-	if (!hasExplicitTarget && stdinArgs) {
+	if (stdinArgs && (!hasExplicitTarget || !hasExplicitTargetBeforeOperator)) {
 		return block(
 			`${JSON.stringify(token)} receives its arguments via a pipe/xargs — the actual targets are not visible as tokens and cannot be verified against the working directory`,
 		);
