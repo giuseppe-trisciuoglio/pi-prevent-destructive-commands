@@ -3,7 +3,7 @@
 import { SHELL_OPERATORS } from "../config";
 import {
 	checkBraceExpansions,
-	expandGlobDirectories,
+	findGlobDirectory,
 	isOutsideCwd,
 	isRepositoryRoot,
 	isSystemTempRoot,
@@ -43,12 +43,13 @@ function checkGlobRepositoryRootDeletion(
 	boundaryCwd: string,
 ): CheckResult {
 	return checkBraceExpansions(operand, (expansion) => {
-		const expansions = expandGlobDirectories(expansion, resolveCwd);
-		if (expansions === null) {
-			return block(`glob operand ${JSON.stringify(expansion)} expands to too many paths to verify against the working directory`);
-		}
-		const match = expansions.find((expanded) => isWithinBoundary(expanded, boundaryCwd) && isRepositoryRoot(expanded));
-		if (match === undefined) return SAFE;
+		const match = findGlobDirectory(
+			expansion,
+			resolveCwd,
+			(directory) => isWithinBoundary(directory, boundaryCwd) || isWithinBoundary(boundaryCwd, directory),
+			(directory) => isWithinBoundary(directory, boundaryCwd) && isRepositoryRoot(directory),
+		);
+		if (match === null) return SAFE;
 		return block(
 			`${JSON.stringify(token)} targets ${repositoryRootReason(expansion)} — it expands to ${JSON.stringify(match)}`,
 		);

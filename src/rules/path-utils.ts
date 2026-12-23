@@ -3,7 +3,7 @@
  * (e.g. `rm`) targets a location outside the working directory.
  */
 
-import { existsSync, readdirSync, realpathSync } from "node:fs";
+import { type Dir, existsSync, lstatSync, opendirSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, normalize, resolve } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { SKILL_ROOT_RELATIVE_PATHS, VCS_METADATA_DIRECTORIES } from "../config";
@@ -134,7 +134,7 @@ function globClassEnd(segment: string, open: number): number {
 }
 
 /** Converts one shell glob segment into an anchored regular expression. */
-function globSegmentToRegExp(segment: string): RegExp {
+function globSegmentToRegExp(segment: string, flags = "i"): RegExp {
 	let source = "";
 	for (let i = 0; i < segment.length; i++) {
 		const c = segment[i]!;
@@ -159,7 +159,7 @@ function globSegmentToRegExp(segment: string): RegExp {
 			i = close;
 		} else source += c.replace(/[.+(){}|^$\\]/g, "\\$&");
 	}
-	return new RegExp(`^${source}$`, "i");
+	return new RegExp(`^${source}$`, flags);
 }
 
 /** Whether the glob `segment` can expand to the VCS metadata directory `name`. */
@@ -189,7 +189,7 @@ function globSegmentMatchesEntry(segment: string, entry: string): boolean {
 		return false;
 	}
 	try {
-		return globSegmentToRegExp(segment).test(entry);
+		return globSegmentToRegExp(segment, "").test(entry);
 	} catch {
 		return true;
 	}
@@ -226,33 +226,81 @@ export function isRepositoryRoot(resolved: string): boolean {
 	return VCS_METADATA_DIRECTORIES.some((name) => existsSync(join(resolved, name)));
 }
 
-const MAX_GLOB_EXPANSIONS = 4096;
+const MAX_GLOB_DIRECTORIES = 4096;
+const MAX_GLOB_ENTRIES = 100_000;
 
-export function expandGlobDirectories(p: string, resolveCwd: string): string[] | null {
-	const expanded = expandTilde(p);
-	const { prefix, rest } = splitGlobPattern(expanded);
+interface GlobBudget {
+	directories: number;
+	entries: number;
+}
+
+function isDirectoryEntry(path: string, followSymlink: boolean): boolean {
+	try {
+		return (followSymlink ? statSync(path) : lstatSync(path)).isDirectory();
+	} catch {
+		return false;
+	}
+}
+
+function* matchingDirectories(
+	base: string,
+	segment: string,
+	followSymlinks: boolean,
+	budget: GlobBudget,
+): Generator<string> {
+	if (!hasGlobMagic(segment)) {
+		const path = join(base, segment);
+		if (isDirectoryEntry(path, followSymlinks)) yield path;
+		return;
+	}
+	let directory: Dir;
+	try {
+		directory = opendirSync(base);
+	} catch {
+		return;
+	}
+	try {
+		while (budget.entries > 0) {
+			const entry = directory.readSync();
+			if (entry === null) return;
+			budget.entries--;
+			if (!globSegmentMatchesEntry(segment, entry.name)) continue;
+			const path = join(base, entry.name);
+			if (entry.isDirectory() || (followSymlinks && entry.isSymbolicLink() && isDirectoryEntry(path, true))) yield path;
+		}
+	} finally {
+		directory.closeSync();
+	}
+}
+
+export function findGlobDirectory(
+	p: string,
+	resolveCwd: string,
+	canContain: (directory: string) => boolean,
+	matches: (directory: string) => boolean,
+): string | null {
+	const { prefix, rest } = splitGlobPattern(expandTilde(p));
 	const resolvedPrefix = resolvePath(prefix, resolveCwd);
-	if (resolvedPrefix === null) return null;
-	if (rest === "") return [resolvedPrefix];
-	let current = [resolvedPrefix];
-	for (const segment of rest.split("/")) {
-		if (segment === "" || segment === ".") continue;
-		const next: string[] = [];
-		for (const base of current) {
-			let entries: string[];
-			try {
-				entries = readdirSync(base);
-			} catch {
+	if (resolvedPrefix === null || !canContain(resolvedPrefix)) return null;
+	const segments = rest.split("/").filter((segment) => segment !== "" && segment !== ".");
+	const trailingSlash = rest.endsWith("/");
+	const budget: GlobBudget = { directories: MAX_GLOB_DIRECTORIES, entries: MAX_GLOB_ENTRIES };
+	const visit = (base: string, depth: number): string | null => {
+		const last = depth === segments.length - 1;
+		for (const path of matchingDirectories(base, segments[depth]!, !last || trailingSlash, budget)) {
+			if (!canContain(path)) continue;
+			if (budget.directories <= 0) return null;
+			budget.directories--;
+			if (last) {
+				if (matches(path)) return path;
 				continue;
 			}
-			for (const entry of entries) {
-				if (globSegmentMatchesEntry(segment, entry)) next.push(join(base, entry));
-			}
+			const found = visit(path, depth + 1);
+			if (found !== null) return found;
 		}
-		if (next.length > MAX_GLOB_EXPANSIONS) return null;
-		current = next;
-	}
-	return current;
+		return null;
+	};
+	return segments.length === 0 ? null : visit(resolvedPrefix, 0);
 }
 
 function checkGlobBoundary(

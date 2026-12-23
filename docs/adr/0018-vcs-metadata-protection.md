@@ -55,10 +55,25 @@ handling (readable, not writable; see
   expansion is a repository root (`rm -rf packages/*`, `rm -rf packages/s*`,
   `unlink packages/*`), without a dot-file rule change: `*` still does not match
   `.git` itself, and `rm -rf dist/*`, `rm -rf packages/plain/*` stay allowed.
-  The expansion stops at 4096 paths and blocks as unverifiable beyond that, and
-  intermediate directories of the expansion are not checked, so
+  Intermediate directories of the expansion are not checked, so
   `rm -rf packages/*/node_modules` is allowed. `cp x .`, `mv a/b .`,
   `chmod -R u+w .`, `touch .` and `tar -C .` are not deletions and stay allowed.
+- **What a glob match counts.** Only directories can be repository roots, so
+  plain files are ignored. Wildcard segments match case-sensitively, as the shell
+  does by default; the VCS names themselves stay case-insensitive. Nothing is
+  expanded outside the working directory, except on the way down to it from an
+  ancestor.
+- **Symlinks matched by a glob.** `rm` and `unlink` remove a matched link, not
+  its target, so `rm -rf node_modules/*` after `npm link` is allowed. A link in
+  an intermediate segment is followed (`links/*/sub`). A trailing slash
+  (`links/*/`) is treated as following the link, so a link to a repository is
+  blocked. This is a cautious choice; the behaviour of `rm` for this form was not
+  tested. A literal operand (`rm -rf node_modules/mylib`) is unchanged.
+- **Expansion bound.** One operand reads at most 100000 directory entries
+  (`MAX_GLOB_ENTRIES`) and examines at most 4096 matching directories
+  (`MAX_GLOB_DIRECTORIES`). Repository roots found within the bound are blocked.
+  When the bound is reached the rest is not examined and the command is allowed:
+  blocking it would stop ordinary clean-ups of large folders.
 - **`find ... -delete` start paths.** When the expression contains no test that
   restricts the matches by name or path (`-name`, `-iname`, `-path`, `-ipath`,
   `-wholename`, `-regex`, `-iregex`), the repository-root rule applies to every
@@ -95,6 +110,18 @@ handling (readable, not writable; see
   `cp`, redirects, `tee`, `chmod`, `truncate`, `dd` and the file tools are no
   longer covered while the workdir guard is off.
 - Symlinks are not resolved: a link pointing to `.git` is not recognized.
+- A repository root beyond the expansion bound is not detected.
+- `find` start paths with globs or braces are not expanded for the
+  repository-root rule: `find packages/* -delete`, `find packages/s* -delete` and
+  `find packages/{sub,plain} -delete` are allowed.
+- A brace list without a glob is not expanded for the repository-root rule:
+  `rm -rf packages/{sub,plain}` is allowed.
+- Negated name or path tests count as restricting, so
+  `find . -not -name x -delete` and `find . ! -name x -delete` are allowed in a
+  repository root although they reach `.git`.
+- Quoting is not known at this stage, so a quoted or escaped glob
+  (`rm -rf "packages/*"`) is expanded like an unquoted one and can be blocked
+  although the shell would treat it literally.
 - `cp .git/hooks/x hooks/x` stays allowed: `cp` treats only its last operand as a
   write target, and the `.git` source is a read.
 - Deleting `packages` when only `packages/sub` is a repository is not detected
