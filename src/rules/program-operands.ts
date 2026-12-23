@@ -642,7 +642,7 @@ function readPathJoinArguments(program: string, open: number, language: "js" | "
 	let depth = 0;
 	for (let index = start; index < program.length; index++) {
 		budget.remaining--;
-		if (budget.remaining <= 0) return null;
+		if (budget.remaining <= 0) break;
 		const character = program[index]!;
 		if (character === "'" || character === '"' || (language === "js" && character === "`")) {
 			const end = skipProgramString(program, index, language);
@@ -881,7 +881,7 @@ export function joinedProgramOutsideRoot(program: string, language: "js" | "pyth
 	for (let match = calls.exec(scanned); match !== null; match = calls.exec(scanned)) {
 		const open = match.index + match[0].length - 1;
 		const ranges = readPathJoinArguments(program, open, language, budget);
-		if (budget.remaining <= 0) return null;
+		if (budget.remaining <= 0) break;
 		if (ranges === null || ranges.filter((range) => program.slice(range.start, range.end).trim() !== "").length < 2) continue;
 		for (const range of ranges) {
 			const root = wholeRootArgument(program, scanned, range, language);
