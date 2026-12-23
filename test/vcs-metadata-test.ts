@@ -2,7 +2,7 @@ import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { checkCommand } from "../src/checker";
 import { checkCommandWorkdir, checkToolInputWorkdir } from "../src/rules/workdir-guard";
-import { type CheckCase, check, finishTest, makeProject, runCheckCases } from "./helpers";
+import { type CheckCase, check, finishTest, hasLinearScaling, makeProject, runCheckCases } from "./helpers";
 
 /** Real project directory: a repository root with a nested repository in `packages/sub`. */
 const CWD = makeProject();
@@ -42,6 +42,39 @@ const blockedByBothGates: string[] = [
 	"rm -rf .git/*",
 	"rm -rf */.git",
 	"unlink packages/sub/.git/HEAD",
+	"rm -rf >/dev/null .git",
+	"rm -rf 2>/dev/null .git",
+	"rm -rf 2>&1 .git",
+	"rm -rf &>/dev/null .git",
+	"rm -rf 1>/dev/null .git",
+	"rm -rf 2>>/dev/null .git",
+	"rm -rf 2>/dev/null /etc",
+	"rm -rf 1>/dev/null /etc",
+	"rmdir 2>/dev/null .git",
+	"unlink 2>/dev/null .git/index",
+	"shred 2>/dev/null .git/config",
+	"rm -rf > logs/$(date +%F).log .git",
+	"rm -rf >> logs/$(date +%F).log .git",
+	"rm -rf 2> logs/$(date +%F).log .git",
+	"rm -rf &> logs/$(date +%F).log .git",
+	"rm -rf > a$(x)b .git",
+	"rm -rf > $(x)b .git",
+	"rm -rf > \"$D\"/$(x).log .git",
+	"rm -rf > \"pre\"$(x)\"post\" .git",
+	"rm -rf > `date +%F`.log .git",
+	"rm -rf > a$(x)b > c$(y)d .git",
+	"rm -rf \">\" .git",
+	"rm -rf '>' .git",
+	"rm -rf \\> .git",
+	"rm -rf \"<\" .git",
+	"rm -rf \\< .git",
+	"rm -rf 2>/dev/null \">\" .git",
+	"rm -rf > $(x)_$VAR.log .git",
+	"rm -rf > $(x)/file .git",
+	"rm -rf > $(x)$(y).log .git",
+	"rm -rf > $(x)-$(y).log .git",
+	"rm -rf > `date +%F`_$VAR.log .git",
+	"rm -rf > `date +%F`.log .git",
 ];
 
 /** Deletion-only rules: the repository root and `find -delete` are not seen as writes by the workdir guard. */
@@ -110,6 +143,24 @@ const blockedByWorkdirGuard: string[] = [
 const allowedByBothGates: string[] = [
 	"rm -rf node_modules",
 	"rm -rf dist",
+	"rm -rf dist 2>/dev/null",
+	"rm -rf 2>/dev/null dist",
+	"rm -rf >/dev/null dist",
+	"rm -rf 2>>/dev/null dist",
+	"rm -rf dist >/dev/null 2>&1; ls .git",
+	"rm -rf > a$(x)b dist",
+	"rm -rf > a$(x)b; echo hi",
+	"rm -rf > $(x)_$VAR.log dist",
+	"rm -rf > $(x)$(y).log dist",
+	"rm -rf > $(x)-$(y).log dist",
+	"rm -rf > `date +%F`_$VAR.log dist",
+	"rm -rf > `date +%F`.log dist",
+	"rm -rf dist > $(x)_$VAR.log",
+	"rm -rf dist > `date +%F`.log",
+	"find dist -exec rm -f dist/x \\;\ncat .git/HEAD",
+	"find . \\( -name rm -o -name mv \\) -not -path './.git/*'",
+	"rm -rf \">\" dist",
+	"rm -rf \\> dist",
 	"rm .gitignore",
 	"rm foo.git",
 	"rm foo.GIT",
@@ -287,6 +338,15 @@ for (const [command, expected] of linkedCases) {
 }
 check("glob reaching the working directory from above", checkCommand(`rm -rf ${LINKED}/a*`, join(LINKED, "app"), 0, join(LINKED, "app")).dangerous, false);
 check("glob matching the repository working directory", checkCommand(`rm -rf ${LINKED.slice(0, -1)}*`, LINKED, 0, LINKED).dangerous, true);
+{
+	let dangerous = false;
+	const linear = hasLinearScaling((size) => {
+		const command = Array.from({ length: size }, () => "rm -f a.txt 2>/dev/null").join("\n");
+		dangerous ||= checkCommand(command, CWD, 0, CWD).dangerous;
+		dangerous ||= checkCommandWorkdir(command, CWD).dangerous;
+	}, 400, 1600);
+	check("redirect operand scan scales linearly", linear && !dangerous, true);
+}
 
 rmSync(LINKED, { recursive: true, force: true });
 rmSync(CWD, { recursive: true, force: true });

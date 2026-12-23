@@ -3,7 +3,7 @@
 - Status: accepted
 - Date: 2026-12-05
 - Author: Giuseppe Trisciuoglio
-- Issue: [#79](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/79)
+- Issue: [#79](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/79), [#181](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/181)
 
 ## Context
 
@@ -92,6 +92,33 @@ handling (readable, not writable; see
   checked as a path too. `dd of=<path>` is checked on the value after `of=`
   (previously the whole `of=...` word was resolved as a relative file name),
   with `"redirect"` access so that `of=/dev/null` stays a valid discard sink.
+- **Redirects do not hide deletion operands.** `checkPathSensitive` and the
+  workdir guard's write-target scan skip a redirect and its target instead of
+  ending the operand scan at the first shell operator, using the shared
+  `argumentsAroundRedirections` helper in `src/rules/args.ts` that the git
+  guards use too. Operands after a redirect are checked like the ones before
+  it, so `rm -rf >/dev/null .git`, `rm -rf 2>/dev/null .git`,
+  `rm -rf 2>&1 .git`, `rm -rf &>/dev/null .git`, `rm -rf 2>/dev/null /etc`
+  and `rm -rf 1>/dev/null /etc` are blocked, while the redirect target itself
+  is not an operand and `rm -rf dist 2>/dev/null`, `rm -rf 2>/dev/null dist`
+  and `rm -rf dist >/dev/null 2>&1; ls .git` stay allowed. The whole target
+  word is skipped in any order, including text before and after substitutions,
+  variables, backticks and quoted pieces (`logs/$(date +%F).log`,
+  `$(x)/file`, `$(x)$(y).log`, `$(x)-$(y).log`, `"$D"/$(x).log`), also when a
+  leading substitution is followed by more text, after `>>`, `2>` and `&>` and
+  with several redirects; descriptors and chained redirection operators (`2>>`,
+  `2>&1`, `&>`, here-strings and process substitutions) are skipped with their
+  targets. The source word scan is cached per token list (`WeakMap`), so long
+  redirect-heavy command lines scale linearly (timing test in
+  `test/vcs-metadata-test.ts`). A quoted or escaped redirect operator is an
+  operand, not a redirect (`rm -rf ">" .git`, `rm -rf \> .git`), while quoted or
+  escaped `;`, `|`, `&`, `(` and `)` still end the scan as before (`find dist
+  -exec rm -f dist/x \;` followed by `cat .git/HEAD`, and grouped `find`
+  expressions keep their previous verdicts).
+  Other guards that still stop
+  at the first shell operator (git stash/reflog/remote/worktree subcommand
+  checks, `crontab`, `systemctl`/`init`, registry and cloud CLIs, AWS, non-git
+  VCS CLIs and `gh` subcommands) are unchanged and keep their previous verdicts.
 - **Reason.** The block names the path and states that VCS metadata directories
   are read-only for the agent because deleting or altering them loses repository
   history.

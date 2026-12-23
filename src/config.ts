@@ -207,9 +207,9 @@ function terraformLikePaths(stateEffect: string, workspaceEffect: string, destro
 }
 
 const FLY_PATHS: readonly CloudSubcommandPath[] = [
-	{ stages: [new Set(["apps"]), DESTROY], effect: "destroys the Fly.io app and its machines" },
-	{ stages: [new Set(["machine"]), DESTROY], effect: "destroys a Fly.io machine" },
-	{ stages: [new Set(["volumes"]), DESTROY], effect: "destroys a Fly.io volume and its data" },
+	{ stages: [new Set(["apps", "app"]), new Set(["destroy", "delete", "remove", "rm"])], effect: "destroys the Fly.io app and its machines" },
+	{ stages: [new Set(["machine", "machines", "m"]), new Set(["destroy", "remove", "rm"])], effect: "destroys a Fly.io machine" },
+	{ stages: [new Set(["volumes", "volume", "vol", "v"]), new Set(["destroy", "delete", "rm"])], effect: "destroys a Fly.io volume and its data" },
 ];
 
 export const CLOUD_RULES: ReadonlyMap<string, CloudRule> = new Map<string, CloudRule>([
@@ -733,6 +733,9 @@ export interface SqlClientLauncher {
 	readonly valueOptions: ReadonlySet<string>;
 	readonly flags: ReadonlySet<string>;
 	readonly commandAfterDoubleDash?: boolean;
+	readonly operandReplacingOptions?: ReadonlySet<string>;
+	readonly assignments?: boolean;
+	readonly unknownOptions?: "branch" | "stop";
 }
 
 function optionSet(...lists: readonly string[]): ReadonlySet<string> {
@@ -766,12 +769,25 @@ function containerLauncher(
 	return { subcommands, operands: 1, valueOptions: optionSet(...values), flags: optionSet(...flags) };
 }
 
+function podmanExecLauncher(subcommands: readonly string[]): SqlClientLauncher {
+	return {
+		...containerLauncher(
+			subcommands,
+			[PODMAN_GLOBAL_VALUES, EXEC_VALUES],
+			[PODMAN_GLOBAL_FLAGS, EXEC_FLAGS, "-l --latest"],
+		),
+		operandReplacingOptions: optionSet("-l --latest"),
+	};
+}
+
 export const SQL_CLIENT_LAUNCHERS: ReadonlyMap<string, readonly SqlClientLauncher[]> = new Map<string, readonly SqlClientLauncher[]>([
 	[
 		"docker",
 		[
 			containerLauncher(["exec"], [DOCKER_GLOBAL_VALUES, EXEC_VALUES], [DOCKER_GLOBAL_FLAGS, EXEC_FLAGS]),
+			containerLauncher(["container", "exec"], [DOCKER_GLOBAL_VALUES, EXEC_VALUES], [DOCKER_GLOBAL_FLAGS, EXEC_FLAGS]),
 			containerLauncher(["run"], [DOCKER_GLOBAL_VALUES, RUN_VALUES], [DOCKER_GLOBAL_FLAGS, RUN_FLAGS]),
+			containerLauncher(["container", "run"], [DOCKER_GLOBAL_VALUES, RUN_VALUES], [DOCKER_GLOBAL_FLAGS, RUN_FLAGS]),
 			containerLauncher(
 				["compose", "exec"],
 				[DOCKER_GLOBAL_VALUES, COMPOSE_GLOBAL_VALUES, COMPOSE_EXEC_VALUES],
@@ -802,8 +818,10 @@ export const SQL_CLIENT_LAUNCHERS: ReadonlyMap<string, readonly SqlClientLaunche
 	[
 		"podman",
 		[
-			containerLauncher(["exec"], [PODMAN_GLOBAL_VALUES, EXEC_VALUES], [PODMAN_GLOBAL_FLAGS, EXEC_FLAGS]),
+			podmanExecLauncher(["exec"]),
+			podmanExecLauncher(["container", "exec"]),
 			containerLauncher(["run"], [PODMAN_GLOBAL_VALUES, RUN_VALUES, "--pod"], [PODMAN_GLOBAL_FLAGS, RUN_FLAGS]),
+			containerLauncher(["container", "run"], [PODMAN_GLOBAL_VALUES, RUN_VALUES, "--pod"], [PODMAN_GLOBAL_FLAGS, RUN_FLAGS]),
 		],
 	],
 	[
