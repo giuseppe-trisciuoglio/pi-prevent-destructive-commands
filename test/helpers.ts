@@ -223,10 +223,14 @@ export function hasLinearScaling(run: (size: number) => unknown, smallSize: numb
 	for (let attempt = 0; attempt < TIMING_RUNS; attempt++) {
 		const smallStarted = performance.now();
 		run(smallSize);
-		smallMs = Math.min(smallMs, performance.now() - smallStarted);
+		const smallElapsed = performance.now() - smallStarted;
+		if (smallElapsed > TIMING_ABSOLUTE_LIMIT_MS) return false;
+		smallMs = Math.min(smallMs, smallElapsed);
 		const largeStarted = performance.now();
 		run(largeSize);
-		largeMs = Math.min(largeMs, performance.now() - largeStarted);
+		const largeElapsed = performance.now() - largeStarted;
+		if (largeElapsed > TIMING_ABSOLUTE_LIMIT_MS) return false;
+		largeMs = Math.min(largeMs, largeElapsed);
 	}
 	return scalingIsLinear(smallSize, largeSize, smallMs, largeMs);
 }
@@ -241,10 +245,14 @@ export async function hasLinearScalingAsync(
 	for (let attempt = 0; attempt < TIMING_RUNS; attempt++) {
 		const smallStarted = performance.now();
 		await run(smallSize);
-		smallMs = Math.min(smallMs, performance.now() - smallStarted);
+		const smallElapsed = performance.now() - smallStarted;
+		if (smallElapsed > TIMING_ABSOLUTE_LIMIT_MS) return false;
+		smallMs = Math.min(smallMs, smallElapsed);
 		const largeStarted = performance.now();
 		await run(largeSize);
-		largeMs = Math.min(largeMs, performance.now() - largeStarted);
+		const largeElapsed = performance.now() - largeStarted;
+		if (largeElapsed > TIMING_ABSOLUTE_LIMIT_MS) return false;
+		largeMs = Math.min(largeMs, largeElapsed);
 	}
 	return scalingIsLinear(smallSize, largeSize, smallMs, largeMs);
 }

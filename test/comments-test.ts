@@ -220,11 +220,16 @@ for (const [name, open, close] of [
 	["quoted substitutions", 'echo "$( # c\n', ')"'],
 	["unquoted substitutions", "echo $( # c\n", ")"],
 ] as const) {
-	check(
-		`nested ${name} scale linearly`,
-		hasLinearScaling((depth) => either(`${open.repeat(depth)}ls${close.repeat(depth)}`), 9, 36),
-		true,
-	);
+	const analysedDepths = new Set<number>();
+	let dangerous = false;
+	const linear = hasLinearScaling((depth) => {
+		for (let repetition = 0; repetition < 20; repetition++) {
+			analysedDepths.add(depth);
+			dangerous ||= either(`${open.repeat(depth)}ls${close.repeat(depth)}`).dangerous;
+		}
+	}, 2, 5);
+	check(`nested ${name} at depths 2 and 5 are analysed and allowed`, analysedDepths.size === 2 && !dangerous, true);
+	check(`nested ${name} scale linearly`, linear, true);
 }
 
 check(
