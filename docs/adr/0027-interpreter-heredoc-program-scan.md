@@ -158,7 +158,9 @@ another script. `<<-` with a quoted or unquoted delimiter is accepted like
 
 The data-heredoc line is read twice. The reading without redirect support runs
 first; only when it refuses the line is the second reading tried, and when that
-also refuses, the previous verdict stands. The second reading accepts
+also refuses, the previous verdict stands. When the second reading accepts a
+line that runs the written script, the direct-join check (ADR 0036) applies to
+it, so such a line can be blocked although the previous verdict allowed it. The second reading accepts
 descriptor duplication `2>&1`, discard to `/dev/null` (`2>/dev/null`,
 `2>>/dev/null`) on any command, and `>`/`>>` to a static file on commands
 naming a shell or interpreter and on a `tee` receiving the heredoc, before,
