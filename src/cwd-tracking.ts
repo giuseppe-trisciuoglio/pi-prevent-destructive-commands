@@ -61,13 +61,7 @@ export function controlOperatorAfter(tokens: readonly string[], index: number): 
 	return null;
 }
 
-/** Words that may precede a command name without being the command themselves. */
-const COMMAND_PREFIX_WORDS: ReadonlySet<string> = new Set([
-	...WRAPPER_COMMANDS,
-	"builtin",
-	"command",
-	"eval",
-	"exec",
+export const SHELL_COMMAND_KEYWORDS: ReadonlySet<string> = new Set([
 	"then",
 	"do",
 	"else",
@@ -77,6 +71,16 @@ const COMMAND_PREFIX_WORDS: ReadonlySet<string> = new Set([
 	"until",
 	"{",
 	"!",
+]);
+
+/** Words that may precede a command name without being the command themselves. */
+const COMMAND_PREFIX_WORDS: ReadonlySet<string> = new Set([
+	...WRAPPER_COMMANDS,
+	...SHELL_COMMAND_KEYWORDS,
+	"builtin",
+	"command",
+	"eval",
+	"exec",
 ]);
 
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
