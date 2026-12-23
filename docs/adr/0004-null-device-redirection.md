@@ -46,18 +46,16 @@ command (`rm -o /dev/null`, `cp -o ./file /dev/null` stay blocked), and output
 options pointing anywhere else (`curl -o /etc/passwd`, `curl -o /dev/stdout`)
 remain blocked.
 
-The exact normalized path `/dev/null` is also allowed as a positional read
-operand when the command word of its simple command is `grep`, `egrep`,
-`fgrep`, `cat`, `diff`, `cmp`, `wc`, `head` or `tail`. Command-head detection
-reuses the existing wrapper, nested-shell, `xargs` and `find -exec` analysis.
-Quoted and quote-joined operands are checked as whole shell words. A following
-word is considered positional only after a known flag or an option with an
-attached value; separate option arguments and options whose arity is unknown
-keep their previous verdict.
+The exact normalized path `/dev/null` is also allowed as a read operand when
+the command word of its simple command is `grep`, `egrep`, `fgrep`, `cat`,
+`diff`, `cmp`, `wc`, `head` or `tail`. Command-head detection reuses the
+existing wrapper, nested-shell, `xargs` and `find -exec` analysis. Quoted and
+quote-joined operands are checked as whole shell words. Separate option
+arguments classified with read access, such as `grep -f /dev/null`, receive
+the same exception.
 
-The null-device exception does not apply to unlisted commands, option
-arguments, file-tool reads or writes, ordinary write commands, or destructive
-commands. Other paths under `/dev` remain blocked, and another outside operand
+The null-device exception does not apply to unlisted commands, file-tool reads
+or writes, ordinary write commands, or destructive commands. Other paths under `/dev` remain blocked, and another outside operand
 in the same command remains blocked. Redirecting into an installed skills
 directory remains blocked because the redirect is still a write operation for
 that location.
@@ -73,8 +71,8 @@ exception and keeps the existing read, write, and skill protections.
 - Output options that discard downloads or build output (`curl -o /dev/null`,
   `wget -O /dev/null`) work without disabling the workdir guard.
 - Selected reading commands can consume an empty input without disabling the
-  workdir guard, while unlisted commands and non-positional option arguments
-  keep their previous behavior.
+  workdir guard, including through separate read-option values, while unlisted
+  commands keep their previous behavior.
 - Direct file-tool access, writes and destructive access to `/dev/null` remain
   blocked.
 - Other special devices remain outside the exception and are blocked.
