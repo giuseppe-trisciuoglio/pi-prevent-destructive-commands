@@ -138,9 +138,9 @@ handling (readable, not writable; see
   redirect-heavy command lines scale linearly (timing test in
   `test/vcs-metadata-test.ts`). A quoted or escaped redirect operator is an
   operand, not a redirect (`rm -rf ">" .git`, `rm -rf \> .git`), while quoted or
-  escaped `;`, `|` and `&` still end the deletion operand scan as before
-  (`find dist -exec rm -f dist/x \;` followed by `cat .git/HEAD`). Parentheses
-  in the separate write-operand scan follow the `find` grouping rule below.
+  escaped `;`, `|`, `&`, `(` and `)` still end the deletion operand scan as before
+  (`find dist -exec rm -f dist/x \;` followed by `cat .git/HEAD`). The separate
+  write-operand scan follows the `find` grouping rule below.
   Other guards that still stop
   at the first shell operator (git stash/reflog/remote/worktree subcommand
   checks, `crontab`, `systemctl`/`init`, registry and cloud CLIs, AWS, non-git
@@ -153,8 +153,8 @@ handling (readable, not writable; see
   is not consumed as its directory. `patch --dry-run` adds no reject-file write.
   An escaped or quoted `;` terminating one action no longer ends the write scan:
   each later `-exec`, `-execdir`, `-ok` and `-okdir` action in the same `find`
-  command is visited. Escaped or quoted parentheses before the first action are
-  kept as expression grouping rather than mistaken for a command boundary;
+  command is visited. Escaped or quoted parentheses, before or after an
+  action, are kept as expression grouping rather than mistaken for a command boundary;
   a real subshell still ends the scan. These checks add a block only when read
   access is allowed but write access is not, leaving unresolved operands and
   existing verdicts intact.
