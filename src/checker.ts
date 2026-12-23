@@ -43,6 +43,7 @@ import {
 	VCS_DESTRUCTIVE_SUBCOMMANDS,
 	WRAPPER_COMMANDS,
 } from "./config";
+import { wordExpansionsEnd } from "./rules/args";
 import { checkAws } from "./rules/aws";
 import { checkRedisCli, checkSqlClient, checkSqlHeredocBody } from "./rules/data-store";
 import { checkDocker, checkDockerCompose } from "./rules/docker";
@@ -67,7 +68,7 @@ import {
 } from "./rules/system";
 import { type CheckResult, SAFE, block } from "./rules/types";
 import { COMMAND_SEPARATORS } from "./token-segments";
-import { isGluedToPrevious, isShellOperator, sliceTokens } from "./tokenizer";
+import { isShellOperator, sliceTokens } from "./tokenizer";
 
 export type { CheckResult };
 
@@ -105,38 +106,6 @@ const XARGS_REPLACEMENT_LONG_OPTIONS: ReadonlySet<string> = new Set([
 	"--max-replace-args",
 ]);
 
-function skipExpansion(tokens: string[], index: number): number {
-	if (index + 1 >= tokens.length) return index + 1;
-	const inner = tokens[index + 1]!;
-	const head = tokens[index]!;
-	const gluedHead = head.endsWith("$") || head === "<" || head === ">";
-	if (!gluedHead) return index + 1;
-	if (inner !== "(" && inner !== "<" && inner !== ">") return index + 1;
-	if (!isShellOperator(tokens, index + 1)) return index + 1;
-	let depth = 0;
-	let cursor = index + 1;
-	while (cursor < tokens.length) {
-		const token = tokens[cursor]!;
-		if (isShellOperator(tokens, cursor) && (token === "(" || token === "<" || token === ">")) depth++;
-		else if (isShellOperator(tokens, cursor) && token === ")") {
-			depth--;
-			cursor++;
-			if (depth === 0) return cursor;
-			continue;
-		}
-		cursor++;
-	}
-	return cursor;
-}
-
-function skipWordExpansions(tokens: string[], index: number): number {
-	let end = skipExpansion(tokens, index);
-	while (end < tokens.length && isGluedToPrevious(tokens, end)) {
-		end = skipExpansion(tokens, end);
-	}
-	return end;
-}
-
 function xargsDelegateGitArgs(tokens: string[], delegationIndex: number): DelegatedGitArgs {
 	const base = delegationIndex + 1;
 	let cursor = base;
@@ -150,7 +119,7 @@ function xargsDelegateGitArgs(tokens: string[], delegationIndex: number): Delega
 			continue;
 		}
 		if (!optionsEnded && token.startsWith("--")) {
-			const afterWord = skipWordExpansions(tokens, cursor);
+			const afterWord = wordExpansionsEnd(tokens, cursor);
 			if (afterWord !== cursor + 1) {
 				const name = token.slice(0, token.indexOf("=") === -1 ? undefined : token.indexOf("="));
 				if (XARGS_REPLACEMENT_LONG_OPTIONS.has(name)) appends = false;
@@ -164,13 +133,13 @@ function xargsDelegateGitArgs(tokens: string[], delegationIndex: number): Delega
 			const valueIndex = step === 2 ? cursor + 1 : -1;
 			cursor += step;
 			if (valueIndex >= 0 && valueIndex < tokens.length) {
-				const valueEnd = skipWordExpansions(tokens, valueIndex);
+				const valueEnd = wordExpansionsEnd(tokens, valueIndex);
 				if (valueEnd > cursor) cursor = valueEnd;
 			}
 			continue;
 		}
 		if (!optionsEnded && token.startsWith("-") && token !== "-") {
-			const glued = skipWordExpansions(tokens, cursor) !== cursor + 1 && token.endsWith("$");
+			const glued = wordExpansionsEnd(tokens, cursor) !== cursor + 1 && token.endsWith("$");
 			let consumesNext = false;
 			for (let index = 1; index < token.length; index++) {
 				const flag = token[index]!;
@@ -181,13 +150,13 @@ function xargsDelegateGitArgs(tokens: string[], delegationIndex: number): Delega
 				}
 			}
 			if (glued) {
-				cursor = skipWordExpansions(tokens, cursor);
+				cursor = wordExpansionsEnd(tokens, cursor);
 				continue;
 			}
 			const valueIndex = consumesNext ? cursor + 1 : -1;
 			cursor += consumesNext ? 2 : 1;
 			if (valueIndex >= 0 && valueIndex < tokens.length) {
-				const valueEnd = skipWordExpansions(tokens, valueIndex);
+				const valueEnd = wordExpansionsEnd(tokens, valueIndex);
 				if (valueEnd > cursor) cursor = valueEnd;
 			}
 			continue;

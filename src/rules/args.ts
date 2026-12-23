@@ -4,7 +4,7 @@
  */
 
 import { SHELL_OPERATORS } from "../config";
-import { isAttachedValue, isEscapedOrQuotedOperator, isGluedToPrevious, tokenSource } from "../tokenizer";
+import { isAttachedValue, isEscapedOrQuotedOperator, isGluedToPrevious, isShellOperator, tokenSource } from "../tokenizer";
 import { scanShellWords, type ShellScan } from "./shell-words";
 
 const REDIRECTIONS: ReadonlySet<string> = new Set([">", "<", ">>", "<<", "2>", "2>>"]);
@@ -14,6 +14,36 @@ function isRedirectionContinuation(tokens: readonly string[], index: number): bo
 	const token = tokens[index];
 	if (token === undefined || isEscapedOrQuotedOperator(tokens, index)) return false;
 	return token === "&" || token === "|" || REDIRECTIONS.has(token);
+}
+
+export function expansionEnd(tokens: readonly string[], headIndex: number): number {
+	const head = tokens[headIndex]!;
+	const gluedHead = head.endsWith("$") || head === "<" || head === ">";
+	if (!gluedHead || headIndex + 1 >= tokens.length) return headIndex + 1;
+	const inner = tokens[headIndex + 1]!;
+	if (!isShellOperator(tokens, headIndex + 1) || (inner !== "(" && inner !== "<" && inner !== ">")) return headIndex + 1;
+	let depth = 0;
+	let cursor = headIndex + 1;
+	while (cursor < tokens.length) {
+		const token = tokens[cursor]!;
+		if (isShellOperator(tokens, cursor) && (token === "(" || token === "<" || token === ">")) depth++;
+		else if (isShellOperator(tokens, cursor) && token === ")") {
+			depth--;
+			cursor++;
+			if (depth === 0) return cursor;
+			continue;
+		}
+		cursor++;
+	}
+	return cursor;
+}
+
+export function wordExpansionsEnd(tokens: readonly string[], index: number): number {
+	let end = expansionEnd(tokens, index);
+	while (end < tokens.length && isGluedToPrevious(tokens, end)) {
+		end = expansionEnd(tokens, end);
+	}
+	return end;
 }
 
 function skipBalancedParentheses(tokens: readonly string[], openIndex: number): number {

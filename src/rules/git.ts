@@ -5,7 +5,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { SHELL_OPERATORS } from "../config";
 import { isGluedToPrevious, isShellOperator, tokenSource } from "../tokenizer";
-import { argumentIndicesAroundRedirections, argumentsAroundRedirections } from "./args";
+import { argumentsAroundRedirections, expansionEnd } from "./args";
 import { resolvePath } from "./path-utils";
 import { type ShellWord, scanShellWords } from "./shell-words";
 import { type CheckResult, SAFE, block } from "./types";
@@ -176,40 +176,24 @@ function ownArgumentsWithExpansions(tokens: string[], start: number): string[] {
 	let cursor = start;
 	while (cursor < tokens.length) {
 		const token = tokens[cursor]!;
+		if (isShellOperator(tokens, cursor) && (token === "<" || token === ">") && tokens[cursor + 1] === "(" && isShellOperator(tokens, cursor + 1)) {
+			cursor = expansionEnd(tokens, cursor);
+			continue;
+		}
 		if (REDIRECT_OPERATORS.has(token) && isShellOperator(tokens, cursor)) {
 			cursor++;
 			while (cursor < tokens.length && (tokens[cursor] === "&" || tokens[cursor] === "|" || REDIRECT_OPERATORS.has(tokens[cursor]!))) cursor++;
 			if (cursor < tokens.length) {
-				const targetEnd = argumentIndicesAroundRedirections(tokens, cursor)[0];
-				void targetEnd;
 				let target = cursor;
 				while (target + 1 < tokens.length && isGluedToPrevious(tokens, target + 1)) target++;
 				cursor = target + 1;
 			}
 			continue;
 		}
-		if (isShellOperator(tokens, cursor) && (token === "(" || token === ")" || token === "<" || token === ">")) {
-			const previous = tokens[cursor - 1];
-			if (previous !== undefined && (previous === "$" || previous === "<" || previous === ">" || previous.endsWith("$") || previous.endsWith("<") || previous.endsWith(">"))) {
-				let depth = 0;
-				while (cursor < tokens.length) {
-					const inner = tokens[cursor]!;
-					if (isShellOperator(tokens, cursor) && (inner === "(" || inner === "<" || inner === ">")) depth++;
-					else if (isShellOperator(tokens, cursor) && inner === ")") {
-						depth--;
-						cursor++;
-						if (depth === 0) break;
-						continue;
-					}
-					cursor++;
-				}
-				continue;
-			}
-			break;
-		}
-		if (SHELL_OPERATORS.has(token)) break;
+		if (isShellOperator(tokens, cursor)) break;
 		out.push(token);
-		cursor++;
+		const expanded = expansionEnd(tokens, cursor);
+		cursor = expanded > cursor + 1 ? expanded : cursor + 1;
 	}
 	return out;
 }
@@ -252,7 +236,7 @@ function subcommandArguments(tokens: string[], subIndex: number): SubcommandArgu
 		return own.filter((token, k) => {
 			if (token === "") return false;
 			if (token.startsWith("\n") || token.startsWith("\r\n")) return false;
-			if (k > firstNewlineIndex && own.slice(0, firstNewlineIndex).includes("--")) return false;
+			if (firstNewlineIndex !== -1 && k > firstNewlineIndex && own.slice(0, firstNewlineIndex).includes("--")) return false;
 			if (token === "." && !hasNewline && isGluedToPrevious(tokens, subIndex + 1 + k)) return false;
 			return true;
 		});
