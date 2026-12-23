@@ -55,6 +55,12 @@ const uncertainOperators = new WeakSet<readonly string[]>();
 
 const redirectDescriptors = new WeakMap<readonly string[], Set<number>>();
 
+const expansionContinuations = new WeakMap<readonly string[], Map<number, number>>();
+
+export function expansionOpener(tokens: readonly string[], index: number): number | undefined {
+	return expansionContinuations.get(tokens)?.get(index);
+}
+
 const REDIRECT_DESCRIPTOR = /^(?:\d+|\{[A-Za-z_]\w*\})$/;
 
 export function isRedirectDescriptor(tokens: readonly string[], index: number): boolean {
@@ -133,6 +139,10 @@ export function tokenize(input: string): string[] {
 	escapedOrQuotedOperators.set(tokens, escapedOrQuoted);
 	const descriptors = new Set<number>();
 	redirectDescriptors.set(tokens, descriptors);
+	const continuations = new Map<number, number>();
+	expansionContinuations.set(tokens, continuations);
+	const openExpansions: string[] = [];
+	let expansionStart = 0;
 	let current = "";
 	let i = 0;
 	/** Whether the last pushed token ends exactly at `input[i]`. */
@@ -166,6 +176,19 @@ export function tokenize(input: string): string[] {
 		const start = i - current.length;
 		if (input.slice(start, i) !== current || !/^[\s;&|()]?$/.test(input[start - 1] ?? "")) return;
 		descriptors.add(tokens.length);
+	}
+
+	function trackExpansion(ch: string) {
+		const top = openExpansions[openExpansions.length - 1];
+		const opensBrace = ch === "{" && input[i - 1] === "$" && input[i - 2] !== "\\";
+		if ((ch === "`" && top === "`") || (ch === "}" && top === "}")) {
+			openExpansions.pop();
+			if (openExpansions.length > 0) return;
+			for (let k = expansionStart + 1; k <= tokens.length; k++) continuations.set(k, expansionStart);
+		} else if (ch === "`" || opensBrace) {
+			if (openExpansions.length === 0) expansionStart = tokens.length;
+			openExpansions.push(ch === "`" ? "`" : "}");
+		}
 	}
 
 	function readOperator(): boolean {
@@ -307,6 +330,7 @@ export function tokenize(input: string): string[] {
 
 		// Regular character
 		append(ch);
+		trackExpansion(ch);
 		i++;
 	}
 

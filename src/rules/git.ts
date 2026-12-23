@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { SHELL_OPERATORS } from "../config";
-import { isRedirectDescriptor } from "../tokenizer";
+import { expansionOpener, isGluedToPrevious, isRedirectDescriptor } from "../tokenizer";
 import { resolvePath } from "./path-utils";
 import { type CheckResult, SAFE, block } from "./types";
 
@@ -167,6 +167,22 @@ function ownArguments(rest: string[]): string[] {
 	return end === -1 ? rest : rest.slice(0, end);
 }
 
+function ownShellWords(tokens: string[], subIndex: number): { words: string[]; bare: string[] } {
+	const words: string[] = [];
+	const bare: string[] = [];
+	for (let k = subIndex + 1; k < tokens.length; k++) {
+		const token = tokens[k]!;
+		const expanded = (expansionOpener(tokens, k) ?? -1) > subIndex;
+		const continues = expanded || isGluedToPrevious(tokens, k);
+		if (!continues && SHELL_OPERATORS.has(token)) break;
+		if (isRedirectDescriptor(tokens, k)) continue;
+		if (!expanded) bare.push(token);
+		if (continues && words.length > 0) words[words.length - 1] += token;
+		else words.push(token);
+	}
+	return { words, bare };
+}
+
 const REDIRECTIONS: ReadonlySet<string> = new Set([">", "<", ">>", "<<", "2>", "2>>"]);
 
 function argumentsAroundRedirections(rest: string[]): string[] {
@@ -240,11 +256,11 @@ function takesNextAsValue(arg: string): boolean {
 	return arg.startsWith("-") && branch !== -1 && branch === arg.length - 1;
 }
 
-function checkoutRestoresPaths(args: string[]): boolean {
+function checkoutRestoresPaths({ words: args, bare }: ReturnType<typeof ownShellWords>): boolean {
 	if (args.some((a) => longOptionMatches(a, "--pathspec-from-file"))) return true;
 	const dashes = args.indexOf("--");
 	if (dashes !== -1) return dashes < args.length - 1;
-	if (args.includes(".")) return true;
+	if (bare.includes(".")) return true;
 	let positionals = 0;
 	for (let k = 0; k < args.length; k++) {
 		const arg = args[k]!;
@@ -258,7 +274,7 @@ function checkoutRestoresPaths(args: string[]): boolean {
 }
 
 /** Checks the destructive forms of stash, restore, checkout, reflog, prune and remote. */
-function checkLocalDataLoss(sub: string, args: string[]): CheckResult {
+function checkLocalDataLoss(sub: string, args: string[], shellWords: ReturnType<typeof ownShellWords>): CheckResult {
 	if (sub === "stash" && (args[0] === "drop" || args[0] === "clear")) {
 		return block(`git stash ${args[0]} permanently deletes stashed changes`);
 	}
@@ -267,7 +283,7 @@ function checkLocalDataLoss(sub: string, args: string[]): CheckResult {
 			"git restore without --staged overwrites working tree files and discards local changes (use --staged to unstage only)",
 		);
 	}
-	if (sub === "checkout" && checkoutRestoresPaths(args)) {
+	if (sub === "checkout" && checkoutRestoresPaths(shellWords)) {
 		return block("git checkout -- <path> / git checkout . overwrites working tree files and discards local changes");
 	}
 	if (sub === "reflog" && firstPositional(args) === "delete") {
@@ -309,7 +325,7 @@ export function checkGit(
 	}
 
 	const ownWords = ownArguments(rest).filter((_, k) => !isRedirectDescriptor(tokens, subIndex + 1 + k));
-	const own = checkLocalDataLoss(sub, ownWords);
+	const own = checkLocalDataLoss(sub, ownWords, ownShellWords(tokens, subIndex));
 	if (own.dangerous) return own;
 
 	const commandArgs = argumentsAroundRedirections(rest);
