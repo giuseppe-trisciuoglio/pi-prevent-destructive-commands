@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- System guard: `systemctl` power verbs (`reboot`, `poweroff`, `halt`, `kexec`, `soft-reboot`, `suspend`, `hibernate`, `hybrid-sleep`, `suspend-then-hibernate`) and `init` / `telinit` runlevels `0` and `6` are now blocked when run as commands, including behind `sudo` and with `systemctl` global options before the verb. Other `systemctl` verbs and unit names, other runlevels, and `npm init`, `git init` or `terraform init` stay allowed. The block reason now covers power-off, reboot and suspension. See issue #102.
 - An apostrophe inside nested quotes no longer hides the commands that follow: `echo "$(echo "it's")"; git reset --hard`, `msg="$(printf "it's %s" 5)"; docker compose down -v`, `x="${y:-"it's"}"; git reset --hard`, ``echo "`echo "it's"`"; git reset --hard`` and `gh pr comment 5 --body $'It doesn\'t work' && git reset --hard`
   are now blocked, also with `git push --force`, on one line and on several. Both command guards read the command a third time, replacing every complete `$'...'` and every complete double-quoted text
   that contains `$(...)`, or a `${...}` or a backtick with a double quote inside, with a neutral word; when the scanner cannot decide the reading is skipped, and only blocks are added.

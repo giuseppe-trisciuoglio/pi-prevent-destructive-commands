@@ -361,6 +361,18 @@ export const WRAPPER_COMMANDS: ReadonlySet<string> = new Set([
  */
 export const POWER_COMMANDS: ReadonlySet<string> = new Set(["shutdown", "reboot", "poweroff", "halt"]);
 
+export const SYSTEMCTL_POWER_VERBS: ReadonlySet<string> = new Set([
+	"reboot",
+	"poweroff",
+	"halt",
+	"kexec",
+	"soft-reboot",
+	"suspend",
+	"hibernate",
+	"hybrid-sleep",
+	"suspend-then-hibernate",
+]);
+
 /**
  * Commands that execute the first non-flag positional argument as a command,
  * given as a quoted string to be re-tokenized (e.g., `watch "rm foo"`).
