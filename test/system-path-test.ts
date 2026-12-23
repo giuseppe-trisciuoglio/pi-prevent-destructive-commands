@@ -89,6 +89,8 @@ const blocked = [
 	"watch -q 3 cp -t/etc a",
 	"watch --equexit 3 cp -t/etc a",
 	"watch -s dir cp -t/etc a",
+	"/usr/bin/p4 delete //depot/x.c",
+	"sudo -u bob /usr/bin/p4 obliterate -y //depot/x.c",
 ];
 
 const allowed = [
