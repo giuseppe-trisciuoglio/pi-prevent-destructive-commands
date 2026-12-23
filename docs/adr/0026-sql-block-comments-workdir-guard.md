@@ -36,7 +36,11 @@ The markers are not replaced when `/*` may be a real glob:
 
 When the text with replaced markers is blocked, the original text is analysed as
 if nothing had been replaced. The replacement can therefore only allow more, so
-a `/*` in a file pattern (`GLOB 'src/*/index.ts'`) is not newly blocked.
+a `/*` in a file pattern (`GLOB 'src/*/index.ts'`) is not newly blocked. As a
+separate check, a single-quoted absolute SQL string immediately after `*/` is
+resolved against the workdir even when it was glued to the preceding word in the
+original text. Only an outside path blocks; relative strings and absolute paths
+inside the workdir or a system temp directory keep their verdict.
 
 The inline SQL is found by the parser of the destructive-statement guard
 (`parseSqlInputs`). A SQL argument with a shell expansion, or written as several
@@ -51,7 +55,9 @@ a `/*` differently from the guard, which hid executed SQL from the scan.
 - `psql -c "/* x */ SELECT 1"`, `mysql -e "SELECT 1 /* note */"` and
   `sqlite3 app.db "/* c */ SELECT 1"` are allowed by the workdir guard.
 - Paths stay blocked wherever they are written, e.g.
-  `psql -c "/* c */ COPY t TO '/etc/x'"` and `sqlite3 app.db ".read /etc/x.sql"`.
+  `psql -c "/* c */ COPY t TO '/etc/x'"`,
+  `psql -c "COPY t FROM/* c */'/etc/passwd'"` and
+  `sqlite3 app.db ".read /etc/x.sql"`.
 - `psql -c "/* x */ DROP TABLE t"` stays blocked by the data-store guard.
 - SQL files and heredocs are unchanged: their content is not path-scanned.
 
