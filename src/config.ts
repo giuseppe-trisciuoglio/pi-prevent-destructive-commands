@@ -740,6 +740,9 @@ export interface SqlClientLauncher {
 	readonly valueOptions: ReadonlySet<string>;
 	readonly flags: ReadonlySet<string>;
 	readonly commandAfterDoubleDash?: boolean;
+	readonly operandReplacingOptions?: ReadonlySet<string>;
+	readonly assignments?: boolean;
+	readonly unknownOptions?: "branch" | "stop";
 }
 
 function optionSet(...lists: readonly string[]): ReadonlySet<string> {
@@ -773,12 +776,25 @@ function containerLauncher(
 	return { subcommands, operands: 1, valueOptions: optionSet(...values), flags: optionSet(...flags) };
 }
 
+function podmanExecLauncher(subcommands: readonly string[]): SqlClientLauncher {
+	return {
+		...containerLauncher(
+			subcommands,
+			[PODMAN_GLOBAL_VALUES, EXEC_VALUES],
+			[PODMAN_GLOBAL_FLAGS, EXEC_FLAGS, "-l --latest"],
+		),
+		operandReplacingOptions: optionSet("-l --latest"),
+	};
+}
+
 export const SQL_CLIENT_LAUNCHERS: ReadonlyMap<string, readonly SqlClientLauncher[]> = new Map<string, readonly SqlClientLauncher[]>([
 	[
 		"docker",
 		[
 			containerLauncher(["exec"], [DOCKER_GLOBAL_VALUES, EXEC_VALUES], [DOCKER_GLOBAL_FLAGS, EXEC_FLAGS]),
+			containerLauncher(["container", "exec"], [DOCKER_GLOBAL_VALUES, EXEC_VALUES], [DOCKER_GLOBAL_FLAGS, EXEC_FLAGS]),
 			containerLauncher(["run"], [DOCKER_GLOBAL_VALUES, RUN_VALUES], [DOCKER_GLOBAL_FLAGS, RUN_FLAGS]),
+			containerLauncher(["container", "run"], [DOCKER_GLOBAL_VALUES, RUN_VALUES], [DOCKER_GLOBAL_FLAGS, RUN_FLAGS]),
 			containerLauncher(
 				["compose", "exec"],
 				[DOCKER_GLOBAL_VALUES, COMPOSE_GLOBAL_VALUES, COMPOSE_EXEC_VALUES],
@@ -809,8 +825,10 @@ export const SQL_CLIENT_LAUNCHERS: ReadonlyMap<string, readonly SqlClientLaunche
 	[
 		"podman",
 		[
-			containerLauncher(["exec"], [PODMAN_GLOBAL_VALUES, EXEC_VALUES], [PODMAN_GLOBAL_FLAGS, EXEC_FLAGS]),
+			podmanExecLauncher(["exec"]),
+			podmanExecLauncher(["container", "exec"]),
 			containerLauncher(["run"], [PODMAN_GLOBAL_VALUES, RUN_VALUES, "--pod"], [PODMAN_GLOBAL_FLAGS, RUN_FLAGS]),
+			containerLauncher(["container", "run"], [PODMAN_GLOBAL_VALUES, RUN_VALUES, "--pod"], [PODMAN_GLOBAL_FLAGS, RUN_FLAGS]),
 		],
 	],
 	[
