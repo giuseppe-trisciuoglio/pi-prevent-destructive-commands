@@ -23,7 +23,7 @@ import {
 	sshTargets,
 } from "./network-remote-clients";
 import { isUnresolvable, shortClusterConsumesNext, shortClusterValue, splitLongOption } from "./remote-api";
-import { argumentIndicesAroundRedirections } from "./args";
+import { isRedirectionContinuation, skipRedirectionTarget, wordExpansionsEnd } from "./args";
 import { isEscapedOrQuotedOperator, tokenSource } from "../tokenizer";
 import { type CheckResult, SAFE, block } from "./types";
 
@@ -380,45 +380,89 @@ export function isCommandPosition(tokens: readonly string[], i: number): boolean
 	return true;
 }
 
-function substitutionWordEnd(tokens: readonly string[], dollar: number): number {
+function isProcessSubstitutionHead(tokens: readonly string[], j: number): boolean {
+	const token = tokens[j];
+	return (token === "<" || token === ">")
+		&& !isEscapedOrQuotedOperator(tokens, j)
+		&& tokens[j + 1] === "("
+		&& !isEscapedOrQuotedOperator(tokens, j + 1)
+		&& gluedToNext(tokens, j);
+}
+
+function isDescriptorBeforeRedirect(tokens: readonly string[], j: number): boolean {
+	return /^\d+$/.test(tokens[j] ?? "")
+		&& isRedirectOperator(tokens, j + 1)
+		&& gluedToNext(tokens, j);
+}
+
+function isInputRedirect(tokens: readonly string[], j: number): boolean {
+	const token = tokens[j];
+	return (token === "<" || token === "<<") && isRedirectOperator(tokens, j);
+}
+
+function previousArgumentIsOption(args: readonly string[]): boolean {
+	const previous = args[args.length - 1];
+	return previous !== undefined && previous.startsWith("-");
+}
+
+function skipRedirect(tokens: readonly string[], j: number): number {
+	let k = j + 1;
+	while (k < tokens.length && isRedirectionContinuation(tokens, k)) k++;
+	return skipRedirectionTarget(tokens, k);
+}
+
+function joinedWordEnd(tokens: readonly string[], index: number): number {
+	let end = wordExpansionsEnd(tokens, index);
+	while (end < tokens.length && gluedToPreviousBySource(tokens, end) && !(SHELL_OPERATORS.has(tokens[end]!) && !isEscapedOrQuotedOperator(tokens, end) && !isProcessSubstitutionHead(tokens, end))) {
+		end = wordExpansionsEnd(tokens, end);
+	}
+	return end;
+}
+
+function gluedToPreviousBySource(tokens: readonly string[], index: number): boolean {
 	const source = tokenSource(tokens);
-	const start = source?.starts[dollar];
-	if (source === undefined || start === undefined) return dollar;
-	const end = shellWordEnd(source.text, start);
-	let last = dollar;
-	while (last + 1 < tokens.length && source.starts[last + 1]! < end) last++;
-	return last;
+	const start = source?.starts[index];
+	const prev = source?.starts[index - 1];
+	return start !== undefined && prev !== undefined && prev + tokens[index - 1]!.length === start;
 }
 
 function clientArguments(tokens: readonly string[], start: number): string[] {
 	const args: string[] = [];
-	let from = start;
-	while (from < tokens.length) {
-		const indices = argumentIndicesAroundRedirections(tokens, from);
-		let stop = from;
-		for (const j of indices) {
-			const token = tokens[j]!;
-			stop = j + 1;
-			if (token === "1" && tokens[j + 1] === ">" && isRedirectOperator(tokens, j + 1)) continue;
-			if (token.endsWith("$") && tokens[j + 1] === "(" && !isEscapedOrQuotedOperator(tokens, j + 1)) {
-				const last = substitutionWordEnd(tokens, j);
-				args.push(tokens.slice(j, last + 1).join(""));
-				stop = last + 1;
-				break;
-			}
-			if ((token === "<" || token === ">") && tokens[j + 1] === "(" && !isEscapedOrQuotedOperator(tokens, j + 1)) {
-				const last = substitutionWordEnd(tokens, j);
-				args.push(tokens.slice(j, last + 1).join(""));
-				stop = last + 1;
-				break;
-			}
-			args.push(token);
+	let k = start;
+	while (k < tokens.length) {
+		const token = tokens[k]!;
+		if (token === "&" && !isEscapedOrQuotedOperator(tokens, k) && isRedirectOperator(tokens, k + 1)) {
+			k++;
+			continue;
 		}
-		if (stop <= from) return args;
-		if (stop >= tokens.length) return args;
-		from = stop;
+		if (isShellOperator(tokens, k) && !isRedirectOperator(tokens, k) && !isProcessSubstitutionHead(tokens, k)) break;
+		if (previousArgumentIsOption(args) && isDescriptorBeforeRedirect(tokens, k)) {
+			args.push(token, tokens[k + 1]!);
+			k += 2;
+			continue;
+		}
+		if (previousArgumentIsOption(args) && isInputRedirect(tokens, k) && !isProcessSubstitutionHead(tokens, k)) {
+			args.push(token);
+			k++;
+			continue;
+		}
+		if (isDescriptorBeforeRedirect(tokens, k)) {
+			k = skipRedirect(tokens, k + 1);
+			continue;
+		}
+		if (isRedirectOperator(tokens, k) && !isProcessSubstitutionHead(tokens, k)) {
+			k = skipRedirect(tokens, k);
+			continue;
+		}
+		const end = joinedWordEnd(tokens, k);
+		args.push(tokens.slice(k, end).join(""));
+		k = end;
 	}
 	return args;
+}
+
+function isShellOperator(tokens: readonly string[], j: number): boolean {
+	return SHELL_OPERATORS.has(tokens[j] ?? "");
 }
 
 export function networkClientName(word: string): string | null {

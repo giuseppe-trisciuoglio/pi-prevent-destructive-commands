@@ -86,6 +86,13 @@ Known limits:
   is itself a URL argument of the client, so it is classified like the host of
   `curl curl http://localhost`, which is blocked as a single-label external
   host. The external form `curl 2>&1 curl http://evil.com` is blocked as well.
+- Blocked although only loopback is named: a backtick option value
+  (`curl -X \`echo POST\` http://localhost:3000` reports the value followed by
+  a backtick as an unresolvable target), as on the previous release.
+- Allowed, as on the previous release: a leading redirect whose target holds
+  several substitutions (`>a$(date)b$(id).log eval "curl http://evil.com"`)
+  and an apostrophe target outside double quotes (`> ${x:-it's} curl
+  http://evil.com`) can still hide the command behind them.
 
 A client's arguments do not end at a redirection that follows the client: the
 argument scan skips every redirection together with its whole target word (the
@@ -93,15 +100,26 @@ same forms as before the command), so the target written after it is still
 read (`curl -s 2>&1 http://evil.com`, `wget -q &>o http://evil.com`,
 `ssh 2>&1 evil.com` are blocked, `curl -s 2>&1 http://localhost` stays
 allowed). An input redirection and its target are skipped the same way
-(`curl http://localhost < in.txt` stays allowed).
+(`curl http://localhost < in.txt` stays allowed), including a numbered
+descriptor glued to the operator (`http 0<in http://evil.com`,
+`ssh 3<in evil.com` are blocked; `ssh -p 22 < in evil.com` keeps `22` as the
+port value because the number is not glued to the operator). An input
+redirection that stands where an option value is expected — right after an
+option token — is not skipped: the operator and its target stay arguments,
+so `curl -X <in <(echo POST) http://evil.com` keeps the blocked verdict it
+already had, with the input file name read as a host.
 
 An unquoted `$(…)` substitution that occupies an option value no longer ends
 the argument scan: the substitution is part of one word (the shell hands the
 client a single argument, glued pieces such as `$(date +%F).html` and
 mid-word substitutions such as `a$(date)b$(id).html` included) and the
 arguments continue after it. A word that ends with `$` right before the `(`
-of a substitution counts, and a process substitution `<(…)` / `>(…)` as an
-option value is one word the same way. The substitution is kept as the
+of a substitution counts, and a process substitution `<(…)` / `>(…)` that is
+not itself the target of a redirection is one argument word the same way
+(`curl -d @<(echo a) http://localhost:3000` and
+`curl -H <(cat h) http://localhost:3000` stay allowed, while
+`curl http://localhost < <(cat a)` and `curl http://localhost > >(tee o)`
+stay redirects). The substitution is kept as the
 option value (`curl -X $(echo POST) http://localhost:3000` stays allowed)
 and its content is never read as a target, while the request behind it is
 found (`curl -X $(echo POST) http://evil.com`, `curl -sX $(echo POST)
@@ -160,8 +178,12 @@ blocked by the system guard.
   substitution that occupies an option value is one word whose content is
   never a target while the arguments continue behind it
   (`curl -X $(echo POST) http://evil.com` is blocked,
-  `curl -X $(echo POST) http://localhost:3000` stays allowed). The workdir
-  guard still validates redirection destinations independently.
+  `curl -X $(echo POST) http://localhost:3000` stays allowed); a process
+  substitution that is not a redirection target is one argument word the
+  same way (`curl -X <(echo POST) http://evil.com` is blocked), and a
+  numbered input descriptor glued to its operator is dropped with the
+  redirection (`http 0<in http://evil.com` is blocked). The workdir guard
+  still validates redirection destinations independently.
 - **Hosts are normalized** through the WHATWG URL parser (`http://<host>`), so
   decimal/hex IPv4 forms (`2130706433`, `0x7f.1`), case and trailing dots do
   not bypass the loopback check. `userinfo@` is stripped
