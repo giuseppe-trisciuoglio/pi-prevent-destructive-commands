@@ -98,11 +98,16 @@ and on word boundaries, the statement classes:
   known launcher that is itself the command of the segment (`docker exec` / `run`,
   `docker compose exec` / `run`, `docker-compose exec` / `run`, `podman exec` / `run`,
   `kubectl exec`, `ssh <host>`): the launcher's own options, operands and `--` are skipped
-  to find the started command, so `cat x.sql | docker exec -i db psql`,
+  to find the started command (quoted option values and command substitutions count as one
+  word), so `cat x.sql | docker exec -i db psql`,
   `... | kubectl exec -i pod -- psql` and `... | ssh host psql` are blocked. A client that
-  is only an argument of the started command (`docker exec db grep psql`), a client inside
+  is only an argument of the started command (`docker exec -i db grep psql`), a client inside
   a nested shell string (`docker exec db sh -c "psql"`) and launchers outside the list are
   not covered by it; inline SQL and files on such command lines are still inspected.
+- The launcher table (`SQL_CLIENT_LAUNCHERS` in `src/config.ts`) states which options take
+  a value and which are boolean. An option it does not know is read both ways, so it can
+  block a command whose client name is only an argument. For `kubectl exec` with `--` only
+  the word after it is the command.
 - Other clients and helper binaries are not covered: `mariadb`, `mysqladmin drop`,
   `dropdb`, `pgcli`, `mongosh`.
 - Redis commands other than `FLUSHALL`/`FLUSHDB`, and Redis commands arriving on stdin,

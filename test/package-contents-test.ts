@@ -8,7 +8,9 @@ const output = execFileSync("npm", ["pack", "--dry-run", "--json", "--ignore-scr
 	cwd: repoRoot,
 	encoding: "utf8",
 });
-const [result] = JSON.parse(output) as Array<{ files: Array<{ path: string }> }>;
+const [result] = Object.values(
+	JSON.parse(output) as Record<string, { files: Array<{ path: string }> }>,
+);
 
 assert.ok(result, "npm pack did not return package contents");
 
