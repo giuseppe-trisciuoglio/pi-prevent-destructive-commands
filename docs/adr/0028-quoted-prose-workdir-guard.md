@@ -3,7 +3,7 @@
 - Status: accepted
 - Date: 2026-12-22
 - Author: Giuseppe Trisciuoglio
-- Issue: [#110](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/110), [#135](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/135), [#122](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/122)
+- Issue: [#110](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/110), [#135](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/135), [#122](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/122), [#127](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/127)
 - Updated: 2026-12-23
 
 ## Context
@@ -161,6 +161,46 @@ Gaps:
 - The runner lists cannot be complete: a runner they do not name, given the
   quoted word as its own argument on a line with none of the characters above,
   is allowed.
+
+## Quoted escaped paths
+
+A backslash before `/` is literal inside both quote styles, so the first shell
+leaves `echo "\/etc\/hosts"` as text and the path guard saw no absolute path.
+When the text reaches `xargs`, `read` or another shell, however, the backslash
+is removed and the path becomes real (`echo "\/etc\/hosts" | xargs cat`,
+`sh <<< "\/etc\/x.sh"`, `CMD="\/etc\/x.sh"; bash -c "$CMD"`).
+
+The workdir guard therefore reads the command a second time, without its
+comments, after removing every backslash inside a quoted span (`'...'`,
+`"..."` and `$'...'`). The reading runs only when the processed command line
+contains a text consumer at a command position: a shell (including the shell
+names accepted elsewhere, with a path or `.exe`), `xargs` or `read`, also
+behind wrappers and their options, in a loop body, after a pipe, in a function
+or in `find -exec`. Consumer names that are ordinary arguments or appear only
+in comments do not trigger it. The scanner is the shell-aware scanner used for
+comments, keeps nested quoted spans inside their outer span, and skips a
+reading when it cannot parse the command. The new reading is checked with the
+same readings as the original command and can only add blocks. The scan is
+linear in the length of the command.
+
+### Consequences
+
+- The three commands above are blocked in both quote styles, also with
+  variable names other than `CMD`, `read -r`, `xargs` options, wrappers,
+  loops, functions, comments, redirects, line continuations and `find -exec`.
+- `echo "a..\/..\/..\/..\/x"` stays allowed, as do escaped-slash text that
+  does not reach a consumer and consumer names used as arguments
+  (`grep xargs file; echo "\/etc\/hosts"`).
+- No command blocked before becomes allowed; the new reading is consulted
+  only after the earlier readings allow the command.
+
+### Known limits
+
+- A consumer that removes backslashes from text written in a heredoc body is
+  not covered by this reading; a shell that executes the body already
+  analyses the body as its own command line.
+- Shells and runners outside the accepted command list are not recognised as
+  consumers by name, as with the other static classifications of the guard.
 
 ## Consequences
 

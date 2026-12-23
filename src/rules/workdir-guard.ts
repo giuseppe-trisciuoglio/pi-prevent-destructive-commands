@@ -40,10 +40,11 @@ import {
 	isRunAsCommand,
 	parseCdOperands,
 } from "../cwd-tracking";
-import { NestedVerdicts, checkReadings } from "../comments";
+import { NestedVerdicts, checkReadings, removeComments, unescapeQuotedTexts } from "../comments";
 import { hasBraceList, hasGlobMagic, hasShellVariable } from "./glob";
 import { lineMayExpandQuotedTilde } from "./quoted-tilde";
-import { hasUncertainOperators, hasShellVariable as hasTokenShellVariable, isAttachedValue, isEscapedOrQuotedOperator, isExpandableToken, isGluedToPrevious, isShellOperator, joinedWord, resetExpandableTokens, sliceTokens, startsWithQuotedTilde } from "../tokenizer";
+import { hasUncertainOperators, hasShellVariable as hasTokenShellVariable, isAttachedValue, isEscapedOrQuotedOperator, isExpandableToken, isGluedToPrevious, isShellOperator, joinedWord, resetExpandableTokens, sliceTokens, startsWithQuotedTilde, tokenize } from "../tokenizer";
+import { extractHeredocs } from "../heredoc";
 import { classifyProgramOperands, extractProgramLiterals, isClassifiedToolCommand, interpreterLanguage, RUNS_CD, type ProgramLanguage } from "./program-operands";
 import { collectSqlInlineInputs } from "./data-store";
 import { NETWORK_GUARD_CLIENTS } from "./network-guard";
@@ -2303,6 +2304,168 @@ function checkCommandTokens(
 	return SAFE;
 }
 
+const TEXT_CONSUMER_SHELL_COMMANDS: ReadonlySet<string> = new Set([
+	...SHELL_COMMANDS,
+	"ash",
+	"csh",
+	"tcsh",
+	"mksh",
+	"rbash",
+]);
+
+const CONSUMER_REDIRECT_OPERATORS: ReadonlySet<string> = new Set([">", ">>", "<", "<<", "2>", "2>>"]);
+
+function textConsumerCommand(word: string): boolean {
+	const name = word.slice(word.lastIndexOf("/") + 1).toLowerCase().replace(/\.exe$/, "");
+	return name === "read" || name === "xargs" || TEXT_CONSUMER_SHELL_COMMANDS.has(name);
+}
+
+function isConsumerSegmentSeparator(tokens: readonly string[], index: number): boolean {
+	if (!isSimpleCommandSeparator(tokens, index)) return false;
+	if (tokens[index] !== "&") return true;
+	const previous = tokens[index - 1];
+	const next = tokens[index + 1];
+	if (previous !== undefined && CONSUMER_REDIRECT_OPERATORS.has(previous)) return false;
+	return next !== ">" && next !== ">>";
+}
+
+function isConsumerRedirectStart(tokens: readonly string[], index: number): boolean {
+	const token = tokens[index];
+	if (token === undefined) return false;
+	if (CONSUMER_REDIRECT_OPERATORS.has(token)) return true;
+	return token === "&" && (tokens[index + 1] === ">" || tokens[index + 1] === ">>");
+}
+
+function skipConsumerRedirect(tokens: readonly string[], index: number, end: number): number {
+	let cursor = index;
+	if (tokens[cursor] === "&") cursor++;
+	if (tokens[cursor] === "<<" && tokens[cursor + 1] === "<") cursor += 2;
+	else cursor += 1;
+	if (cursor >= end) return end;
+	if (tokens[cursor] === "&") {
+		cursor++;
+		if (cursor >= end) return end;
+		const descriptor = tokens[cursor]!;
+		if (descriptor === "-" || /^\d+$/.test(descriptor)) return cursor + 1;
+		return joinedWord(tokens, cursor).end;
+	}
+	if (tokens[cursor] === "-" || /^\d+$/.test(tokens[cursor]!)) return cursor + 1;
+	return joinedWord(tokens, cursor).end;
+}
+
+function findSegmentHasTextConsumer(tokens: readonly string[], start: number, end: number): boolean {
+	let index = start;
+	while (index < end) {
+		if (!FIND_EXEC_FLAGS.has(tokens[index]!)) {
+			index++;
+			continue;
+		}
+		const commandStart = index + 1;
+		let commandEnd = commandStart;
+		while (commandEnd < end && !isFindExecTerminator(tokens[commandEnd]!)) commandEnd++;
+		if (commandStart < commandEnd && segmentHasTextConsumer(tokens, commandStart, commandEnd)) return true;
+		index = commandEnd + 1;
+	}
+	return false;
+}
+
+function segmentHasTextConsumer(tokens: readonly string[], start: number, end: number): boolean {
+	let index = start;
+	while (index < end) {
+		const token = tokens[index]!;
+		if (isConsumerRedirectStart(tokens, index)) {
+			index = skipConsumerRedirect(tokens, index, end);
+			continue;
+		}
+		if (/^\d+$/.test(token) || /^\{[A-Za-z_][A-Za-z0-9_]*\}$/.test(token)) {
+			if (index + 1 < end && CONSUMER_REDIRECT_OPERATORS.has(tokens[index + 1]!)) {
+				index++;
+				continue;
+			}
+		}
+		if (ASSIGNMENT_PREFIX.test(token)) {
+			index = joinedWord(tokens, index).end;
+			continue;
+		}
+		if (token === "function") {
+			index++;
+			if (index < end && tokens[index] !== "{" && tokens[index] !== "(") index++;
+			continue;
+		}
+		if (COMMAND_WORD_PREFIXES.has(token) || token === "busybox" || token === "toybox") {
+			index++;
+			continue;
+		}
+		if (WRAPPER_ARGUMENT_SPECS.has(token)) {
+			if (hasNonRunningOption(tokens, index, end)) return false;
+			const spec = WRAPPER_ARGUMENT_SPECS.get(token)!;
+			let cursor = index + 1;
+			let optionsEnded = false;
+			let operandsToSkip = spec.operandsBeforeCommand ?? 0;
+			while (cursor < end) {
+				const option = tokens[cursor]!;
+				if (isConsumerRedirectStart(tokens, cursor)) break;
+				if (ASSIGNMENT_PREFIX.test(option)) {
+					cursor = joinedWord(tokens, cursor).end;
+					continue;
+				}
+				if (!optionsEnded && option === "--") {
+					optionsEnded = true;
+					cursor++;
+					continue;
+				}
+				if (!optionsEnded && option.startsWith("--")) {
+					if (!option.includes("=") && spec.longValueOptions.has(option)) {
+						cursor++;
+						if (cursor < end) cursor = joinedWord(tokens, cursor).end;
+					} else {
+						cursor = joinedWord(tokens, cursor).end;
+						if (!option.includes("=") && cursor < end && textConsumerCommand(joinedWord(tokens, cursor).word)) return false;
+					}
+					continue;
+				}
+				if (!optionsEnded && option.startsWith("-") && option !== "-") {
+					if (!option.includes("=") && shortOptionConsumesNext(option, spec.shortValueLetters)) {
+						cursor++;
+						if (cursor < end) cursor = joinedWord(tokens, cursor).end;
+					} else {
+						cursor = joinedWord(tokens, cursor).end;
+					}
+					continue;
+				}
+				if (operandsToSkip > 0) {
+					operandsToSkip--;
+					cursor = joinedWord(tokens, cursor).end;
+					continue;
+				}
+				if (spec.durationBeforeCommand && WRAPPER_DURATION.test(option)) {
+					cursor = joinedWord(tokens, cursor).end;
+					continue;
+				}
+				break;
+			}
+			if (cursor >= end) return false;
+			index = cursor;
+			continue;
+		}
+		if (token === "find") return findSegmentHasTextConsumer(tokens, index + 1, end);
+		return textConsumerCommand(joinedWord(tokens, index).word);
+	}
+	return false;
+}
+
+function lineHasTextConsumer(command: string): boolean {
+	const extraction = extractHeredocs(command);
+	const tokens = normalizeSystemCommandWords(tokenize(extraction === null ? command : extraction.text));
+	let segmentStart = 0;
+	for (let index = 0; index <= tokens.length; index++) {
+		if (index < tokens.length && !isConsumerSegmentSeparator(tokens, index)) continue;
+		if (segmentStart < index && segmentHasTextConsumer(tokens, segmentStart, index)) return true;
+		segmentStart = index + 1;
+	}
+	return false;
+}
+
 const nestedVerdicts = new NestedVerdicts();
 
 export function checkCommandWorkdir(
@@ -2313,9 +2476,17 @@ export function checkCommandWorkdir(
 	shellExpandsQuotedTilde = false,
 ): CheckResult {
 	if (depth === 0) quotedTildeIsLiteral = !shellExpandsQuotedTilde && !lineMayExpandQuotedTilde(command);
-	return nestedVerdicts.get(depth, `${cwd}\0${runsSubstitutions}\0${command}`, () =>
-		checkReadings(command, depth, (text) => analyzeCommandWorkdir(text, cwd, depth, runsSubstitutions)),
-	);
+	return nestedVerdicts.get(depth, `${cwd}\0${runsSubstitutions}\0${command}`, () => {
+		const analyze = (text: string) => analyzeCommandWorkdir(text, cwd, depth, runsSubstitutions);
+		const result = checkReadings(command, depth, analyze);
+		if (result.dangerous || !command.includes("\\")) return result;
+		const stripped = removeComments(command);
+		const unescaped = unescapeQuotedTexts(stripped);
+		if (unescaped === null || unescaped === stripped) return result;
+		if (!lineHasTextConsumer(stripped)) return result;
+		const second = checkReadings(unescaped, depth, analyze);
+		return second.dangerous ? second : result;
+	});
 }
 
 function analyzeCommandWorkdir(command: string, cwd: string, depth: number, runsSubstitutions: boolean): CheckResult {
