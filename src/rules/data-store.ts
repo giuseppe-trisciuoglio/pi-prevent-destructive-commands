@@ -241,6 +241,34 @@ interface LauncherWord {
 	text: string;
 }
 
+function wrapperLauncher(operands: number, values: string, flags: string, assignments = false): SqlClientLauncher {
+	return {
+		subcommands: [],
+		operands,
+		valueOptions: new Set(values.split(" ").filter((value) => value !== "")),
+		flags: new Set(flags.split(" ").filter((value) => value !== "")),
+		assignments,
+		unknownOptions: "stop",
+	};
+}
+
+const SQL_WRAPPER_LAUNCHERS: ReadonlyMap<string, SqlClientLauncher> = new Map([
+	[
+		"sudo",
+		wrapperLauncher(
+			0,
+			"-u -g -h -p -C -D -R -T -U -r -t --user --group --host --prompt --close-from --chdir --chroot --command-timeout --other-user --role --type",
+			"-E -H -K -k -n -P -S -s -V -v --askpass --background --bell --login --non-interactive --preserve-env --set-home --shell --stdin --validate",
+		),
+	],
+	["env", wrapperLauncher(0, "-u -C --unset --chdir", "-i -0 --ignore-environment --null --debug", true)],
+	["nice", wrapperLauncher(0, "-n --adjustment", "")],
+	["nohup", wrapperLauncher(0, "", "")],
+	["timeout", wrapperLauncher(1, "-k -s --kill-after --signal", "--preserve-status --foreground --verbose")],
+	["ionice", wrapperLauncher(0, "-c -n --class --classdata", "-t --ignore")],
+	["time", wrapperLauncher(0, "", "-p --portability")],
+]);
+
 function closingParenthesis(tokens: readonly string[], open: number): number {
 	let depth = 0;
 	for (let j = open; j < tokens.length; j++) {
@@ -280,13 +308,24 @@ function launcherWords(tokens: readonly string[], start: number): LauncherWord[]
 function optionWidths(option: string, spec: SqlClientLauncher): readonly number[] {
 	if (option === "--" || option.includes("=") || spec.flags.has(option)) return [1];
 	if (spec.valueOptions.has(option)) return [2];
-	if (option.startsWith("--")) return [1, 2];
+	if (option.startsWith("--")) return spec.unknownOptions === "stop" ? [] : [1, 2];
 	for (let k = 1; k < option.length; k++) {
 		const short = `-${option[k]}`;
 		if (spec.valueOptions.has(short)) return [k === option.length - 1 ? 2 : 1];
-		if (!spec.flags.has(short)) return [1, 2];
+		if (!spec.flags.has(short)) return spec.unknownOptions === "stop" ? [] : [1, 2];
 	}
 	return [1];
+}
+
+function replacesOperand(option: string, spec: SqlClientLauncher): boolean {
+	const replacements = spec.operandReplacingOptions;
+	if (replacements === undefined) return false;
+	if (replacements.has(option)) return true;
+	if (option.startsWith("--")) return replacements.has(option.split("=", 1)[0]!);
+	for (let k = 1; k < option.length; k++) {
+		if (replacements.has(`-${option[k]}`)) return true;
+	}
+	return false;
 }
 
 function startedCommands(words: readonly LauncherWord[], spec: SqlClientLauncher): number[] {
@@ -305,7 +344,10 @@ function startedCommands(words: readonly LauncherWord[], spec: SqlClientLauncher
 			const command = words[doubleDash + 1];
 			if (command !== undefined) found.push(command.index);
 		} else if (isLauncherOption(word.text)) {
-			for (const width of optionWidths(word.text, spec)) pending.push([w + width, matched, operandsLeft]);
+			const remainingOperands = replacesOperand(word.text, spec) ? 0 : operandsLeft;
+			for (const width of optionWidths(word.text, spec)) pending.push([w + width, matched, remainingOperands]);
+		} else if (spec.assignments === true && /^[A-Za-z_][A-Za-z0-9_]*\+?=/.test(word.text)) {
+			pending.push([w + 1, matched, operandsLeft]);
 		} else if (!subcommandsMatched) {
 			if (word.text === spec.subcommands[matched]) pending.push([w + 1, matched + 1, operandsLeft]);
 		} else if (operandsLeft > 0) {
@@ -315,6 +357,34 @@ function startedCommands(words: readonly LauncherWord[], spec: SqlClientLauncher
 		}
 	}
 	return found;
+}
+
+const MAX_LAUNCHER_DEPTH = 5;
+
+function launcherSpecs(token: string): readonly SqlClientLauncher[] {
+	const specs = SQL_CLIENT_LAUNCHERS.get(token);
+	if (specs !== undefined) return specs;
+	const wrapper = SQL_WRAPPER_LAUNCHERS.get(token);
+	return wrapper === undefined ? [] : [wrapper];
+}
+
+function recordLaunchedCommand(
+	tokens: readonly string[],
+	command: number,
+	launcher: number,
+	launched: Map<number, number>,
+	depth: number,
+): void {
+	launched.set(command, launcher);
+	if (depth >= MAX_LAUNCHER_DEPTH) return;
+	const specs = launcherSpecs(tokens[command]!);
+	if (specs.length === 0) return;
+	const words = launcherWords(tokens, command + 1);
+	for (const spec of specs) {
+		for (const nested of startedCommands(words, spec)) {
+			recordLaunchedCommand(tokens, nested, launcher, launched, depth + 1);
+		}
+	}
 }
 
 const launchedCommands = new WeakMap<readonly string[], ReadonlyMap<number, number>>();
@@ -328,7 +398,9 @@ function findLaunchedCommands(tokens: readonly string[]): ReadonlyMap<number, nu
 		if (specs === undefined || !isCommandPosition(tokens, k)) continue;
 		const words = launcherWords(tokens, k + 1);
 		for (const spec of specs) {
-			for (const command of startedCommands(words, spec)) launched.set(command, k);
+			for (const command of startedCommands(words, spec)) {
+				recordLaunchedCommand(tokens, command, k, launched, 0);
+			}
 		}
 	}
 	launchedCommands.set(tokens, launched);
