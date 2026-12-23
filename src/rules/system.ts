@@ -57,6 +57,15 @@ export function isPowerCommandWord(token: string): boolean {
 	return POWER_COMMANDS.has(commandBasename(token));
 }
 
+export function isSystemctlCommandWord(token: string): boolean {
+	return commandBasename(token) === "systemctl";
+}
+
+export function isInitCommandWord(token: string): boolean {
+	const name = commandBasename(token);
+	return name === "init" || name === "telinit";
+}
+
 /** Blocks `shutdown`, `reboot`, `poweroff` and `halt` when `tokens[i]` is the command being run. */
 export function checkPowerCommand(tokens: string[], i: number): CheckResult {
 	if (!isPowerCommandWord(tokens[i])) return SAFE;
