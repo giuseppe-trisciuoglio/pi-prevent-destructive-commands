@@ -171,36 +171,73 @@ export const REGISTRY_UNDO_COMMANDS: ReadonlySet<string> = new Set(["cargo", "ge
 // Destructive IaC / Cloud CLIs
 // =============================================================================
 
-/** How a cloud CLI's destructive verb is found among the command's arguments. */
+export interface CloudSubcommandPath {
+	readonly stages: readonly ReadonlySet<string>[];
+	readonly effect: string;
+}
+
 export interface CloudRule {
-	/** Stages of the option-aware subcommand scan (`fly` needs `apps` then `destroy`). Empty for word rules. */
-	readonly path: readonly ReadonlySet<string>[];
-	/** Match the bare word `delete` among the command's own words (gcloud/az, whose command groups vary in depth). */
-	readonly deleteWord?: boolean;
-	/** `apply` with this flag (`-destroy` / `--destroy`) is `destroy` in disguise (terraform/tofu). */
+	readonly paths: readonly CloudSubcommandPath[];
+	readonly triggerWords?: readonly string[];
 	readonly applyDestroyFlag?: boolean;
-	/** What the command destroys, for the block reason. */
 	readonly effect: string;
 }
 
 const DESTROY: ReadonlySet<string> = new Set(["destroy"]);
 
 /** Destructive-verb rules per cloud / IaC CLI, keyed by the command word. */
+function terraformLikePaths(stateEffect: string, workspaceEffect: string, destroyEffect: string): readonly CloudSubcommandPath[] {
+	return [
+		{ stages: [DESTROY], effect: destroyEffect },
+		{ stages: [new Set(["state"]), new Set(["rm"])], effect: stateEffect },
+		{ stages: [new Set(["workspace"]), new Set(["delete"])], effect: workspaceEffect },
+	];
+}
+
+const FLY_PATHS: readonly CloudSubcommandPath[] = [
+	{ stages: [new Set(["apps"]), DESTROY], effect: "destroys the Fly.io app and its machines" },
+	{ stages: [new Set(["machine"]), DESTROY], effect: "destroys a Fly.io machine" },
+	{ stages: [new Set(["volumes"]), DESTROY], effect: "destroys a Fly.io volume and its data" },
+];
+
 export const CLOUD_RULES: ReadonlyMap<string, CloudRule> = new Map<string, CloudRule>([
-	["terraform", { path: [DESTROY], applyDestroyFlag: true, effect: "destroys every resource managed by the Terraform state" }],
-	["tofu", { path: [DESTROY], applyDestroyFlag: true, effect: "destroys every resource managed by the OpenTofu state" }],
-	["pulumi", { path: [DESTROY], effect: "destroys every resource of the Pulumi stack" }],
-	["cdk", { path: [DESTROY], effect: "destroys the deployed CloudFormation stacks" }],
-	["serverless", { path: [new Set(["remove"])], effect: "removes the deployed Serverless service and its resources" }],
-	["sls", { path: [new Set(["remove"])], effect: "removes the deployed Serverless service and its resources" }],
-	["wrangler", { path: [new Set(["delete"])], effect: "deletes the deployed Cloudflare Worker" }],
-	["fly", { path: [new Set(["apps"]), DESTROY], effect: "destroys the Fly.io app and its machines" }],
-	["flyctl", { path: [new Set(["apps"]), DESTROY], effect: "destroys the Fly.io app and its machines" }],
-	["vercel", { path: [new Set(["rm", "remove"])], effect: "removes Vercel projects or deployments" }],
-	["kubectl", { path: [new Set(["delete"])], effect: "deletes Kubernetes resources from the cluster" }],
-	["helm", { path: [new Set(["uninstall", "delete", "un", "del"])], effect: "uninstalls the Helm release and deletes its resources" }],
-	["gcloud", { path: [], deleteWord: true, effect: "deletes Google Cloud resources" }],
-	["az", { path: [], deleteWord: true, effect: "deletes Azure resources" }],
+	[
+		"terraform",
+		{
+			paths: terraformLikePaths("removes items from the Terraform state", "deletes the Terraform workspace and its state", "destroys every resource managed by the Terraform state"),
+			applyDestroyFlag: true,
+			effect: "destroys every resource managed by the Terraform state",
+		},
+	],
+	[
+		"tofu",
+		{
+			paths: terraformLikePaths("removes items from the OpenTofu state", "deletes the OpenTofu workspace and its state", "destroys every resource managed by the OpenTofu state"),
+			applyDestroyFlag: true,
+			effect: "destroys every resource managed by the OpenTofu state",
+		},
+	],
+	[
+		"pulumi",
+		{
+			paths: [
+				{ stages: [DESTROY], effect: "destroys every resource of the Pulumi stack" },
+				{ stages: [new Set(["stack"]), new Set(["rm"])], effect: "deletes the Pulumi stack and its state history" },
+			],
+			effect: "destroys every resource of the Pulumi stack",
+		},
+	],
+	["cdk", { paths: [{ stages: [DESTROY], effect: "destroys the deployed CloudFormation stacks" }], effect: "destroys the deployed CloudFormation stacks" }],
+	["serverless", { paths: [{ stages: [new Set(["remove"])], effect: "removes the deployed Serverless service and its resources" }], effect: "removes the deployed Serverless service and its resources" }],
+	["sls", { paths: [{ stages: [new Set(["remove"])], effect: "removes the deployed Serverless service and its resources" }], effect: "removes the deployed Serverless service and its resources" }],
+	["wrangler", { paths: [{ stages: [new Set(["delete"])], effect: "deletes the deployed Cloudflare Worker" }], effect: "deletes the deployed Cloudflare Worker" }],
+	["fly", { paths: FLY_PATHS, effect: "destroys the Fly.io app and its machines" }],
+	["flyctl", { paths: FLY_PATHS, effect: "destroys the Fly.io app and its machines" }],
+	["vercel", { paths: [{ stages: [new Set(["rm", "remove"])], effect: "removes Vercel projects or deployments" }], effect: "removes Vercel projects or deployments" }],
+	["kubectl", { paths: [{ stages: [new Set(["delete"])], effect: "deletes Kubernetes resources from the cluster" }], effect: "deletes Kubernetes resources from the cluster" }],
+	["helm", { paths: [{ stages: [new Set(["uninstall", "delete", "un", "del"])], effect: "uninstalls the Helm release and deletes its resources" }], effect: "uninstalls the Helm release and deletes its resources" }],
+	["gcloud", { paths: [], triggerWords: ["delete"], effect: "deletes Google Cloud resources" }],
+	["az", { paths: [], triggerWords: ["delete", "purge"], effect: "deletes or permanently purges Azure resources" }],
 ]);
 
 // =============================================================================
