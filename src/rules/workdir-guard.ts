@@ -23,6 +23,7 @@ import {
 	POWER_COMMANDS,
 	SQL_CLIENT_COMMANDS,
 	SQL_CLIENTS,
+	isMysqlClient,
 	QUOTED_COMMAND_WRAPPERS,
 	SHELL_COMMANDS,
 	SHELL_OPERATORS,
@@ -1083,7 +1084,7 @@ function blankSqlCommentMarkers(sql: string, client: string): string {
 		sql.includes("\\") ||
 		(client === "psql" && /\bprogram\b/i.test(sql)) ||
 		(client === "sqlite3" && /^\s*\.|\bedit\b/im.test(sql)) ||
-		(client === "mysql" && /\b(?:system|source|tee|pager|edit|delimiter)\b/i.test(sql));
+		(isMysqlClient(client) && /\b(?:system|source|tee|pager|edit|delimiter)\b/i.test(sql));
 	return keepMarkers ? sql : sql.replace(SQL_COMMENT_MARKERS, " ");
 }
 

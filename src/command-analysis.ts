@@ -1,6 +1,7 @@
 import { basename, extname, isAbsolute, normalize } from "node:path";
 import { HEREDOC_EXECUTOR_COMMANDS, SHELL_COMMANDS, SHELL_OPERATORS, SQL_CLIENT_COMMANDS, WRAPPER_COMMANDS } from "./config";
 import { extractHeredocs } from "./heredoc";
+import { sqlHeredocBodies } from "./rules/data-store";
 import { systemPathCommandName } from "./system-path-command";
 import { forEachPositionalArg } from "./rules/args";
 import { interpreterLanguage, interpreterProgramInput, simpleProgramLiterals } from "./rules/program-operands";
@@ -172,8 +173,8 @@ export function analyzeHeredocCommand(
 		}
 	}
 
-	if (analyzeSqlBody !== undefined && lineTokens.some((token) => SQL_CLIENT_COMMANDS.has(token))) {
-		for (const body of extraction.bodies) {
+	if (analyzeSqlBody !== undefined) {
+		for (const body of sqlHeredocBodies(lineTokens, extraction.bodies)) {
 			const bodyResult = analyzeSqlBody(body);
 			if (bodyResult.dangerous) return bodyResult;
 		}
