@@ -1,10 +1,16 @@
 /** Detects destructive system commands (`crontab -r`, `shutdown`, ...). */
 
-import { POWER_COMMANDS, SHELL_OPERATORS, SYSTEMCTL_POWER_VERBS } from "../config";
+import {
+	POWER_COMMANDS,
+	SHELL_OPERATORS,
+	SYSTEMCTL_FLAG_OPTIONS,
+	SYSTEMCTL_POWER_VERBS,
+	SYSTEMCTL_VALUE_OPTIONS,
+} from "../config";
 import { isRunAsCommand } from "../cwd-tracking";
-import { findSubcommandIndex } from "./args";
-import { isAttachedValue } from "../tokenizer";
-import { isWrappedCommandWord } from "./workdir-guard";
+import { findSubcommandIndex, isOption } from "./args";
+import { isAttachedValue, joinedWord } from "../tokenizer";
+import { hasUnverifiableWrapperWords, isWrappedCommandWord } from "./workdir-guard";
 import { type CheckResult, SAFE, block } from "./types";
 
 const CRONTAB_REMOVE_REASON = "crontab -r removes every cron job of the user without confirmation";
@@ -57,9 +63,69 @@ export function checkPowerCommand(tokens: string[], i: number): CheckResult {
 	return isRunAsCommand(tokens, i) ? block(POWER_REASON) : SAFE;
 }
 
+const PLAIN_OPERAND = /^[A-Za-z-]+$/;
+
+type SystemctlOptionKind = "flag" | "separate-value" | "unknown";
+
+function systemctlOptionKind(word: string): SystemctlOptionKind {
+	if (word.startsWith("--")) {
+		const equals = word.indexOf("=");
+		const name = equals === -1 ? word : word.slice(0, equals);
+		if (SYSTEMCTL_VALUE_OPTIONS.has(name)) return equals === -1 ? "separate-value" : "flag";
+		return SYSTEMCTL_FLAG_OPTIONS.has(name) ? "flag" : "unknown";
+	}
+	for (let k = 1; k < word.length; k++) {
+		const option = `-${word[k]}`;
+		if (SYSTEMCTL_VALUE_OPTIONS.has(option)) return k === word.length - 1 ? "separate-value" : "flag";
+		if (!SYSTEMCTL_FLAG_OPTIONS.has(option)) return "unknown";
+	}
+	return "flag";
+}
+
+function systemctlPowerVerbInWord(tokens: string[], start: number, end: number): number {
+	for (let k = start; k < end; k++) {
+		if (SYSTEMCTL_POWER_VERBS.has(tokens[k]!)) return k;
+	}
+	return -1;
+}
+
+function findSystemctlPowerVerb(tokens: string[], start: number): number {
+	let optionsEnded = false;
+	for (let j = start; j < tokens.length;) {
+		const arg = tokens[j]!;
+		if (!arg || SHELL_OPERATORS.has(arg)) return -1;
+		if (!optionsEnded && arg === "--") {
+			optionsEnded = true;
+			j = joinedWord(tokens, j).end;
+			continue;
+		}
+		if (!optionsEnded && isOption(arg)) {
+			const word = joinedWord(tokens, j);
+			const kind = systemctlOptionKind(word.word);
+			if (kind === "unknown") return findSubcommandIndex(tokens, j, SYSTEMCTL_POWER_VERBS);
+			if (kind === "separate-value") {
+				const value = tokens[j + 1];
+				if (!value || SHELL_OPERATORS.has(value)) return -1;
+				const valueWord = joinedWord(tokens, j + 1);
+				const powerVerb = systemctlPowerVerbInWord(tokens, j + 1, valueWord.end);
+				if (powerVerb !== -1) return powerVerb;
+				j = valueWord.end;
+				continue;
+			}
+			const powerVerb = systemctlPowerVerbInWord(tokens, j + 1, word.end);
+			if (powerVerb !== -1) return powerVerb;
+			j = word.end;
+			continue;
+		}
+		if (SYSTEMCTL_POWER_VERBS.has(arg)) return j;
+		return PLAIN_OPERAND.test(joinedWord(tokens, j).word) ? -1 : findSubcommandIndex(tokens, start, SYSTEMCTL_POWER_VERBS);
+	}
+	return -1;
+}
+
 export function checkSystemctlPowerCommand(tokens: string[], i: number): CheckResult {
 	if (!isRunAsCommand(tokens, i)) return SAFE;
-	return findSubcommandIndex(tokens, i + 1, SYSTEMCTL_POWER_VERBS) === -1 ? SAFE : block(POWER_REASON);
+	return findSystemctlPowerVerb(tokens, i + 1) === -1 ? SAFE : block(POWER_REASON);
 }
 
 function firstInitOperand(tokens: string[], start: number): string | undefined {
@@ -81,6 +147,8 @@ function firstInitOperand(tokens: string[], start: number): string | undefined {
 
 export function checkInitPowerCommand(tokens: string[], i: number): CheckResult {
 	if (!isRunAsCommand(tokens, i)) return SAFE;
-	const runlevel = isWrappedCommandWord(tokens, i) ? firstInitOperand(tokens, i + 1) : tokens[i + 1];
+	const runlevel = isWrappedCommandWord(tokens, i)
+		? firstInitOperand(tokens, i + 1)
+		: hasUnverifiableWrapperWords(tokens, i) ? tokens[i + 1] : undefined;
 	return runlevel === "0" || runlevel === "6" ? block(POWER_REASON) : SAFE;
 }
