@@ -191,6 +191,8 @@ case_("cd a && cd b; cat ../../../x/y", true, "every cd of the chain may have fa
 case_("cd a && (cd b && ls); cat ../../x/y", true, "subshell cd does not leak");
 case_("cd src; cat ../x/y", true, "unchained cd: path checked from both directories");
 case_("cd sub; ls", false, "unchained cd without escaping paths");
+case_("cd a; cd b; ls", false, "two unchained cds without escaping paths");
+case_("cd a || cd b; rm -rf ../../x", true, "cd through || then a delete outside");
 case_("cd sub\nls a/b", false, "cd on its own line, paths inside");
 case_("cd ./subdir && cat ../README.md", false, "chained cd shifts the cwd");
 case_("cd a && cd b && cat ../../x/y", false, "chained cds");
@@ -571,6 +573,51 @@ case_("echo output > /dev/null", false, "stdout redirected to the null device");
 case_("curl -s http://localhost:8139/x 2>/dev/null", false, "curl stderr discarded to the null device");
 case_("curl -s http://localhost:8139/x > out.txt", false, "curl stdout redirected inside the workdir");
 case_("curl -s http://localhost:8139/x > /etc/curl.out", true, "curl stdout redirected outside the workdir");
+case_("echo x >| .git/config", true, "clobber redirect into VCS metadata is blocked");
+case_("echo x >| .git/hooks/pre-commit", true, "clobber redirect into VCS metadata is blocked");
+case_("echo x >& .git/hooks/pre-commit", true, "combined redirect into VCS metadata is blocked");
+case_("echo x >& .git/config", true, "combined redirect into VCS metadata is blocked");
+case_("echo x >| ~/.agents/skills/a/SKILL.md", true, "clobber redirect into an installed skill is blocked");
+case_("echo x >& ~/.agents/skills/a/SKILL.md", true, "combined redirect into an installed skill is blocked");
+case_("echo x >| /etc/x", true, "clobber redirect outside the workdir is blocked");
+case_("echo x >& /etc/x", true, "combined redirect outside the workdir is blocked");
+case_("echo x >.git/config", true, "plain redirect into VCS metadata is blocked");
+case_("echo x >>.git/config", true, "append redirect into VCS metadata is blocked");
+case_("echo x 1>.git/config", true, "numbered redirect into VCS metadata is blocked");
+case_("echo x 2>.git/config", true, "numbered redirect into VCS metadata is blocked");
+case_("echo x &>.git/config", true, "combined redirect into VCS metadata is blocked");
+case_("echo x &>>.git/config", true, "combined append redirect into VCS metadata is blocked");
+case_("echo x <>.git/config", true, "read-write redirect into VCS metadata is blocked");
+case_("echo x >|.git/config", true, "attached clobber redirect into VCS metadata is blocked");
+case_("echo x >&.git/config", true, "attached combined redirect into VCS metadata is blocked");
+case_("echo x > | .git/config", true, "spaced clobber redirect into VCS metadata is blocked");
+case_("echo x > & .git/config", true, "spaced combined redirect into VCS metadata is blocked");
+case_("echo x >| '.git/config'", true, "quoted clobber redirect target into VCS metadata is blocked");
+case_('echo x >| ".git/config"', true, "double-quoted clobber redirect target into VCS metadata is blocked");
+case_("echo x >& '.git/config'", true, "quoted combined redirect target into VCS metadata is blocked");
+case_("echo x >| .git/con''fig", true, "quote-joined clobber redirect target into VCS metadata is blocked");
+case_("echo x >| '.git/con'\"fig\"", true, "partly quoted clobber redirect target into VCS metadata is blocked");
+case_("echo x >| $HOME/.git/config", true, "variable clobber redirect target keeps the block");
+case_("echo x 2>| .git/config", true, "numbered clobber redirect into VCS metadata is blocked");
+case_("echo x 2>& .git/config", true, "numbered combined redirect into VCS metadata is blocked");
+case_("echo x >| sub/.git/config", true, "clobber redirect into nested VCS metadata is blocked");
+case_("echo x >| .GIT/config", true, "clobber redirect into VCS metadata is case-insensitive");
+case_("echo x >| .gitignore", false, "clobber redirect to a lookalike file stays allowed");
+case_("bash -c 'echo x >| .git/config'", true, "clobber redirect inside a nested shell is blocked");
+case_("sudo echo x >| .git/config", true, "clobber redirect behind a wrapper is blocked");
+case_("echo x >| .git/config; echo y", true, "clobber redirect before a later command is blocked");
+case_("echo x >| out.txt", false, "clobber redirect inside the workdir stays allowed");
+case_("echo x >& out.txt", false, "combined redirect inside the workdir stays allowed");
+case_("echo x >| /dev/null", false, "clobber redirect to the null device stays allowed");
+case_("echo x >& /dev/null", false, "combined redirect to the null device stays allowed");
+case_("echo x >| /tmp/out.txt", false, "clobber redirect in a temp file stays allowed");
+case_("echo x >&1", false, "descriptor duplication to stdout stays allowed");
+case_("echo x >&2", false, "descriptor duplication to stderr stays allowed");
+case_("echo x 2>&1", false, "stderr duplication to stdout stays allowed");
+case_("echo x >&-", false, "closing a descriptor stays allowed");
+case_("echo x 1>&3", false, "descriptor duplication to another descriptor stays allowed");
+case_("echo x 2>&-", false, "closing the stderr descriptor stays allowed");
+case_("echo x '>|' .git/config", false, "a quoted clobber operator is text, so the target keeps its read verdict");
 case_("echo output >> /dev/null", false, "appended stdout redirected to the null device");
 case_("grep -n \"^A\" /dev/null", false, "grep reads the null device");
 case_("grep x src/a.ts /dev/null", false, "grep reads the null device after another input");
@@ -3084,6 +3131,31 @@ case_("cat > a.txt <<'EOF'\nhi\nEOF\nx=`cat /etc/passwd`", true, "backticks afte
 case_("cat > a.txt <<'EOF'\nhi\nEOF\necho \"$(date)\"", false, "harmless substitution after a heredoc");
 case_("cat <<EOF\n$(ls $(pwd)/src # don't\ncat /etc/passwd)\nEOF", true, "a comment after a substitution does not break the scan");
 case_("cat <<EOF\n$(ls $(date) src # don't\nls -la)\nEOF", false,"harmless lines after a comment after a substitution");
+
+for (const [label, separator] of [[";", ";"], ["newline", "\n"], ["||", " || "]] as const) {
+	const command = Array.from({ length: 50 }, (_, index) => `cd d${index}`).join(separator);
+	const started = performance.now();
+	run(command);
+	const elapsed = performance.now() - started;
+	const ok = elapsed < 500;
+	if (ok) passed++;
+	else failed++;
+	console.log(`${ok ? "PASS" : "FAIL"} 50 cd joined by ${label} analysed in less than 500 ms (${elapsed.toFixed(1)} ms)`);
+}
+
+{
+	const command = `${Array.from({ length: 12 }, (_, index) => `cd d${index}`).join(";")}; ls`;
+	case_(command, false, "4096 possible directories are still tracked");
+}
+
+{
+	const command = `${Array.from({ length: 13 }, (_, index) => `cd d${index}`).join(";")}; ls`;
+	const result = run(command);
+	const ok = result.dangerous && (result.reason ?? "").includes("cannot be statically resolved");
+	if (ok) passed++;
+	else failed++;
+	console.log(`${ok ? "PASS" : "FAIL"} more than 4096 possible directories treated as an unresolvable cd`);
+}
 
 if (failed > 0) {
 	console.error(`\n${failed} test(s) failed`);

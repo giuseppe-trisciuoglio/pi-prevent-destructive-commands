@@ -33,6 +33,7 @@ import {
 } from "../config";
 import {
 	ANY_WORD_WRAPPERS,
+	MAX_CANDIDATE_DIRECTORIES,
 	type CwdState,
 	applyCd,
 	atCommandStart,
@@ -42,6 +43,7 @@ import {
 	isCommandPosition,
 	isRunAsCommand,
 	parseCdOperands,
+	unionCandidates,
 } from "../cwd-tracking";
 import { NestedVerdicts, checkReadings } from "../comments";
 import { hasBraceList, hasGlobMagic, hasShellVariable } from "./glob";
@@ -975,6 +977,26 @@ function collectWriteTargetIndices(tokens: string[], xargsDelegate: boolean): {
 	for (let i = 0; i < tokens.length; i++) {
 		const token = tokens[i]!;
 
+		if (
+			(token === ">" || token === "2>") &&
+			(tokens[i + 1] === "|" || tokens[i + 1] === "&") &&
+			isShellOperator(tokens, i) &&
+			isShellOperator(tokens, i + 1) &&
+			!isEscapedOrQuotedOperator(tokens, i) &&
+			!isEscapedOrQuotedOperator(tokens, i + 1)
+		) {
+			const target = tokens[i + 2];
+			if (target !== undefined && !SHELL_OPERATORS.has(target)) {
+				const word = joinedWord(tokens, i + 2).word;
+				const descriptor = tokens[i + 1] === "&" && (/^\d+$/.test(word) || word === "-");
+				if (!descriptor) {
+					writeTargets.add(i + 2);
+					redirectTargets.add(i + 2);
+				}
+			}
+			continue;
+		}
+
 		if (WRITE_REDIRECT_OPERATORS.has(token)) {
 			const next = tokens[i + 1];
 			if (next && !SHELL_OPERATORS.has(next)) {
@@ -1076,6 +1098,12 @@ function checkProgramLiteral(literal: string, cwd: string, boundaryCwd: string, 
 
 const UNCERTAIN_CD_HINT =
 	' (a preceding "cd" is not certain to take effect, so the path is also resolved from the directory before it — chain the commands with "&&")';
+
+function tooManyWorkingDirectories(): CheckResult {
+	return block(
+		`"cd" can lead to more than ${MAX_CANDIDATE_DIRECTORIES} possible working directories, so the working directory cannot be statically resolved`,
+	);
+}
 
 /** `CDPATH=…` or `CDPATH+=…`, alone or after `export`/`declare`. */
 const CDPATH_ASSIGNMENT = /^CDPATH\+?=/;
@@ -1576,7 +1604,20 @@ function hasFunctionDefinition(tokens: readonly string[]): boolean {
 
 function isRedirectTarget(tokens: readonly string[], index: number): boolean {
 	const previous = tokens[index - 1];
-	return previous !== undefined && (WRITE_REDIRECT_OPERATORS.has(previous) || previous === "<" || previous === "<<");
+	if (previous !== undefined && (WRITE_REDIRECT_OPERATORS.has(previous) || previous === "<" || previous === "<<")) return true;
+	if (
+		(previous === "|" || previous === "&") &&
+		(tokens[index - 2] === ">" || tokens[index - 2] === "2>") &&
+		!isEscapedOrQuotedOperator(tokens, index - 1) &&
+		!isEscapedOrQuotedOperator(tokens, index - 2)
+	) {
+		if (previous === "&") {
+			const word = joinedWord(tokens, index).word;
+			if (/^\d+$/.test(word) || word === "-") return false;
+		}
+		return true;
+	}
+	return false;
 }
 
 function runsAsLineCommand(tokens: readonly string[], index: number): boolean {
@@ -1960,6 +2001,7 @@ function checkCommandTokens(
 			state = atCommandStart(tokens, i, state);
 			cursor.setCurrentCwd(state);
 		}
+		if (state.unresolved) return tooManyWorkingDirectories();
 		// Every directory the shell may be in here (see `cwd-tracking.ts`): a check must pass for all of them.
 		const cwds = state.cwds;
 		const forEachCwd = (check: (candidate: string) => CheckResult): CheckResult => {
@@ -2204,7 +2246,10 @@ function checkCommandTokens(
 			const literalTarget = typeof expandedTarget === "string" ? expandedTarget : target;
 			if (token === "pushd" && plainPushd) pushdStack.push(state);
 			const next = applyCd(tokens, i, cd.end, state, (candidate) => resolvePath(literalTarget, candidate) ?? candidate);
-			visited = [...new Set([...visited, ...next.chain])];
+			if (next.unresolved) return tooManyWorkingDirectories();
+			const mergedVisited = unionCandidates(visited, next.chain);
+			if (mergedVisited === null) return tooManyWorkingDirectories();
+			visited = mergedVisited;
 			cursor.setCurrentCwd(next);
 			cursor.skipTo(cd.end);
 			continue;
@@ -2218,13 +2263,18 @@ function checkCommandTokens(
 			if (previous !== undefined) {
 				pushdStack.pop();
 				if (controlOperatorAfter(tokens, popd.end) === "&&") {
-					cursor.setCurrentCwd({ cwds: previous.cwds, chain: [...new Set([...state.chain, ...previous.cwds])] });
+					const chain = unionCandidates(state.chain, previous.cwds);
+					if (chain === null) return tooManyWorkingDirectories();
+					cursor.setCurrentCwd({ cwds: previous.cwds, chain, unresolved: false });
 					cursor.skipTo(popd.end);
 					continue;
 				}
 			}
-			const all = [...new Set([...cwds, ...visited])];
-			cursor.setCurrentCwd({ cwds: all, chain: [...new Set([...state.chain, ...all])] });
+			const all = unionCandidates(cwds, visited);
+			if (all === null) return tooManyWorkingDirectories();
+			const chain = unionCandidates(state.chain, all);
+			if (chain === null) return tooManyWorkingDirectories();
+			cursor.setCurrentCwd({ cwds: all, chain, unresolved: false });
 			continue;
 		}
 
