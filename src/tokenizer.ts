@@ -53,18 +53,16 @@ const escapedOrQuotedOperators = new WeakMap<readonly string[], Set<number>>();
 
 const uncertainOperators = new WeakSet<readonly string[]>();
 
-const redirectDescriptors = new WeakMap<readonly string[], Set<number>>();
+const tokensAfterParenthesis = new WeakMap<readonly string[], Set<number>>();
 
-const expansionContinuations = new WeakMap<readonly string[], Map<number, number>>();
-
-export function expansionOpener(tokens: readonly string[], index: number): number | undefined {
-	return expansionContinuations.get(tokens)?.get(index);
+export function isAttachedToParenthesis(tokens: readonly string[], index: number): boolean {
+	return tokensAfterParenthesis.get(tokens)?.has(index) ?? false;
 }
 
-const REDIRECT_DESCRIPTOR = /^(?:\d+|\{[A-Za-z_]\w*\})$/;
+const tokenSources = new WeakMap<readonly string[], { text: string; starts: number[] }>();
 
-export function isRedirectDescriptor(tokens: readonly string[], index: number): boolean {
-	return redirectDescriptors.get(tokens)?.has(index) ?? false;
+export function tokenSource(tokens: readonly string[]): { text: string; starts: readonly number[] } | undefined {
+	return tokenSources.get(tokens);
 }
 
 export function isEscapedOrQuotedOperator(tokens: readonly string[], index: number): boolean {
@@ -104,12 +102,14 @@ export function joinedWord(tokens: readonly string[], index: number): { word: st
 export function sliceTokens(tokens: readonly string[], start: number, end?: number): string[] {
 	const result = tokens.slice(start, end);
 	const limit = end ?? tokens.length;
-	for (const map of [attachedValues, gluedTokens, escapedOrQuotedOperators, redirectDescriptors]) {
+	for (const map of [attachedValues, gluedTokens, escapedOrQuotedOperators, tokensAfterParenthesis]) {
 		const source = map.get(tokens);
 		if (source !== undefined) {
 			map.set(result, new Set([...source].filter((index) => index >= start && index < limit).map((index) => index - start)));
 		}
 	}
+	const origin = tokenSources.get(tokens);
+	if (origin !== undefined) tokenSources.set(result, { text: origin.text, starts: origin.starts.slice(start, limit) });
 	return result;
 }
 
@@ -137,12 +137,11 @@ export function tokenize(input: string): string[] {
 	gluedTokens.set(tokens, glued);
 	const escapedOrQuoted = new Set<number>();
 	escapedOrQuotedOperators.set(tokens, escapedOrQuoted);
-	const descriptors = new Set<number>();
-	redirectDescriptors.set(tokens, descriptors);
-	const continuations = new Map<number, number>();
-	expansionContinuations.set(tokens, continuations);
-	const openExpansions: string[] = [];
-	let expansionStart = 0;
+	const afterParenthesis = new Set<number>();
+	tokensAfterParenthesis.set(tokens, afterParenthesis);
+	const starts: number[] = [];
+	tokenSources.set(tokens, { text: input, starts });
+	let currentStart = 0;
 	let current = "";
 	let i = 0;
 	/** Whether the last pushed token ends exactly at `input[i]`. */
@@ -158,6 +157,7 @@ export function tokenize(input: string): string[] {
 				escapedOrQuoted.add(tokens.length);
 				uncertainOperators.add(tokens);
 			}
+			starts.push(currentStart);
 			tokens.push(current);
 			current = "";
 			return true;
@@ -166,29 +166,11 @@ export function tokenize(input: string): string[] {
 	}
 
 	function append(text: string) {
-		if (current === "") currentGlued = adjacent;
-		current += text;
-	}
-
-	function markRedirectDescriptor() {
-		if (input[i] !== "<" && input[i] !== ">" && !input.startsWith("2>", i)) return;
-		if (currentGlued || !REDIRECT_DESCRIPTOR.test(current)) return;
-		const start = i - current.length;
-		if (input.slice(start, i) !== current || !/^[\s;&|()]?$/.test(input[start - 1] ?? "")) return;
-		descriptors.add(tokens.length);
-	}
-
-	function trackExpansion(ch: string) {
-		const top = openExpansions[openExpansions.length - 1];
-		const opensBrace = ch === "{" && input[i - 1] === "$" && input[i - 2] !== "\\";
-		if ((ch === "`" && top === "`") || (ch === "}" && top === "}")) {
-			openExpansions.pop();
-			if (openExpansions.length > 0) return;
-			for (let k = expansionStart + 1; k <= tokens.length; k++) continuations.set(k, expansionStart);
-		} else if (ch === "`" || opensBrace) {
-			if (openExpansions.length === 0) expansionStart = tokens.length;
-			openExpansions.push(ch === "`" ? "`" : "}");
+		if (current === "") {
+			currentGlued = adjacent;
+			currentStart = i;
 		}
+		current += text;
 	}
 
 	function readOperator(): boolean {
@@ -196,8 +178,8 @@ export function tokenize(input: string): string[] {
 		const twoChar = input.slice(i, i + 2);
 		if (SHELL_OPERATORS.has(twoChar)) {
 			if (twoChar === "2>" && (current !== "" || adjacent || input[i - 1] === ")")) uncertainOperators.add(tokens);
-			markRedirectDescriptor();
 			flush();
+			starts.push(i);
 			tokens.push(twoChar);
 			i += 2;
 			adjacent = false;
@@ -205,9 +187,10 @@ export function tokenize(input: string): string[] {
 		}
 		const oneChar = input[i];
 		if (SHELL_OPERATORS.has(oneChar)) {
-			markRedirectDescriptor();
 			flush();
+			starts.push(i);
 			tokens.push(oneChar);
+			if (oneChar === ")" && /^\S/.test(characterAfter(i))) afterParenthesis.add(tokens.length);
 			i++;
 			adjacent = false;
 			return true;
@@ -271,6 +254,7 @@ export function tokenize(input: string): string[] {
 			const startsWord = current === "";
 			if (isAttached) attached.add(tokens.length + 1);
 			if (flush()) adjacent = true;
+			const quoteStart = i;
 			let segment = readQuoted();
 			let value = segment.text;
 			let expands = segment.expands;
@@ -304,6 +288,7 @@ export function tokenize(input: string): string[] {
 				escapedOrQuoted.add(tokens.length);
 				uncertainOperators.add(tokens);
 			}
+			starts.push(quoteStart);
 			tokens.push(value);
 			adjacent = true;
 			continue;
@@ -322,6 +307,7 @@ export function tokenize(input: string): string[] {
 			flush();
 			adjacent = false;
 			if (ch === "\n" && tokens.length > 0 && !(NEWLINE_CONTINUES_AFTER.has(tokens[tokens.length - 1]!) && isShellOperator(tokens, tokens.length - 1))) {
+				starts.push(i);
 				tokens.push(";");
 			}
 			i++;
@@ -330,7 +316,6 @@ export function tokenize(input: string): string[] {
 
 		// Regular character
 		append(ch);
-		trackExpansion(ch);
 		i++;
 	}
 

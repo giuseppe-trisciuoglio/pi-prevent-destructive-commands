@@ -9,10 +9,13 @@ import {
 	REDIS_DESTRUCTIVE_COMMANDS,
 	SHELL_OPERATORS,
 	SQL_CLIENTS,
+	SQL_CLIENT_LAUNCHERS,
 	SQL_STATEMENT_CLASSES,
+	type SqlClientLauncher,
 	type SqlClientSpec,
 } from "../config";
-import { isRunAsCommand } from "../cwd-tracking";
+import { isCommandPosition, isRunAsCommand } from "../cwd-tracking";
+import { isAttachedToParenthesis, isGluedToPrevious, isShellOperator } from "../tokenizer";
 import { isUnresolvable, readPayloadFile, segmentEnd } from "./remote-api";
 import { type CheckResult, SAFE, block } from "./types";
 
@@ -229,6 +232,109 @@ function isPipedInto(tokens: readonly string[], i: number): boolean {
 	return false;
 }
 
+function isLauncherOption(token: string): boolean {
+	return token.startsWith("-") && token !== "-";
+}
+
+interface LauncherWord {
+	index: number;
+	text: string;
+}
+
+function closingParenthesis(tokens: readonly string[], open: number): number {
+	let depth = 0;
+	for (let j = open; j < tokens.length; j++) {
+		if (!isShellOperator(tokens, j)) continue;
+		if (tokens[j] === "(") depth++;
+		else if (tokens[j] === ")" && --depth === 0) return j;
+	}
+	return tokens.length;
+}
+
+function hasOpenBacktick(text: string): boolean {
+	return text.split("`").length % 2 === 0;
+}
+
+function launcherWords(tokens: readonly string[], start: number): LauncherWord[] {
+	const words: LauncherWord[] = [];
+	let j = start;
+	while (j < tokens.length && !isShellOperator(tokens, j)) {
+		const word: LauncherWord = { index: j, text: tokens[j]! };
+		j++;
+		while (j < tokens.length) {
+			if (word.text.endsWith("$") && tokens[j] === "(") {
+				j = closingParenthesis(tokens, j) + 1;
+				word.text += "()";
+				if (j < tokens.length && isAttachedToParenthesis(tokens, j) && !isShellOperator(tokens, j)) word.text += tokens[j++];
+			} else if (hasOpenBacktick(word.text) || isGluedToPrevious(tokens, j)) {
+				word.text += tokens[j++];
+			} else {
+				break;
+			}
+		}
+		words.push(word);
+	}
+	return words;
+}
+
+function optionWidths(option: string, spec: SqlClientLauncher): readonly number[] {
+	if (option === "--" || option.includes("=") || spec.flags.has(option)) return [1];
+	if (spec.valueOptions.has(option)) return [2];
+	if (option.startsWith("--")) return [1, 2];
+	for (let k = 1; k < option.length; k++) {
+		const short = `-${option[k]}`;
+		if (spec.valueOptions.has(short)) return [k === option.length - 1 ? 2 : 1];
+		if (!spec.flags.has(short)) return [1, 2];
+	}
+	return [1];
+}
+
+function startedCommands(words: readonly LauncherWord[], spec: SqlClientLauncher): number[] {
+	const found: number[] = [];
+	const doubleDash = spec.commandAfterDoubleDash ? words.findIndex((word) => word.text === "--") : -1;
+	const pending: [number, number, number][] = [[0, 0, spec.operands]];
+	const seen = new Set<string>();
+	while (pending.length > 0) {
+		const [w, matched, operandsLeft] = pending.pop()!;
+		const word = words[w];
+		const state = `${w}:${matched}:${operandsLeft}`;
+		if (word === undefined || seen.has(state)) continue;
+		seen.add(state);
+		const subcommandsMatched = matched === spec.subcommands.length;
+		if (subcommandsMatched && doubleDash >= 0) {
+			const command = words[doubleDash + 1];
+			if (command !== undefined) found.push(command.index);
+		} else if (isLauncherOption(word.text)) {
+			for (const width of optionWidths(word.text, spec)) pending.push([w + width, matched, operandsLeft]);
+		} else if (!subcommandsMatched) {
+			if (word.text === spec.subcommands[matched]) pending.push([w + 1, matched + 1, operandsLeft]);
+		} else if (operandsLeft > 0) {
+			pending.push([w + 1, matched, operandsLeft - 1]);
+		} else {
+			found.push(word.index);
+		}
+	}
+	return found;
+}
+
+const launchedCommands = new WeakMap<readonly string[], ReadonlyMap<number, number>>();
+
+function findLaunchedCommands(tokens: readonly string[]): ReadonlyMap<number, number> {
+	const cached = launchedCommands.get(tokens);
+	if (cached !== undefined) return cached;
+	const launched = new Map<number, number>();
+	for (let k = 0; k < tokens.length; k++) {
+		const specs = SQL_CLIENT_LAUNCHERS.get(tokens[k]!);
+		if (specs === undefined || !isCommandPosition(tokens, k)) continue;
+		const words = launcherWords(tokens, k + 1);
+		for (const spec of specs) {
+			for (const command of startedCommands(words, spec)) launched.set(command, k);
+		}
+	}
+	launchedCommands.set(tokens, launched);
+	return launched;
+}
+
 export interface SqlInlineInput {
 	index: number;
 	text: string;
@@ -364,7 +470,10 @@ export function checkSqlClient(tokens: readonly string[], i: number, cwd: string
 
 	// The body of a heredoc on this command line is inspected by the heredoc hook.
 	const hasSource = inputs.inline.length > 0 || inputs.files.length > 0 || inputs.heredoc;
-	if (!hasSource && !inputs.informational && isRunAsCommand(tokens, i) && isPipedInto(tokens, i)) {
+	const launcher = findLaunchedCommands(tokens).get(i);
+	const fedByPipe =
+		(isRunAsCommand(tokens, i) && isPipedInto(tokens, i)) || (launcher !== undefined && isPipedInto(tokens, launcher));
+	if (!hasSource && !inputs.informational && fedByPipe) {
 		return uninspectable(client, "its SQL arrives through a pipe");
 	}
 	return SAFE;

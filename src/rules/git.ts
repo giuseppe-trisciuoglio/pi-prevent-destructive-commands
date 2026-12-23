@@ -4,8 +4,9 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { SHELL_OPERATORS } from "../config";
-import { expansionOpener, isGluedToPrevious, isRedirectDescriptor } from "../tokenizer";
+import { tokenSource } from "../tokenizer";
 import { resolvePath } from "./path-utils";
+import { type ShellWord, scanShellWords } from "./shell-words";
 import { type CheckResult, SAFE, block } from "./types";
 
 const GIT_GLOBAL_FLAGS_WITH_ARG: ReadonlySet<string> = new Set([
@@ -167,20 +168,46 @@ function ownArguments(rest: string[]): string[] {
 	return end === -1 ? rest : rest.slice(0, end);
 }
 
-function ownShellWords(tokens: string[], subIndex: number): { words: string[]; bare: string[] } {
-	const words: string[] = [];
-	const bare: string[] = [];
+const ONLY_QUOTE_CHARACTERS = /^[\\'"`]+$/;
+const BLANK_REST_OF_LINE = /[ \t\r]*(?:\n|$)/y;
+
+interface CheckoutArguments {
+	tokens: string[];
+	words: string[] | null;
+}
+
+function isCommentRemnant(text: string, word: ShellWord): boolean {
+	BLANK_REST_OF_LINE.lastIndex = word.end;
+	return ONLY_QUOTE_CHARACTERS.test(text.slice(word.start, word.end)) && BLANK_REST_OF_LINE.test(text);
+}
+
+function checkoutArguments(tokens: string[], subIndex: number): CheckoutArguments {
+	const own = ownArguments(tokens.slice(subIndex + 1));
+	const source = tokenSource(tokens);
+	const scan = source === undefined ? null : scanShellWords(source.text);
+	if (source === undefined || scan === null) return { tokens: own, words: null };
+	const subStart = source.starts[subIndex]!;
+	const subWord = scan.words[scan.wordAt[subStart]!];
+	if (subWord?.start !== subStart) return { tokens: own, words: null };
+
+	const words = new Map<number, string>();
+	let decided = true;
 	for (let k = subIndex + 1; k < tokens.length; k++) {
+		const position = source.starts[k]!;
+		if (scan.commandAt[position] !== scan.commandAt[subStart]) break;
+		const id = scan.wordAt[position]!;
+		if (id === -1) continue;
 		const token = tokens[k]!;
-		const expanded = (expansionOpener(tokens, k) ?? -1) > subIndex;
-		const continues = expanded || isGluedToPrevious(tokens, k);
-		if (!continues && SHELL_OPERATORS.has(token)) break;
-		if (isRedirectDescriptor(tokens, k)) continue;
-		if (!expanded) bare.push(token);
-		if (continues && words.length > 0) words[words.length - 1] += token;
-		else words.push(token);
+		const raw = source.text.slice(scan.words[id]!.start, scan.words[id]!.end).replaceAll("\\\n", "");
+		if (SHELL_OPERATORS.has(token) && raw.length <= token.length + 2) break;
+		if (isCommentRemnant(source.text, scan.words[id]!)) continue;
+		if (raw.includes("\n")) decided = false;
+		words.set(id, (words.get(id) ?? "") + token);
 	}
-	return { words, bare };
+	return {
+		tokens: own.filter((_, k) => scan.wordAt[source.starts[subIndex + 1 + k]!] !== -1),
+		words: decided ? [...words.values()] : null,
+	};
 }
 
 const REDIRECTIONS: ReadonlySet<string> = new Set([">", "<", ">>", "<<", "2>", "2>>"]);
@@ -256,14 +283,16 @@ function takesNextAsValue(arg: string): boolean {
 	return arg.startsWith("-") && branch !== -1 && branch === arg.length - 1;
 }
 
-function checkoutRestoresPaths({ words: args, bare }: ReturnType<typeof ownShellWords>): boolean {
-	if (args.some((a) => longOptionMatches(a, "--pathspec-from-file"))) return true;
-	const dashes = args.indexOf("--");
-	if (dashes !== -1) return dashes < args.length - 1;
-	if (bare.includes(".")) return true;
+function checkoutRestoresPaths({ tokens, words }: CheckoutArguments): boolean {
+	if (tokens.some((a) => longOptionMatches(a, "--pathspec-from-file"))) return true;
+	const dashes = tokens.indexOf("--");
+	if (dashes !== -1) return dashes < tokens.length - 1;
+	if (tokens.includes(".")) return true;
+	if (words === null) return false;
 	let positionals = 0;
-	for (let k = 0; k < args.length; k++) {
-		const arg = args[k]!;
+	for (let k = 0; k < words.length; k++) {
+		const arg = words[k]!;
+		if (arg === "--") return k < words.length - 1;
 		if (!arg.startsWith("-")) {
 			positionals++;
 			continue;
@@ -274,7 +303,7 @@ function checkoutRestoresPaths({ words: args, bare }: ReturnType<typeof ownShell
 }
 
 /** Checks the destructive forms of stash, restore, checkout, reflog, prune and remote. */
-function checkLocalDataLoss(sub: string, args: string[], shellWords: ReturnType<typeof ownShellWords>): CheckResult {
+function checkLocalDataLoss(sub: string, args: string[], checkout: () => CheckoutArguments): CheckResult {
 	if (sub === "stash" && (args[0] === "drop" || args[0] === "clear")) {
 		return block(`git stash ${args[0]} permanently deletes stashed changes`);
 	}
@@ -283,7 +312,7 @@ function checkLocalDataLoss(sub: string, args: string[], shellWords: ReturnType<
 			"git restore without --staged overwrites working tree files and discards local changes (use --staged to unstage only)",
 		);
 	}
-	if (sub === "checkout" && checkoutRestoresPaths(shellWords)) {
+	if (sub === "checkout" && checkoutRestoresPaths(checkout())) {
 		return block("git checkout -- <path> / git checkout . overwrites working tree files and discards local changes");
 	}
 	if (sub === "reflog" && firstPositional(args) === "delete") {
@@ -324,8 +353,7 @@ export function checkGit(
 		if (r.dangerous) return r;
 	}
 
-	const ownWords = ownArguments(rest).filter((_, k) => !isRedirectDescriptor(tokens, subIndex + 1 + k));
-	const own = checkLocalDataLoss(sub, ownWords, ownShellWords(tokens, subIndex));
+	const own = checkLocalDataLoss(sub, ownArguments(rest), () => checkoutArguments(tokens, subIndex));
 	if (own.dangerous) return own;
 
 	const commandArgs = argumentsAroundRedirections(rest);

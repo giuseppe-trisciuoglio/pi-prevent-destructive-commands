@@ -705,6 +705,112 @@ export const SQL_CLIENTS: Readonly<Record<string, SqlClientSpec>> = {
 /** Command names of the SQL clients in `SQL_CLIENTS`. */
 export const SQL_CLIENT_COMMANDS: ReadonlySet<string> = new Set(Object.keys(SQL_CLIENTS));
 
+export interface SqlClientLauncher {
+	readonly subcommands: readonly string[];
+	readonly operands: number;
+	readonly valueOptions: ReadonlySet<string>;
+	readonly flags: ReadonlySet<string>;
+	readonly commandAfterDoubleDash?: boolean;
+}
+
+function optionSet(...lists: readonly string[]): ReadonlySet<string> {
+	return new Set(lists.join(" ").split(" "));
+}
+
+const DOCKER_GLOBAL_VALUES = "-H --host -c --context -l --log-level --config --tlscacert --tlscert --tlskey";
+const DOCKER_GLOBAL_FLAGS = "-D --debug --tls --tlsverify";
+const PODMAN_GLOBAL_VALUES = "--url --connection --identity --log-level --root --runroot";
+const PODMAN_GLOBAL_FLAGS = "--remote";
+const COMPOSE_GLOBAL_VALUES = "-f --file -p --project-name --profile --env-file --project-directory --parallel --progress --ansi";
+const COMPOSE_GLOBAL_FLAGS = "--compatibility --dry-run --all-resources";
+const EXEC_VALUES = "-u --user -e --env -w --workdir --env-file --detach-keys";
+const EXEC_FLAGS = "-i --interactive -t --tty -d --detach --privileged";
+const RUN_VALUES =
+	"-a --attach -c --cpu-shares -e --env -h --hostname -l --label -m --memory --memory-swap --pids-limit --cpuset-cpus --health-interval --dns-search --annotation -p --publish -u --user -v --volume -w --workdir --name --network --net --network-alias --env-file --label-file --entrypoint --mount --tmpfs --platform --pull --restart --cpus --shm-size --ulimit --add-host --dns --ip --expose --link --device --gpus --ipc --pid --uts --userns --cgroupns --group-add --cap-add --cap-drop --security-opt --sysctl --log-driver --log-opt --runtime --isolation --volumes-from --cidfile --stop-signal --stop-timeout --health-cmd --detach-keys";
+const RUN_FLAGS =
+	"-i --interactive -t --tty -d --detach --rm -P --publish-all -q --quiet --init --privileged --read-only --sig-proxy --no-healthcheck --oom-kill-disable";
+const COMPOSE_EXEC_VALUES = "-e --env -u --user -w --workdir --index";
+const COMPOSE_EXEC_FLAGS = "-i --interactive -t --tty -T --no-TTY -d --detach --privileged";
+const COMPOSE_RUN_VALUES =
+	"-e --env -l --label -p --publish -u --user -v --volume -w --workdir --name --entrypoint --cap-add --cap-drop --pull";
+const COMPOSE_RUN_FLAGS =
+	"-i --interactive -t --tty -T --no-TTY -d --detach --rm -P --service-ports -q --quiet-pull --build --no-deps --use-aliases --remove-orphans";
+
+function containerLauncher(
+	subcommands: readonly string[],
+	values: readonly string[],
+	flags: readonly string[],
+): SqlClientLauncher {
+	return { subcommands, operands: 1, valueOptions: optionSet(...values), flags: optionSet(...flags) };
+}
+
+export const SQL_CLIENT_LAUNCHERS: ReadonlyMap<string, readonly SqlClientLauncher[]> = new Map<string, readonly SqlClientLauncher[]>([
+	[
+		"docker",
+		[
+			containerLauncher(["exec"], [DOCKER_GLOBAL_VALUES, EXEC_VALUES], [DOCKER_GLOBAL_FLAGS, EXEC_FLAGS]),
+			containerLauncher(["run"], [DOCKER_GLOBAL_VALUES, RUN_VALUES], [DOCKER_GLOBAL_FLAGS, RUN_FLAGS]),
+			containerLauncher(
+				["compose", "exec"],
+				[DOCKER_GLOBAL_VALUES, COMPOSE_GLOBAL_VALUES, COMPOSE_EXEC_VALUES],
+				[DOCKER_GLOBAL_FLAGS, COMPOSE_GLOBAL_FLAGS, COMPOSE_EXEC_FLAGS],
+			),
+			containerLauncher(
+				["compose", "run"],
+				[DOCKER_GLOBAL_VALUES, COMPOSE_GLOBAL_VALUES, COMPOSE_RUN_VALUES],
+				[DOCKER_GLOBAL_FLAGS, COMPOSE_GLOBAL_FLAGS, COMPOSE_RUN_FLAGS],
+			),
+		],
+	],
+	[
+		"docker-compose",
+		[
+			containerLauncher(
+				["exec"],
+				[DOCKER_GLOBAL_VALUES, COMPOSE_GLOBAL_VALUES, COMPOSE_EXEC_VALUES],
+				[DOCKER_GLOBAL_FLAGS, COMPOSE_GLOBAL_FLAGS, COMPOSE_EXEC_FLAGS],
+			),
+			containerLauncher(
+				["run"],
+				[DOCKER_GLOBAL_VALUES, COMPOSE_GLOBAL_VALUES, COMPOSE_RUN_VALUES],
+				[DOCKER_GLOBAL_FLAGS, COMPOSE_GLOBAL_FLAGS, COMPOSE_RUN_FLAGS],
+			),
+		],
+	],
+	[
+		"podman",
+		[
+			containerLauncher(["exec"], [PODMAN_GLOBAL_VALUES, EXEC_VALUES], [PODMAN_GLOBAL_FLAGS, EXEC_FLAGS]),
+			containerLauncher(["run"], [PODMAN_GLOBAL_VALUES, RUN_VALUES, "--pod"], [PODMAN_GLOBAL_FLAGS, RUN_FLAGS]),
+		],
+	],
+	[
+		"kubectl",
+		[
+			{
+				subcommands: ["exec"],
+				operands: 1,
+				valueOptions: optionSet(
+					"-n --namespace -c --container -f --filename -s --server -v --context --cluster --user --kubeconfig --token --as --as-group --request-timeout --pod-running-timeout",
+				),
+				flags: optionSet("-i --stdin -t --tty -q --quiet"),
+				commandAfterDoubleDash: true,
+			},
+		],
+	],
+	[
+		"ssh",
+		[
+			{
+				subcommands: [],
+				operands: 1,
+				valueOptions: optionSet("-B -b -c -D -E -e -F -I -i -J -L -l -m -O -o -P -p -Q -R -S -W -w"),
+				flags: optionSet("-4 -6 -A -a -C -f -G -g -K -k -M -N -n -q -s -T -t -V -v -X -x -Y -y"),
+			},
+		],
+	],
+]);
+
 /** A class of destructive SQL statement recognised by keyword (see `rules/data-store.ts`). */
 export interface SqlStatementClass {
 	label: string;
