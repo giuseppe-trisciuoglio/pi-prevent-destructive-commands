@@ -101,9 +101,14 @@ handling (readable, not writable; see
   `rm -rf 2>&1 .git`, `rm -rf &>/dev/null .git`, `rm -rf 2>/dev/null /etc`
   and `rm -rf 1>/dev/null /etc` are blocked, while the redirect target itself
   is not an operand and `rm -rf dist 2>/dev/null`, `rm -rf 2>/dev/null dist`
-  and `rm -rf dist >/dev/null 2>&1; ls .git` stay allowed. Descriptors and
-  chained redirection operators (`2>>`, `2>&1`, `&>`, here-strings and process
-  substitutions) are skipped with their targets. Other guards that still stop
+  and `rm -rf dist >/dev/null 2>&1; ls .git` stay allowed. The whole target
+  word is skipped in any order, including text before and after substitutions,
+  variables, backticks and quoted pieces (`logs/$(date +%F).log`,
+  `"$D"/$(x).log`), after `>>`, `2>` and `&>` and with several redirects;
+  descriptors and chained redirection operators (`2>>`, `2>&1`, `&>`, here-strings
+  and process substitutions) are skipped with their targets. A quoted or escaped
+  operator is an operand, not a redirect (`rm -rf ">" .git`, `rm -rf \> .git`).
+  Other guards that still stop
   at the first shell operator (git stash/reflog/remote/worktree subcommand
   checks, `crontab`, `systemctl`/`init`, registry and cloud CLIs, AWS, non-git
   VCS CLIs and `gh` subcommands) are unchanged and keep their previous verdicts.

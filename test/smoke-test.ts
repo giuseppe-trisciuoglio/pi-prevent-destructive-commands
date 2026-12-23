@@ -248,6 +248,14 @@ const cases: CheckCase[] = [
 	{ command: "rm -rf dist 2>/dev/null", expectBlocked: false, note: "redirect after a target inside cwd" },
 	{ command: "rm -rf 2>>/dev/null dist", expectBlocked: false, note: "append redirect before a target inside cwd" },
 	{ command: "rm -rf dist >/dev/null 2>&1; ls .git", expectBlocked: false, note: "redirected rm then harmless ls" },
+	{ command: "rm -rf > logs/$(date +%F).log /etc", expectBlocked: true, note: "redirect target mixes text and substitution" },
+	{ command: "rm -rf > a$(x)b /etc", expectBlocked: true, note: "redirect target ends with text after substitution" },
+	{ command: "rm -rf > logs/$(date +%F).log dist", expectBlocked: false, note: "redirect target with substitution before inside target" },
+	{ command: "rm -rf > `date +%F`.log /etc", expectBlocked: true, note: "backtick in redirect target before operand" },
+	{ command: "rm -rf \">\" /etc", expectBlocked: true, note: "quoted redirect operator is an operand" },
+	{ command: "rm -rf \\> /etc", expectBlocked: true, note: "escaped redirect operator is an operand" },
+	{ command: "rm -rf '<' /etc", expectBlocked: true, note: "quoted input redirect operator is an operand" },
+	{ command: "rm -rf \">\" dist", expectBlocked: false, note: "quoted operator and inside target" },
 
 	// ─── cd tracking ────────────────────────────────────────────────────────
 	{
