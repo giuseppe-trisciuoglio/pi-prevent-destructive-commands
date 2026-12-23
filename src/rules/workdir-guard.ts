@@ -33,6 +33,7 @@ import {
 } from "../config";
 import {
 	ANY_WORD_WRAPPERS,
+	MAX_CANDIDATE_DIRECTORIES,
 	type CwdState,
 	applyCd,
 	atCommandStart,
@@ -42,6 +43,7 @@ import {
 	isCommandPosition,
 	isRunAsCommand,
 	parseCdOperands,
+	unionCandidates,
 } from "../cwd-tracking";
 import { NestedVerdicts, checkReadings } from "../comments";
 import { hasBraceList, hasGlobMagic, hasShellVariable } from "./glob";
@@ -1090,6 +1092,12 @@ function checkProgramLiteral(literal: string, cwd: string, boundaryCwd: string, 
 const UNCERTAIN_CD_HINT =
 	' (a preceding "cd" is not certain to take effect, so the path is also resolved from the directory before it — chain the commands with "&&")';
 
+function tooManyWorkingDirectories(): CheckResult {
+	return block(
+		`"cd" can lead to more than ${MAX_CANDIDATE_DIRECTORIES} possible working directories, so the working directory cannot be statically resolved`,
+	);
+}
+
 /** `CDPATH=…` or `CDPATH+=…`, alone or after `export`/`declare`. */
 const CDPATH_ASSIGNMENT = /^CDPATH\+?=/;
 
@@ -1986,6 +1994,7 @@ function checkCommandTokens(
 			state = atCommandStart(tokens, i, state);
 			cursor.setCurrentCwd(state);
 		}
+		if (state.unresolved) return tooManyWorkingDirectories();
 		// Every directory the shell may be in here (see `cwd-tracking.ts`): a check must pass for all of them.
 		const cwds = state.cwds;
 		const forEachCwd = (check: (candidate: string) => CheckResult): CheckResult => {
@@ -2230,7 +2239,10 @@ function checkCommandTokens(
 			const literalTarget = typeof expandedTarget === "string" ? expandedTarget : target;
 			if (token === "pushd" && plainPushd) pushdStack.push(state);
 			const next = applyCd(tokens, i, cd.end, state, (candidate) => resolvePath(literalTarget, candidate) ?? candidate);
-			visited = [...new Set([...visited, ...next.chain])];
+			if (next.unresolved) return tooManyWorkingDirectories();
+			const mergedVisited = unionCandidates(visited, next.chain);
+			if (mergedVisited === null) return tooManyWorkingDirectories();
+			visited = mergedVisited;
 			cursor.setCurrentCwd(next);
 			cursor.skipTo(cd.end);
 			continue;
@@ -2244,13 +2256,18 @@ function checkCommandTokens(
 			if (previous !== undefined) {
 				pushdStack.pop();
 				if (controlOperatorAfter(tokens, popd.end) === "&&") {
-					cursor.setCurrentCwd({ cwds: previous.cwds, chain: [...new Set([...state.chain, ...previous.cwds])] });
+					const chain = unionCandidates(state.chain, previous.cwds);
+					if (chain === null) return tooManyWorkingDirectories();
+					cursor.setCurrentCwd({ cwds: previous.cwds, chain, unresolved: false });
 					cursor.skipTo(popd.end);
 					continue;
 				}
 			}
-			const all = [...new Set([...cwds, ...visited])];
-			cursor.setCurrentCwd({ cwds: all, chain: [...new Set([...state.chain, ...all])] });
+			const all = unionCandidates(cwds, visited);
+			if (all === null) return tooManyWorkingDirectories();
+			const chain = unionCandidates(state.chain, all);
+			if (chain === null) return tooManyWorkingDirectories();
+			cursor.setCurrentCwd({ cwds: all, chain, unresolved: false });
 			continue;
 		}
 
