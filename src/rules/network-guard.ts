@@ -12,8 +12,8 @@
  */
 
 import { isIPv4 } from "node:net";
-import { SHELL_OPERATORS, WRAPPER_COMMANDS } from "../config";
-import { runsAsCommandWord } from "./workdir-guard";
+import { SHELL_OPERATORS, WRAPPER_COMMANDS, NETWORK_GUARD_CLIENTS } from "../config";
+import { runsAsCommandWord } from "./command-words";
 import { SHELL_COMMAND_KEYWORDS } from "../cwd-tracking";
 import {
 	httpieTargets,
@@ -44,8 +44,7 @@ const TARGET_PARSERS: ReadonlyMap<string, TargetParser> = new Map([
 	["rsync", rsyncTargets],
 ]);
 
-/** Clients covered by the network guard. */
-export const NETWORK_GUARD_CLIENTS: ReadonlySet<string> = new Set(TARGET_PARSERS.keys());
+export { NETWORK_GUARD_CLIENTS };
 
 /** Clients that open a connection or transfer files rather than send an HTTP request. */
 const REMOTE_ACCESS_CLIENTS: ReadonlySet<string> = new Set(["ssh", "scp", "sftp", "rsync"]);

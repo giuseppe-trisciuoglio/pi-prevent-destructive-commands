@@ -10,7 +10,7 @@
  */
 
 import { WRAPPER_COMMANDS } from "./config";
-import { runsAsCommandWord } from "./rules/workdir-guard";
+import { runsAsCommandWord } from "./rules/command-words";
 import { COMMAND_SEPARATORS } from "./token-segments";
 import { isEscapedOrQuotedOperator, isGluedToPrevious, isShellOperator, joinedWord, tokenSource } from "./tokenizer";
 import { scanShellWords, type ShellScan } from "./rules/shell-words";
