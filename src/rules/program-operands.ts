@@ -13,13 +13,6 @@ import { isAttachedValue } from "../tokenizer";
 /** Language of an inline program, used to extract its string literals. */
 export type ProgramLanguage = "awk" | "js" | "python" | "ruby" | "perl";
 
-export type ProgramLiteralCall = "write" | "read" | "shell" | "unknown";
-
-export interface ProgramLiteral {
-	value: string;
-	call: ProgramLiteralCall;
-}
-
 export interface ProgramOperandClassification {
 	/** Token indices holding regular-expression patterns or free text (never paths). */
 	patternIndices: Set<number>;
@@ -518,493 +511,21 @@ const REGEX_CALL = /(?:\bre\.(?:sub|subn|match|fullmatch|search|compile|findall|
 
 const PRINT_CALL = /\bconsole\.(?:debug|error|info|log|warn)\s*\(\s*$/;
 
-interface ProgramCallFrame {
-	name: string | null;
-	nameStart: number;
-	open: number;
-	argIndex: number;
-	argStart: number;
-	kind: "call" | "group" | "collection";
-	closeChar: string;
-	close?: number | null;
-	arguments?: string[] | null;
-}
-
-function identifierBefore(program: string, index: number): { name: string; start: number } | null {
-	let k = index - 1;
-	while (k >= 0 && /\s/.test(program[k]!)) k--;
-	const end = k + 1;
-	while (k >= 0 && /[A-Za-z0-9_$]/.test(program[k]!)) k--;
-	if (k + 1 === end) return null;
-	return { name: program.slice(k + 1, end), start: k + 1 };
-}
-
-function updateProgramCallStack(program: string, index: number, stack: ProgramCallFrame[]): void {
-	const character = program[index]!;
-	if (character === "(" || character === "[" || character === "{") {
-		const callee = character === "(" ? identifierBefore(program, index) : null;
-		stack.push({
-			name: callee?.name ?? null,
-			nameStart: callee?.start ?? index,
-			open: index,
-			argIndex: 0,
-			argStart: index + 1,
-			kind: callee !== null ? "call" : character === "(" ? "group" : "collection",
-			closeChar: character === "(" ? ")" : character === "[" ? "]" : "}",
-		});
-		return;
-	}
-	if (character === ")" || character === "]" || character === "}") {
-		for (let k = stack.length - 1; k >= 0; k--) {
-			if (stack[k]!.closeChar === character) {
-				stack.length = k;
-				return;
-			}
-		}
-		return;
-	}
-	if (character === ",") {
-		const top = stack[stack.length - 1];
-		if (top !== undefined && top.kind === "call") {
-			top.argIndex++;
-			top.argStart = index + 1;
-		}
-	}
-}
-
-function callArgumentsAt(program: string, open: number, language: "js" | "python"): { args: string[]; close: number } | null {
-	const args: string[] = [];
-	let start = open + 1;
-	let depth = 0;
-	let i = open + 1;
-	while (i < program.length) {
-		const character = program[i]!;
-		if (character === "'" || character === '"' || (language === "js" && character === "`")) {
-			const end = skipProgramString(program, i, language);
-			if (end === null) return null;
-			i = end;
-			continue;
-		}
-		if (language === "python" && character === "#") {
-			while (i < program.length && program[i] !== "\n") i++;
-			continue;
-		}
-		if (language === "js" && character === "/" && program[i + 1] === "/") {
-			while (i < program.length && program[i] !== "\n") i++;
-			continue;
-		}
-		if (language === "js" && character === "/" && program[i + 1] === "*") {
-			const close = program.indexOf("*/", i + 2);
-			if (close < 0) return null;
-			i = close + 2;
-			continue;
-		}
-		if (character === "(" || character === "[" || character === "{") {
-			depth++;
-			i++;
-			continue;
-		}
-		if (character === ")") {
-			if (depth === 0) {
-				args.push(program.slice(start, i));
-				return { args, close: i };
-			}
-			depth--;
-			i++;
-			continue;
-		}
-		if (character === "]" || character === "}") {
-			if (depth > 0) depth--;
-			i++;
-			continue;
-		}
-		if (character === "," && depth === 0) {
-			args.push(program.slice(start, i));
-			start = i + 1;
-		}
-		i++;
-	}
-	return null;
-}
-
-function frameArguments(program: string, frame: ProgramCallFrame, language: "js" | "python"): string[] | null {
-	if (frame.arguments === undefined) {
-		const parsed = callArgumentsAt(program, frame.open, language);
-		frame.close = parsed?.close ?? null;
-		frame.arguments = parsed?.args ?? null;
-	}
-	return frame.arguments ?? null;
-}
-
-interface CalleeContext {
-	dotted: boolean;
-	receiver: string;
-	text: string;
-}
-
-function calleeContext(program: string, frame: ProgramCallFrame): CalleeContext {
-	let k = frame.nameStart - 1;
-	while (k >= 0 && /\s/.test(program[k]!)) k--;
-	const dotted = k >= 0 && program[k] === ".";
-	if (!dotted) return { dotted, receiver: "", text: "" };
-	const text = program.slice(Math.max(0, frame.nameStart - 160), frame.nameStart);
-	let r = k - 1;
-	while (r >= 0 && /\s/.test(program[r]!)) r--;
-	const end = r + 1;
-	while (r >= 0 && /[A-Za-z0-9_$]/.test(program[r]!)) r--;
-	return { dotted, receiver: r + 1 < end ? program.slice(r + 1, end) : "", text };
-}
-
-function simpleQuotedString(text: string): string | null {
-	const match = /^([rRbBuUfF]{0,2})(['"])([\s\S]*)\2$/.exec(text.trim());
-	if (match === null || match[3]!.includes("\\")) return null;
-	return match[3]!;
-}
-
-function stripQuotedText(text: string, language: "js" | "python"): string {
-	let out = "";
-	let i = 0;
-	while (i < text.length) {
-		const character = text[i]!;
-		if (character === "'" || character === '"' || (language === "js" && character === "`")) {
-			const end = skipProgramString(text, i, language);
-			if (end === null) return out;
-			out += " ";
-			i = end;
-			continue;
-		}
-		out += character;
-		i++;
-	}
-	return out;
-}
-
-const JS_WRITE_PATH_ARGS: ReadonlyMap<string, readonly number[]> = new Map([
-	["rm", [0]], ["rmSync", [0]], ["rmdir", [0]], ["rmdirSync", [0]],
-	["unlink", [0]], ["unlinkSync", [0]], ["truncate", [0]], ["truncateSync", [0]],
-	["mkdir", [0]], ["mkdirSync", [0]], ["chmod", [0]], ["chmodSync", [0]],
-	["lchmod", [0]], ["lchmodSync", [0]], ["chown", [0]], ["chownSync", [0]],
-	["lchown", [0]], ["lchownSync", [0]], ["utimes", [0]], ["utimesSync", [0]],
-	["lutimes", [0]], ["lutimesSync", [0]], ["writeFile", [0]], ["writeFileSync", [0]],
-	["appendFile", [0]], ["appendFileSync", [0]], ["createWriteStream", [0]],
-	["rename", [0, 1]], ["renameSync", [0, 1]], ["copyFile", [1]], ["copyFileSync", [1]],
-	["cp", [1]], ["cpSync", [1]], ["link", [1]], ["linkSync", [1]], ["symlink", [1]], ["symlinkSync", [1]],
-]);
-
-const JS_READ_NAMES: ReadonlySet<string> = new Set([
-	"readFile", "readFileSync", "readdir", "readdirSync", "stat", "statSync", "lstat", "lstatSync",
-	"exists", "existsSync", "access", "accessSync", "realpath", "realpathSync", "readlink", "readlinkSync",
-	"opendir", "opendirSync", "glob", "globSync", "createReadStream", "statfs", "statfsSync",
-]);
-
-const PY_SUBPROCESS_NAMES: ReadonlySet<string> = new Set([
-	"run", "call", "check_call", "check_output", "Popen", "getstatusoutput", "getoutput",
-]);
-
-const PY_OS_WRITE_PATH_ARGS: ReadonlyMap<string, readonly number[]> = new Map([
-	["remove", [0]], ["unlink", [0]], ["rmdir", [0]], ["truncate", [0]],
-	["mkdir", [0]], ["makedirs", [0]], ["chmod", [0]], ["chown", [0]], ["lchmod", [0]], ["lchown", [0]],
-	["utime", [0]], ["rename", [0, 1]], ["renames", [0, 1]], ["replace", [0, 1]], ["link", [1]], ["symlink", [1]],
-]);
-
-const PY_SHUTIL_WRITE_PATH_ARGS: ReadonlyMap<string, readonly number[]> = new Map([
-	["rmtree", [0]], ["move", [0, 1]], ["copy", [1]], ["copy2", [1]], ["copyfile", [1]],
-	["copytree", [1]], ["copymode", [1]], ["copystat", [1]], ["chown", [0]],
-]);
-
-const PY_PATH_PRESERVING: ReadonlySet<string> = new Set([
-	"join", "abspath", "realpath", "normpath", "dirname", "basename", "expanduser", "expandvars", "relpath",
-]);
-
-const JS_PATH_PRESERVING: ReadonlySet<string> = new Set(["join", "resolve", "normalize", "dirname", "basename"]);
-
-const PY_PATHLIB_WRITE_METHODS: ReadonlySet<string> = new Set([
-	"unlink", "rmdir", "write_text", "write_bytes", "touch", "mkdir", "rename", "replace", "chmod", "lchmod",
-	"symlink_to", "hardlink_to", "link_to",
-]);
-
-const PY_PATHLIB_READ_METHODS: ReadonlySet<string> = new Set([
-	"read_text", "read_bytes", "exists", "is_dir", "is_file", "is_symlink", "is_block_device", "is_char_device",
-	"is_fifo", "is_socket", "is_mount", "stat", "lstat", "readlink", "iterdir", "glob", "rglob", "samefile",
-	"owner", "group", "is_absolute", "is_relative_to",
-]);
-
-const PY_PATHLIB_BUILDER_METHODS: ReadonlySet<string> = new Set([
-	"resolve", "absolute", "expanduser", "with_name", "with_suffix", "with_stem", "joinpath", "relative_to",
-	"as_posix", "as_uri",
-]);
-
-function openModeKind(modeText: string | undefined, language: "js" | "python"): ProgramLiteralCall {
-	if (modeText === undefined) return language === "python" ? "read" : "unknown";
-	const trimmed = modeText.trim();
-	const value = simpleQuotedString(trimmed);
-	if (value !== null) return /[wax+]/i.test(value) ? "write" : "read";
-	if (/\bO_WRONLY\b|\bO_RDWR\b|\bO_CREAT\b|\bO_TRUNC\b|\bO_APPEND\b/.test(trimmed)) return "write";
-	if (/\bO_RDONLY\b/.test(trimmed)) return "read";
-	return "unknown";
-}
-
-function modeArgument(args: readonly string[], positionalIndex: number): string | undefined {
-	for (const arg of args) {
-		const match = /^mode\s*=\s*([\s\S]*)$/.exec(arg.trim());
-		if (match !== null) return match[1];
-	}
-	const positional = args[positionalIndex];
-	if (positional === undefined) return undefined;
-	const trimmed = positional.trim();
-	if (/^[A-Za-z_]\w*\s*=/.test(trimmed)) return undefined;
-	return trimmed;
-}
-
-function pythonSubprocessShell(args: readonly string[] | null, language: "js" | "python"): boolean {
-	if (args === null) return false;
-	return args.some((arg) => /\bshell\s*=\s*True\b/.test(stripQuotedText(arg, language)));
-}
-
-function isChildProcessContext(context: CalleeContext): boolean {
-	if (/child_process|child-process|childProcess/.test(context.text)) return true;
-	return /^(?:cp|proc|child|childProcess|child_process|sh|shell)$/.test(context.receiver);
-}
-
-function jsFrameKind(name: string, context: CalleeContext, frame: ProgramCallFrame, args: readonly string[] | null): ProgramLiteralCall | "preserve" {
-	if (name === "execSync" || name === "exec") {
-		if (!context.dotted || isChildProcessContext(context)) return "shell";
-	}
-	if (name === "open" || name === "openSync") {
-		if (frame.argIndex !== 0 || args === null) return "unknown";
-		return openModeKind(args[1], "js");
-	}
-	const writeArgs = JS_WRITE_PATH_ARGS.get(name);
-	if (writeArgs !== undefined) return writeArgs.includes(frame.argIndex) ? "write" : "unknown";
-	if (JS_READ_NAMES.has(name)) return frame.argIndex === 0 ? "read" : "unknown";
-	if (JS_PATH_PRESERVING.has(name)) {
-		if (!context.dotted || context.receiver === "path" || context.receiver === "p" || context.receiver === "posix" || /\.(?:path|posix)\s*\.\s*$/.test(context.text) || /require\s*\(\s*['"](?:node:)?path['"]\s*\)\s*\.\s*$/.test(context.text)) return "preserve";
-	}
-	return "unknown";
-}
-
-function pythonOpenKind(frame: ProgramCallFrame, args: readonly string[] | null, language: "js" | "python", positionalModeIndex: number): ProgramLiteralCall {
-	if (args === null) return "unknown";
-	const current = args[frame.argIndex]?.trim() ?? "";
-	const keyword = /^([A-Za-z_]\w*)\s*=/.exec(current);
-	if (keyword !== null && keyword[1] !== "file") return "unknown";
-	if (keyword === null && frame.argIndex !== 0) return "unknown";
-	return openModeKind(modeArgument(args, positionalModeIndex), language);
-}
-
-function skipSpacesForward(text: string, start: number): number {
-	let i = start;
-	while (i < text.length && /\s/.test(text[i]!)) i++;
-	return i;
-}
-
-function pathlibChainKind(program: string, start: number, language: "js" | "python"): ProgramLiteralCall | "preserve" {
-	let i = skipSpacesForward(program, start);
-	let guard = 0;
-	while (guard++ < 32 && i < program.length) {
-		const character = program[i]!;
-		if (character === ".") {
-			i = skipSpacesForward(program, i + 1);
-			const nameStart = i;
-			while (i < program.length && /[A-Za-z0-9_]/.test(program[i]!)) i++;
-			const name = program.slice(nameStart, i);
-			if (name === "") return "unknown";
-			const p = skipSpacesForward(program, i);
-			const call = p < program.length && program[p] === "(" ? callArgumentsAt(program, p, language) : null;
-			if (PY_PATHLIB_WRITE_METHODS.has(name)) return "write";
-			if (PY_PATHLIB_READ_METHODS.has(name)) return "read";
-			if (name === "open") {
-				if (call === null) return "unknown";
-				return openModeKind(modeArgument(call.args, 0), language);
-			}
-			if (PY_PATHLIB_BUILDER_METHODS.has(name)) {
-				if (p < program.length && program[p] === "(") {
-					if (call === null) return "unknown";
-					i = call.close + 1;
-				} else {
-					i = p;
-				}
-				continue;
-			}
-			return "unknown";
-		}
-		if (character === "/") {
-			i = skipSpacesForward(program, i + 1);
-			if (i < program.length && (program[i] === "'" || program[i] === '"' || program[i] === "`")) {
-				const end = skipProgramString(program, i, language);
-				if (end === null) return "unknown";
-				i = end;
-			} else {
-				while (i < program.length && !/[\s)./]/.test(program[i]!)) i++;
-			}
-			continue;
-		}
-		if (character === ")" || character === "(" || character === "]") {
-			i++;
-			continue;
-		}
-		return "preserve";
-	}
-	return "preserve";
-}
-
-function pathlibPathKind(frame: ProgramCallFrame, program: string, language: "js" | "python"): ProgramLiteralCall | "preserve" {
-	if (frameArguments(program, frame, language) === null || frame.close === null || frame.close === undefined) return "unknown";
-	return pathlibChainKind(program, frame.close + 1, language);
-}
-
-function pathlibReceiverContext(context: CalleeContext): boolean {
-	return context.dotted && /(?:Path|PurePath|PosixPath|WindowsPath|PurePosixPath|PureWindowsPath)\s*\([^()]*\)\s*\.\s*$/.test(context.text);
-}
-
-function pythonFrameKind(name: string, context: CalleeContext, frame: ProgramCallFrame, program: string, language: "js" | "python", args: readonly string[] | null): ProgramLiteralCall | "preserve" {
-	if (pathlibReceiverContext(context) && ["rename", "replace", "symlink_to", "hardlink_to", "link_to"].includes(name) && frame.argIndex === 0) return "write";
-	if (name === "system" || name === "popen") {
-		if (!context.dotted || context.receiver === "os" || context.receiver === "posix") return "shell";
-	}
-	if (name === "create_subprocess_shell") return "shell";
-	if (PY_SUBPROCESS_NAMES.has(name)) {
-		const subprocessContext = context.receiver === "subprocess" || /\bsubprocess\b/.test(context.text);
-		if ((!context.dotted || subprocessContext) && pythonSubprocessShell(args, language)) {
-			const current = args !== null ? (args[frame.argIndex]?.trim() ?? "") : "";
-			const keyword = /^([A-Za-z_]\w*)\s*=/.exec(current);
-			if (keyword === null || keyword[1] === "args" || keyword[1] === "command" || keyword[1] === "cmd") return "shell";
-		}
-	}
-	if (name === "Path" || name === "PurePath" || name === "PosixPath" || name === "WindowsPath" || name === "PurePosixPath" || name === "PureWindowsPath") {
-		if (!context.dotted || context.receiver === "pathlib") return pathlibPathKind(frame, program, language);
-		return "unknown";
-	}
-	if (name === "open") {
-		if (context.receiver === "os") {
-			if (frame.argIndex !== 0 || args === null) return "unknown";
-			return openModeKind(args[1], "python");
-		}
-		if (!context.dotted || context.receiver === "io" || context.receiver === "builtins") {
-			return pythonOpenKind(frame, args, language, 1);
-		}
-		return "unknown";
-	}
-	const osContext = !context.dotted || context.receiver === "os" || context.receiver === "posix" || context.receiver === "nt";
-	if (osContext) {
-		const writeArgs = PY_OS_WRITE_PATH_ARGS.get(name);
-		if (writeArgs !== undefined) return writeArgs.includes(frame.argIndex) ? "write" : "unknown";
-	}
-	const shutilContext = !context.dotted || context.receiver === "shutil";
-	if (shutilContext) {
-		const writeArgs = PY_SHUTIL_WRITE_PATH_ARGS.get(name);
-		if (writeArgs !== undefined) return writeArgs.includes(frame.argIndex) ? "write" : "unknown";
-	}
-	if (PY_PATH_PRESERVING.has(name)) {
-		if (context.receiver === "path" || context.receiver === "posixpath" || context.receiver === "ntpath" || !context.dotted) return "preserve";
-	}
-	if (osContext && ["listdir", "scandir", "stat", "lstat", "access", "readlink", "walk", "getsize"].includes(name)) return frame.argIndex === 0 ? "read" : "unknown";
-	return "unknown";
-}
-
-function classifyLiteralCall(program: string, stack: readonly ProgramCallFrame[], language: "js" | "python", literalStart: number): ProgramLiteralCall {
-	let checkedPrefix = false;
-	for (let index = stack.length - 1; index >= 0; index--) {
-		const frame = stack[index]!;
-		if (frame.kind === "collection") return "unknown";
-		if (frame.kind === "group" || frame.name === null) continue;
-		if (!checkedPrefix) {
-			checkedPrefix = true;
-			const prefix = program.slice(frame.argStart, literalStart);
-			if (!/^[\s(]*(?:(?:[A-Za-z_$][\w$]*)\s*=\s*)?$/.test(prefix)) return "unknown";
-		}
-		const context = calleeContext(program, frame);
-		const args = frameArguments(program, frame, language);
-		const kind = language === "js"
-			? jsFrameKind(frame.name, context, frame, args)
-			: pythonFrameKind(frame.name, context, frame, program, language, args);
-		if (kind === "preserve") continue;
-		return kind;
-	}
-	return "unknown";
-}
-
-const JS_REGEX_PREFIX_WORDS: ReadonlySet<string> = new Set([
-	"return", "typeof", "case", "in", "of", "delete", "void", "new", "do", "else", "yield", "await", "throw",
-]);
-
-function jsRegexCanStart(program: string, index: number): boolean {
-	let k = index - 1;
-	while (k >= 0 && /\s/.test(program[k]!)) k--;
-	if (k < 0) return true;
-	const character = program[k]!;
-	if ("([{,;:=!?&|+-*%^~<>/".includes(character)) return true;
-	if (/[A-Za-z_$]/.test(character)) {
-		let start = k;
-		while (start >= 0 && /[A-Za-z0-9_$]/.test(program[start]!)) start--;
-		return JS_REGEX_PREFIX_WORDS.has(program.slice(start + 1, k + 1));
-	}
-	return false;
-}
-
-function jsRegexEndAt(program: string, start: number): number | null {
-	let inClass = false;
-	let index = start + 1;
-	while (index < program.length) {
-		const character = program[index]!;
-		if (character === "\\") {
-			index += 2;
-			continue;
-		}
-		if (character === "\n" || character === "\r") return null;
-		if (inClass) {
-			if (character === "]") inClass = false;
-		} else if (character === "[") {
-			inClass = true;
-		} else if (character === "/") {
-			return index + 1;
-		}
-		index++;
-	}
-	return null;
-}
-
 /**
  * Extracts the string literals of an inline program. Returns `null` when the
  * scan ends inside an unterminated literal (e.g. a quote inside a regex
  * literal desynchronised it): the caller then falls back to the generic,
  * conservative token analysis.
  */
-export function extractProgramLiterals(program: string, language: ProgramLanguage, printedOutputIsData = false): ProgramLiteral[] | null {
+export function extractProgramLiterals(program: string, language: ProgramLanguage, printedOutputIsData = false): string[] | null {
 	const quotes = LITERAL_QUOTES[language];
-	const literals: ProgramLiteral[] = [];
-	const stack: ProgramCallFrame[] = [];
-	let jsCommentEnd = -1;
-	let jsRegexEnd = -1;
+	const literals: string[] = [];
 	let i = 0;
 	while (i < program.length) {
 		const character = program[i]!;
 		if (language === "python" && character === "#") {
 			while (i < program.length && program[i] !== "\n") i++;
 			continue;
-		}
-		const inComment = language === "js" && i < jsCommentEnd;
-		if (inComment && !quotes.includes(character)) {
-			i++;
-			continue;
-		}
-		if (language === "js" && !inComment && character === "/" && i >= jsRegexEnd) {
-			const next = program[i + 1];
-			if (next === "/") {
-				jsCommentEnd = lineEndIndex(program, i + 2);
-				i += 2;
-				continue;
-			}
-			if (next === "*") {
-				const close = program.indexOf("*/", i + 2);
-				jsCommentEnd = close < 0 ? program.length : close + 2;
-				i += 2;
-				continue;
-			}
-			if (jsRegexCanStart(program, i)) {
-				const end = jsRegexEndAt(program, i);
-				if (end !== null) jsRegexEnd = end;
-			}
 		}
 		const quoteLike = QUOTE_LIKE[language];
 		if (quoteLike !== undefined && (language !== "perl" || i === 0 || !/[\w$@%&]/.test(program[i - 1]!))) {
@@ -1013,13 +534,12 @@ export function extractProgramLiterals(program: string, language: ProgramLanguag
 			if (match !== null) {
 				const body = scanQuoteLike(program, i + match[0].length, match[1]!);
 				if (body === null) return null;
-				if (!SLASH_ONLY.test(body.value) || FS_CALL.test(program.slice(0, i))) literals.push({ value: body.value, call: "unknown" });
+				if (!SLASH_ONLY.test(body.value) || FS_CALL.test(program.slice(0, i))) literals.push(body.value);
 				i = body.end;
 				continue;
 			}
 		}
 		if (!quotes.includes(character)) {
-			if (!inComment) updateProgramCallStack(program, i, stack);
 			i++;
 			continue;
 		}
@@ -1058,12 +578,7 @@ export function extractProgramLiterals(program: string, language: ProgramLanguag
 			language === "js" &&
 			!(delimiter === "`" && value.includes("${")) &&
 			PRINT_CALL.test(before);
-		if (!precededByRegexCall && !separator && !printed) {
-			const call = language === "js" || language === "python"
-				? (fragment || inComment ? "unknown" : classifyLiteralCall(program, stack, language, i - (prefixMatch?.[1]?.length ?? 0)))
-				: "unknown";
-			literals.push({ value: fragment ? value.replace(/^\/+/, "") : value, call });
-		}
+		if (!precededByRegexCall && !separator && !printed) literals.push(fragment ? value.replace(/^\/+/, "") : value);
 		i = j + delimiter.length;
 	}
 	return literals;
@@ -1114,7 +629,7 @@ interface PathJoinScanBudget {
 const MAX_PATH_JOIN_SCAN_CHARACTERS = 100_000;
 const MAX_INTERPOLATED_STRING_NESTING = 64;
 
-function skipProgramString(program: string, start: number, language: "js" | "python"): number | null {
+export function skipProgramString(program: string, start: number, language: "js" | "python"): number | null {
 	const quote = program[start]!;
 	const delimiter = language === "python" && program.startsWith(quote.repeat(3), start) ? quote.repeat(3) : quote;
 	for (let index = start + delimiter.length; index < program.length; index++) {
@@ -1401,7 +916,7 @@ interface SpecifierScan {
 const DECLARING_REQUIRE: ReadonlySet<string> = new Set(["const", "let", "var", "function", "class"]);
 
 export interface ProgramLiterals {
-	literals: ProgramLiteral[];
+	literals: string[];
 	specifiers: string[];
 }
 
@@ -1797,12 +1312,12 @@ function relativeModuleSpecifiers(program: string): ModuleSpecifierToken[] | nul
 export function simpleProgramLiterals(program: string, language: "js" | "python"): ProgramLiterals | null {
 	if (SHELL_ANALYSIS_TRIGGERS.some((trigger) => trigger.test(program))) return null;
 	if (language === "js" && (JS_COMMENT_QUOTE.test(program) || JS_NESTED_TEMPLATE.test(program))) return null;
-	const shebangLiterals: ProgramLiteral[] = [];
+	const shebangLiterals: string[] = [];
 	if (language === "js" && (program.startsWith("#!") || program.startsWith("\ufeff#!"))) {
 		const lineEnd = lineEndIndex(program, program.startsWith("#!") ? 2 : 3);
 		const firstLine = program.slice(0, lineEnd);
 		const found = extractProgramLiterals(firstLine, "js");
-		if (found !== null) shebangLiterals.push(...found.map((literal) => ({ value: literal.value, call: "unknown" as const })));
+		if (found !== null) shebangLiterals.push(...found);
 		program = lineEnd < program.length ? program.slice(lineEnd + 1) : "";
 	}
 	const specifierTokens = language === "js" ? relativeModuleSpecifiers(program) : [];
@@ -1816,8 +1331,8 @@ export function simpleProgramLiterals(program: string, language: "js" | "python"
 	}
 	const literals = extractProgramLiterals(masked, language);
 	if (literals === null) return null;
-	if (literals.some((literal) => URL_WITH_OUTSIDE_PATH.test(literal.value))) return null;
-	const changesDirectory = literals.some((literal) => literal.value.split("\n").some((line) => RUNS_CD.test(line.trim())));
+	if (literals.some((literal) => URL_WITH_OUTSIDE_PATH.test(literal))) return null;
+	const changesDirectory = literals.some((literal) => literal.split("\n").some((line) => RUNS_CD.test(line.trim())));
 	if (changesDirectory) return null;
 	return { literals: [...shebangLiterals, ...literals], specifiers };
 }

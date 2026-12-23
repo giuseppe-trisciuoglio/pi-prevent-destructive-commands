@@ -190,30 +190,36 @@ handling (readable, not writable; see
   given to shells retain the command analysis. Thus an `exec > a.sh` followed by
   a later shell running that file, and a function whose output is evaluated by
   an `eval` on the same line, cannot use either exemption.
-- **Inline Node and Python programs.** In `src/rules/program-operands.ts`, each
-  string literal of an inline Node or Python program is returned with the call it
-  is an argument of, classified as write, read, shell or unknown. The workdir
-  guard checks a literal of a write call (Node `fs` deleting, writing, moving,
-  creating or permission-changing calls; Python `shutil` delete/move/copy calls,
-  `os` remove/unlink/rmdir/rename/replace/mkdir/makedirs/truncate/chmod/symlink
-  calls, `open` and pathlib `Path` calls with a writing mode, and their pathlib
-  equivalents such as `unlink()`, `write_text()`, `mkdir()`, `rename()` and
-  `open("w")`) with the VCS segment rule, even when the path has no slash. A
-  literal passed to `exec`, `execSync`, `os.system`, `os.popen`,
-  `asyncio.create_subprocess_shell` or `subprocess` with `shell=True` is
-  analysed as a full shell command by both guards: the workdir guard checks its
-  paths and destructive workdir commands, and `src/checker.ts` checks it with
-  the same working directory, depth limit and git/network guard options as a
-  `bash -c` string. Inline programs and interpreter heredocs get the same
-  verdicts, reading calls (`readFileSync`, `open` in reading mode, `existsSync`,
-  pathlib read methods) stay allowed, and `.gitignore`, `.github/x`, `foo.git`
-  and `.git` in a printed or compared string stay allowed. A literal in a
-  JavaScript `//` or `/* */` comment or a Python comment is never a call
-  argument and is classified unknown, keeping the verdict of main; `//` inside
-  strings, template literals and regular expressions is code, not a comment.
-  An unknown call, a path built at runtime or kept in a variable, other
-  languages and script files run by an interpreter keep their previous verdict
-  and are out of scope.
+- **Inline Node and Python programs.** `src/rules/program-calls.ts` reads an
+  inline Node or Python program once, skipping comments, and returns the string
+  literals that are an argument of a write or a shell call. The workdir guard
+  checks a literal of a write call (Node `fs` deleting, writing, moving,
+  creating or permission-changing calls, `mkdtemp` included; Python `shutil`
+  delete/move/copy calls, `os` remove/unlink/rmdir/rename/replace/mkdir/
+  makedirs/truncate/chmod/symlink calls, `open` and pathlib `Path` calls with a
+  writing mode, and the pathlib methods such as `unlink()`, `write_text()`,
+  `mkdir()`, `rename()` and `open("w")`) with the VCS segment rule, even when the
+  path has no slash. A literal passed to `exec`, `execSync`, `os.system`,
+  `os.popen`, `asyncio.create_subprocess_shell` or `subprocess` with
+  `shell=True` is analysed as a shell command by both guards, substitutions
+  included, with the same working directory, depth limit and git/network guard
+  options as a `bash -c` string. A `${...}` interpolation of a JavaScript
+  template is an unknown value, written `_` in the checked text. These checks are
+  added to the earlier checks of program literals, which are unchanged.
+- **Heredocs.** A program read by `node` or `python3` from a heredoc, directly,
+  after a shell keyword or through a script that the line writes and runs, gets
+  the same checks. In an unquoted heredoc the program is the text the shell
+  gives to the interpreter: `\\`, `\$`, `` \` `` and a line continuation are
+  resolved, and each expansion or substitution is an unknown value, written `_`.
+  So `"$HOME/.git"` is blocked and `"$OUT/a.txt"` is allowed; the earlier
+  analysis of the body still applies.
+- **Shell keywords.** An inline Node or Python program after `then`, `do`,
+  `else`, `elif`, `if`, `while`, `until`, `{`, `!` or `time`, function bodies
+  included, is classified like one at the start of a command.
+- **Data heredocs.** The program checks are skipped inside a heredoc body only
+  when every heredoc of the line is written by `cat` or `tee` to files with a
+  data extension that no later command of the line uses. A body read by a shell
+  or an interpreter is analysed whatever file its output goes to.
 - **Reason.** The block names the path and states that VCS metadata directories
   are read-only for the agent because deleting or altering them loses repository
   history.
@@ -263,12 +269,19 @@ handling (readable, not writable; see
   uncovered, including paths built at runtime or kept in a variable, paths
   passed to an unknown call, other languages, script files run by an interpreter
   (except a script written by a heredoc and run on the same line), and programs
-  behind a wrapper such as `env` or `sudo`. So do these forms:
-  `gtar`/`bsdtar`, `tar -x`/`unzip` without an extraction directory after
-  `cd .git`, operands that come from a `for` loop or a pipe
-  (`echo .git/x | xargs touch`, `find .git | xargs sed -i ...`), and, for `cp`
-  and the other write commands outside the list above, quoted paths containing
-  a space.
+  behind a wrapper such as `env` or `sudo`. Known limits of the program calls:
+  import and function aliases (`import shutil as sh`), optional or computed
+  calls (`fs.rmSync?.()`, `fs["rmSync"]()`, `getattr(...)`), spread and
+  conditional arguments, the list form of `subprocess`, calls inside a Python
+  f-string, a regular expression written directly after `)` that contains `//`
+  or a quote, a program piped to the interpreter (`cat <<EOF | node`), and an
+  inline program after a variable assignment (`X=1 node -e ...`). In
+  JavaScript a method named like an `fs` write call on another object
+  (`store.unlink(".git")`) is blocked. So do these forms: `gtar`/`bsdtar`,
+  `tar -x`/`unzip` without an extraction directory after `cd .git`, operands
+  that come from a `for` loop or a pipe (`echo .git/x | xargs touch`,
+  `find .git | xargs sed -i ...`), and, for `cp` and the other write commands
+  outside the list above, quoted paths containing a space.
 - A function that prints through `cat <<<` is not linked to later execution
   unless a listed executor appears on the line. Output run through `$(f)`,
   `f > a.sh; ./a.sh`, `x=$(f); $x`, or `read`/`while` from `<(f)` is a known

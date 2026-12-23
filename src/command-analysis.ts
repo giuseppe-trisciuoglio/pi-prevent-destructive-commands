@@ -4,15 +4,15 @@ import { extractHeredocs } from "./heredoc";
 import { sqlHeredocBodies } from "./rules/data-store";
 import { systemPathCommandName } from "./system-path-command";
 import { argumentIndicesAroundRedirections, redirectionEndAt } from "./rules/args";
-import { interpreterLanguage, interpreterProgramInput, simpleProgramLiterals, type ProgramLiteral } from "./rules/program-operands";
+import { interpreterLanguage, interpreterProgramInput, simpleProgramLiterals } from "./rules/program-operands";
 import { COMMAND_SEPARATORS } from "./token-segments";
 import { type CheckResult, SAFE } from "./rules/types";
 import { hasShellVariable, hasUncertainOperators, isAttachedValue, isEscapedOrQuotedOperator, isExpandableToken, isGluedToPrevious, isShellOperator, joinedWord, readStaticWord, type StaticWord, tokenize, tokenSource } from "./tokenizer";
-import { isRunAsCommand } from "./cwd-tracking";
+import { SHELL_COMMAND_KEYWORDS, isControlOperator, isRunAsCommand } from "./cwd-tracking";
 import { normalizeSystemCommandWords } from "./rules/workdir-guard";
 
 export interface ProgramLiteralScan {
-	literals: readonly ProgramLiteral[];
+	literals: readonly string[];
 	specifiers: readonly string[];
 	scriptFile: string | null;
 }
@@ -155,12 +155,17 @@ export function analyzeHeredocCommand(
 		if (bodyResult.dangerous) return bodyResult;
 	} else if (extraction.bodies.length > 0 && lineTokens.some((token) => HEREDOC_EXECUTOR_COMMANDS.has(systemPathCommandName(token) ?? token))) {
 		const programLanguage = stdinProgramLanguage(lineTokens, extraction.bodies, extraction.openLine);
-		const dataBody = programLanguage === null && writesDataFile(lineTokens);
+		const dataBody = programLanguage === null && writesOnlyDataFiles(lineTokens);
 		for (let index = 0; index < extraction.bodies.length; index++) {
 			const body = extraction.bodies[index]!;
 			const expanded = extraction.expands[index]! && /[$`\\]/.test(body);
-			if (programLanguage !== null && !expanded) {
-				const programResult = analyzeProgram(body, programLanguage);
+			const program = expanded ? expandedHeredocText(body) : body;
+			const checked = programLanguage
+				?? keywordStdinProgramLanguage(lineTokens)
+				?? (expanded && extraction.bodies.length === 1 ? plainDataHeredoc(lineTokens, program, false)?.scriptLanguage : null)
+				?? null;
+			if (checked !== null) {
+				const programResult = analyzeProgram(program, checked);
 				if (programResult.dangerous) return programResult;
 			}
 			const scan = programLanguage === null || expanded ? null : simpleProgramLiterals(body, programLanguage);
@@ -766,23 +771,6 @@ const IMPLICITLY_RUN_FILES: ReadonlySet<string> = new Set(["makefile", "gnumakef
 const WORD_SPLITTERS = /[\s;&|<>()'"`=:,@]+/;
 const DATA_EXTENSIONS: ReadonlySet<string> = new Set([".md", ".txt", ".json", ".yml", ".yaml", ".toml", ".csv", ".html", ".css"]);
 
-function writesDataFile(tokens: readonly string[]): boolean {
-	for (let index = 0; index < tokens.length; index++) {
-		const token = tokens[index]!;
-		if (token === ">" || token === ">>") {
-			const path = staticPath(tokens[index + 1]);
-			if (path !== null && DATA_EXTENSIONS.has(extname(path))) return true;
-		}
-		if (token === "tee") {
-			for (let k = index + 1; k < tokens.length && !SHELL_OPERATORS.has(tokens[k]!); k++) {
-				if (tokens[k]!.startsWith("-")) continue;
-				const path = staticPath(tokens[k]);
-				if (path !== null && DATA_EXTENSIONS.has(extname(path))) return true;
-			}
-		}
-	}
-	return false;
-}
 const NODE_EXTENSIONS: ReadonlySet<string> = new Set([".js", ".mjs", ".cjs", ".ts"]);
 const REJECTED_SIMPLE_TOKENS: ReadonlySet<string> = new Set([
 	"|", "&", "(", ")", "{", "}", "2>", "2>>", "!",
@@ -793,6 +781,103 @@ const REJECTED_SIMPLE_TOKENS: ReadonlySet<string> = new Set([
 interface DataToken {
 	token: string;
 	index: number;
+}
+
+function expandedHeredocText(body: string): string {
+	parenthesizedScans.clear();
+	let text = "";
+	let index = 0;
+	while (index < body.length) {
+		const character = body[index]!;
+		const next = body[index + 1] ?? "";
+		if (character === "\\" && /^[$`\\\n]$/.test(next)) {
+			if (next !== "\n") text += next;
+			index += 2;
+			continue;
+		}
+		const end = character === "`" ? backtickEnd(body, index + 1) : character === "$" ? heredocExpansionEnd(body, index + 1) : null;
+		if (end === null) {
+			text += character;
+			index++;
+			continue;
+		}
+		text += "_";
+		index = end;
+	}
+	return text;
+}
+
+function heredocExpansionEnd(body: string, start: number): number | null {
+	if (body.startsWith("((", start)) return scanArithmetic(body, start + 2)?.end ?? null;
+	if (body[start] === "(") return scanParenthesized(body, start + 1)?.end ?? null;
+	if (body[start] === "{") return scanUntil(body, start + 1, "}", false)?.end ?? null;
+	const name = /[A-Za-z_][A-Za-z0-9_]*|[0-9@*#?$!-]/y;
+	name.lastIndex = start;
+	return name.exec(body) === null ? null : name.lastIndex;
+}
+
+function writesOnlyDataFiles(tokens: readonly string[]): boolean {
+	const commands: DataToken[][] = [[]];
+	const separators: string[] = [];
+	for (let index = 0; index < tokens.length; index++) {
+		const token = tokens[index]!;
+		if (isControlOperator(tokens, index) && !isRedirectOperator(tokens, { token: tokens[index - 1] ?? "", index: index - 1 }, [">"])) {
+			separators.push(token);
+			commands.push([]);
+		} else {
+			commands.at(-1)!.push({ token, index });
+		}
+	}
+	let found = false;
+	for (let index = 0; index < commands.length; index++) {
+		if (!commands[index]!.some((entry) => entry.token === "<<")) continue;
+		const written = dataOutputs(tokens, commands[index]!);
+		if (written === null) return false;
+		let last = index;
+		if (separators[index] === "|" && !(written.command === "cat" && written.paths.length > 0)) {
+			const receiver = dataOutputs(tokens, commands[index + 1] ?? []);
+			if (receiver?.command !== "tee") return false;
+			written.paths.push(...receiver.paths);
+			last = index + 1;
+		}
+		if (written.paths.every((path) => path === "/dev/null")) return false;
+		if (!written.redirected && separators.slice(last).includes("|")) return false;
+		if (written.paths.some((path) => path !== "/dev/null" && usedLater(commands.slice(last + 1), tokens, path))) return false;
+		found = true;
+	}
+	return found;
+}
+
+function dataOutputs(tokens: readonly string[], command: readonly DataToken[]): { command: "cat" | "tee"; paths: string[]; redirected: boolean } | null {
+	let start = 0;
+	while (start < command.length && SHELL_COMMAND_KEYWORDS.has(command[start]!.token)) start++;
+	const name = command[start] === undefined ? "" : systemPathCommandName(command[start]!.token) ?? command[start]!.token;
+	if (name !== "cat" && name !== "tee") return null;
+	const paths: string[] = [];
+	let redirected = false;
+	const isData = (path: string | null): path is string => path === "/dev/null" || (path !== null && DATA_EXTENSIONS.has(extname(path)));
+	for (let index = start + 1; index < command.length; index++) {
+		const token = command[index]!.token;
+		if (token === "<<") {
+			if (command[index + 1]?.token === "-") index++;
+			index++;
+		} else if (token === ">" || token === ">>") {
+			const path = staticPath(command[index + 1]?.token);
+			if (!isData(path)) return null;
+			paths.push(path);
+			redirected = true;
+			index++;
+		} else if (token === "2>" || token === "2>>") {
+			index++;
+		} else if (name === "tee" && !token.startsWith("-")) {
+			const path = staticPath(token);
+			if (!isData(path)) return null;
+			paths.push(path);
+		} else if (!token.startsWith("-")) {
+			return null;
+		}
+	}
+	return { command: name, paths, redirected };
 }
 
 function plainDataHeredoc(tokens: readonly string[], body: string, expands: boolean): PlainDataHeredoc | null {
@@ -1733,6 +1818,18 @@ function legacyStdinProgramLanguage(tokens: readonly string[]): "js" | "python" 
 		language = found;
 	}
 	return language;
+}
+
+function keywordStdinProgramLanguage(tokens: readonly string[]): "js" | "python" | null {
+	for (const command of parseSimpleCommands(tokens)) {
+		let start = 0;
+		while (SHELL_COMMAND_KEYWORDS.has(command.argv[start]?.token ?? "")) start++;
+		if (!command.hasHeredoc || start === 0) continue;
+		const resolved = resolveCommandWord(command.argv.slice(start), tokens);
+		const program = resolved === null ? null : jsOrPythonProgram({ ...command, word: resolved.word, args: resolved.args });
+		if (program?.input === "stdin") return program.language;
+	}
+	return null;
 }
 
 function stdinProgramLanguage(tokens: readonly string[], bodies: readonly string[], openLine: boolean): "js" | "python" | null {

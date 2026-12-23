@@ -24,6 +24,7 @@ import {
 	initialCwdState,
 	isCommandPosition,
 	parseCdOperands,
+	followsShellKeyword,
 } from "./cwd-tracking";
 import { NestedVerdicts, checkReadings } from "./comments";
 import {
@@ -68,8 +69,9 @@ import {
 } from "./rules/system";
 import { type CheckResult, SAFE, block } from "./rules/types";
 import { COMMAND_SEPARATORS } from "./token-segments";
-import { isExpandableToken, isShellOperator, sliceTokens } from "./tokenizer";
-import { classifyProgramOperands, extractProgramLiterals } from "./rules/program-operands";
+import { isExpandableToken, isShellOperator, joinedWord, sliceTokens } from "./tokenizer";
+import { classifyProgramOperands, interpreterLanguage } from "./rules/program-operands";
+import { programCalls } from "./rules/program-calls";
 
 export type { CheckResult };
 
@@ -181,6 +183,11 @@ function delegatedGitArgs(tokens: string[], delegationIndex: number, command: st
 
 const nestedVerdicts = new NestedVerdicts();
 
+function isJsOrPython(command: string): boolean {
+	const language = interpreterLanguage(command);
+	return language === "js" || language === "python";
+}
+
 let suppressProgramShellRules = false;
 
 function programText(token: string): string {
@@ -246,19 +253,11 @@ function analyzeCommand(
 			}
 		},
 		(body) => checkSqlHeredocBody(body, cwd),
-		(scan) => {
-			if (suppressProgramShellRules) return SAFE;
-			for (const literal of scan.literals) {
-				if (literal.call !== "shell") continue;
-				const result = checkCommand(literal.value, cwd, depth + 1, boundaryCwd, options);
-				if (result.dangerous) return result;
-			}
-			return SAFE;
-		},
+		undefined,
 		substitution,
 		(program, language) => {
 			if (suppressProgramShellRules) return SAFE;
-			for (const literal of extractProgramLiterals(program, language) ?? []) {
+			for (const literal of programCalls(program, language)) {
 				if (literal.call !== "shell") continue;
 				const result = checkCommand(literal.value, cwd, depth + 1, boundaryCwd, options);
 				if (result.dangerous) return result;
@@ -396,16 +395,14 @@ export function checkTokens(
 			return SAFE;
 		};
 
-		if (startsCommand && !suppressProgramShellRules) {
+		if ((startsCommand || (followsShellKeyword(tokens, i) && isJsOrPython(token))) && !suppressProgramShellRules) {
 			const operands = classifyProgramOperands(tokens, i);
 			if (operands !== null) {
 				for (const [index, language] of operands.programIndices) {
 					if (language !== "js" && language !== "python") continue;
 					const programToken = tokens[index];
 					if (programToken === undefined || isExpandableToken(programToken)) continue;
-					const literals = extractProgramLiterals(programText(programToken), language);
-					if (literals === null) continue;
-					for (const literal of literals) {
+					for (const literal of programCalls(programText(joinedWord(tokens, index).word), language)) {
 						if (literal.call !== "shell") continue;
 						const result = forEachCwd((candidate) =>
 							checkCommand(literal.value, candidate, depth + 1, boundaryCwd, options),

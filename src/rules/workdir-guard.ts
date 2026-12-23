@@ -42,6 +42,7 @@ import {
 	initialCwdState,
 	isCommandPosition,
 	isRunAsCommand,
+	followsShellKeyword,
 	parseCdOperands,
 	unionCandidates,
 } from "../cwd-tracking";
@@ -49,7 +50,8 @@ import { NestedVerdicts, checkReadings } from "../comments";
 import { hasBraceList, hasGlobMagic, hasShellVariable } from "./glob";
 import { lineMayExpandQuotedTilde } from "./quoted-tilde";
 import { hasUncertainOperators, hasShellVariable as hasTokenShellVariable, isAttachedValue, isEscapedOrQuotedOperator, isExpandableToken, isGluedToPrevious, isShellOperator, joinedWord, resetExpandableTokens, sliceTokens, startsWithQuotedTilde, tokenSource } from "../tokenizer";
-import { classifyProgramOperands, extractProgramLiterals, isClassifiedToolCommand, interpreterLanguage, joinedProgramOutsideRoot, RUNS_CD, type ProgramLanguage, type ProgramLiteralCall } from "./program-operands";
+import { classifyProgramOperands, extractProgramLiterals, isClassifiedToolCommand, interpreterLanguage, joinedProgramOutsideRoot, RUNS_CD, type ProgramLanguage } from "./program-operands";
+import { programCalls } from "./program-calls";
 import { collectSqlInlineInputs, isLaunchedSqlClient } from "./data-store";
 import { NETWORK_GUARD_CLIENTS } from "./network-guard";
 import { collectWrittenOperands } from "./write-operands";
@@ -783,6 +785,20 @@ let quotedTildeIsLiteral = false;
 
 let suppressProgramMetadataRules = false;
 
+function checkProgramCalls(program: string, language: "js" | "python", cwd: string, boundaryCwd: string, depth: number): CheckResult {
+	if (suppressProgramMetadataRules) return SAFE;
+	for (const { value, call } of programCalls(program, language)) {
+		if (call === "shell") {
+			const result = checkCommandWorkdir(value, cwd, depth + 1);
+			if (result.dangerous) return result;
+		} else if (!value.includes("://")) {
+			const vcs = isOutsideCwd(neutraliseMarkup(value), cwd, boundaryCwd, "write");
+			if (vcs.dangerous && vcs.kind === "vcs-metadata") return vcs;
+		}
+	}
+	return SAFE;
+}
+
 /**
  * Replaces `$TMPDIR`/`${TMPDIR}` in a bash path with the value of `TMPDIR` in the environment, the
  * in-worktree scratch directory an orchestrator sets for its agents. Returns the expanded path, or a
@@ -1077,14 +1093,9 @@ const LITERAL_FILE_COMMANDS: ReadonlySet<string> = new Set(["mv", "cp", "ln", "d
  * command line (whitespace and a `/`) are analyzed as commands, other
  * path-like literals as paths. URLs are skipped.
  */
-function checkProgramLiteral(literal: string, cwd: string, boundaryCwd: string, depth: number, call: ProgramLiteralCall = "unknown"): CheckResult {
-	if (call === "shell" && !suppressProgramMetadataRules) return checkCommandWorkdir(literal, cwd, depth + 1, false);
+function checkProgramLiteral(literal: string, cwd: string, boundaryCwd: string, depth: number): CheckResult {
 	if (literal.includes("://")) return SAFE;
 	literal = neutraliseMarkup(literal);
-	if (call === "write" && !suppressProgramMetadataRules) {
-		const vcs = isOutsideCwd(literal, cwd, boundaryCwd, "write");
-		if (vcs.dangerous && vcs.kind === "vcs-metadata") return vcs;
-	}
 	if (/\s/.test(literal) && literal.includes("/")) {
 		if (hasLoneSlashBetween(literal) && !startsWithKnownCommand(literal) && !LITERAL_FILE_COMMANDS.has(leadingWord(literal) ?? "") && !hasLoneSlashStructure(literal)) {
 			const filtered = literal.split(/\s+/).filter((part) => part !== "/").join(" ");
@@ -2065,7 +2076,7 @@ function checkCommandTokens(
 			}
 		}
 
-		if (startsCommand) {
+		if (startsCommand || (followsShellKeyword(tokens, i) && ["js", "python"].includes(interpreterLanguage(token) ?? ""))) {
 			const operands = classifyProgramOperands(tokens, i);
 			if (operands !== null) {
 				for (const index of operands.patternIndices) patternIndices.add(index);
@@ -2110,6 +2121,10 @@ function checkCommandTokens(
 					if (wholeRoot !== null) return block(`inline program joins ${wholeRoot} to a path outside the working directory`);
 				}
 			}
+			if (language === "js" || language === "python") {
+				const result = forEachCwd((candidate) => checkProgramCalls(programText(joinedWord(tokens, i).word), language, candidate, boundaryCwd, depth));
+				if (result.dangerous) return result;
+			}
 			const head = commandHeadAt(tokens, i);
 			const literals = extractProgramLiterals(
 				program,
@@ -2120,7 +2135,7 @@ function checkCommandTokens(
 			);
 			if (literals !== null) {
 				for (const literal of literals) {
-					const r = forEachCwd((candidate) => checkProgramLiteral(literal.value, candidate, boundaryCwd, depth, literal.call));
+					const r = forEachCwd((candidate) => checkProgramLiteral(literal, candidate, boundaryCwd, depth));
 					if (r.dangerous) return r;
 				}
 				continue;
@@ -2959,7 +2974,7 @@ function analyzeCommandWorkdir(command: string, cwd: string, depth: number, runs
 		undefined,
 		(scan) => {
 			for (const literal of scan.literals) {
-				const r = checkProgramLiteral(literal.value, cwd, cwd, depth, literal.call);
+				const r = checkProgramLiteral(literal, cwd, cwd, depth);
 				if (r.dangerous) return r;
 			}
 			if (scan.scriptFile === null) {
@@ -2988,17 +3003,7 @@ function analyzeCommandWorkdir(command: string, cwd: string, depth: number, runs
 		(program, language) => {
 			const root = joinedProgramOutsideRoot(program, language);
 			if (root !== null) return block(`interpreter program joins ${root} to a path outside the working directory`);
-			if (suppressProgramMetadataRules) return SAFE;
-			for (const literal of extractProgramLiterals(program, language) ?? []) {
-				if (literal.call === "write") {
-					const vcs = isOutsideCwd(literal.value, cwd, cwd, "write");
-					if (vcs.dangerous && vcs.kind === "vcs-metadata") return vcs;
-				} else if (literal.call === "shell") {
-					const result = checkCommandWorkdir(literal.value, cwd, depth + 1, false);
-					if (result.dangerous) return result;
-				}
-			}
-			return SAFE;
+			return checkProgramCalls(program, language, cwd, cwd, depth);
 		},
 	);
 }

@@ -1617,4 +1617,13 @@ check("program regex is not a comment", checkCommand("node -e 'const re = /[//]/
 check("program regex before a real shell call is blocked", checkCommand("node -e 'const re = /[//]/; execSync(\"git reset --hard\")'", CWD).dangerous, true);
 check("python program comment is not a shell call", checkCommand("python3 -c '# os.system(\"git reset --hard\")\nprint(1)'", CWD).dangerous, false);
 check("python heredoc comment is not a shell call", checkCommand(`python3 <<'EOF'\n# os.system("git reset --hard")\nprint(1)\nEOF`, CWD).dangerous, false);
+check("program shell call blocked: node -e 'execSync(/* run */ \"git reset --hard\")'", checkCommand("node -e 'execSync(/* run */ \"git reset --hard\")'", CWD).dangerous, true);
+check("program shell call blocked: if true; then node -e 'execSync(\"git reset --hard\")'; fi", checkCommand("if true; then node -e 'execSync(\"git reset --hard\")'; fi", CWD).dangerous, true);
+check("program shell call blocked: f() { python3 -c 'os.system(\"git reset --hard\")'; }; f", checkCommand("f() { python3 -c 'os.system(\"git reset --hard\")'; }; f", CWD).dangerous, true);
+check("program shell call blocked: python3 <<EOF s = \"$HOME\" import os; os.system(\"git reset --hard\") EOF", checkCommand("python3 <<EOF\ns = \"$HOME\"\nimport os; os.system(\"git reset --hard\")\nEOF", CWD).dangerous, true);
+check("program shell call blocked: node <<EOF execSync(\"git reset --hard $REF\") EOF", checkCommand("node <<EOF\nexecSync(\"git reset --hard $REF\")\nEOF", CWD).dangerous, true);
+check("program shell call blocked: node <<EOF const s = \"a\\nb\"; execSync(\"echo a\\ngit reset --hard\") EOF", checkCommand("node <<EOF\nconst s = \"a\\nb\"; execSync(\"echo a\\ngit reset --hard\")\nEOF", CWD).dangerous, true);
+check("program shell call allowed: node <<EOF execSync(\"git log $FROM..HEAD\") EOF", checkCommand("node <<EOF\nexecSync(\"git log $FROM..HEAD\")\nEOF", CWD).dangerous, false);
+check("program shell call allowed: python3 <<EOF print(\"$HOME\\\\n\") EOF", checkCommand("python3 <<EOF\nprint(\"$HOME\\\\n\")\nEOF", CWD).dangerous, false);
+check("program shell call allowed: for f in a; do node -e 'execSync(\"git status\")'; done", checkCommand("for f in a; do node -e 'execSync(\"git status\")'; done", CWD).dangerous, false);
 finishTest('smoke');
