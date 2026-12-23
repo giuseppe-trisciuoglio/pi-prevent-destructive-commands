@@ -1,13 +1,59 @@
 /** Detects path-sensitive commands (`rm`, `rmdir`, ...) targeting paths outside the cwd. */
 
 import { SHELL_OPERATORS } from "../config";
-import { isOutsideCwd, isRepositoryRoot, isSystemTempRoot, isVcsMetadataBlock, resolvePath } from "./path-utils";
+import {
+	checkBraceExpansions,
+	findGlobDirectory,
+	isOutsideCwd,
+	isRepositoryRoot,
+	isSystemTempRoot,
+	isVcsMetadataBlock,
+	resolvePath,
+} from "./path-utils";
 import { type CheckResult, SAFE, block } from "./types";
+import { hasGlobMagic } from "./glob";
 
 /** `true` when `resolved` is the working directory or below it. */
 function isWithinBoundary(resolved: string, boundaryCwd: string): boolean {
 	const root = boundaryCwd.length > 1 ? boundaryCwd.replace(/\/+$/, "") : boundaryCwd;
 	return resolved === root || resolved.startsWith(root === "/" ? "/" : `${root}/`);
+}
+
+function repositoryRootReason(target: string): string {
+	return `${JSON.stringify(target)}, a repository root that directly contains VCS metadata (.git, .hg or .svn) — VCS metadata directories are read-only for the agent because deleting them loses repository history`;
+}
+
+export function checkRepositoryRootDeletion(
+	token: string,
+	target: string,
+	resolveCwd: string,
+	boundaryCwd: string = resolveCwd,
+): CheckResult {
+	const resolved = resolvePath(target, resolveCwd);
+	if (resolved === null) return SAFE;
+	if (!isWithinBoundary(resolved, boundaryCwd)) return SAFE;
+	if (!isRepositoryRoot(resolved)) return SAFE;
+	return block(`${JSON.stringify(token)} targets ${repositoryRootReason(target)}`);
+}
+
+function checkGlobRepositoryRootDeletion(
+	token: string,
+	operand: string,
+	resolveCwd: string,
+	boundaryCwd: string,
+): CheckResult {
+	return checkBraceExpansions(operand, (expansion) => {
+		const match = findGlobDirectory(
+			expansion,
+			resolveCwd,
+			(directory) => isWithinBoundary(directory, boundaryCwd) || isWithinBoundary(boundaryCwd, directory),
+			(directory) => isWithinBoundary(directory, boundaryCwd) && isRepositoryRoot(directory),
+		);
+		if (match === null) return SAFE;
+		return block(
+			`${JSON.stringify(token)} targets ${repositoryRootReason(expansion)} — it expands to ${JSON.stringify(match)}`,
+		);
+	});
 }
 
 /**
@@ -50,9 +96,11 @@ export function checkPathSensitive(
 		const r = isOutsideCwd(arg, resolveCwd, boundaryCwd, "write");
 		if (isVcsMetadataBlock(r)) return block(`${JSON.stringify(token)} targets ${r.reason}`);
 		if (!r.dangerous && protectRepositoryRoot && resolvedTarget !== null && isWithinBoundary(resolvedTarget, boundaryCwd) && isRepositoryRoot(resolvedTarget)) {
-			return block(
-				`${JSON.stringify(token)} targets ${JSON.stringify(arg)}, a repository root that directly contains VCS metadata (.git, .hg or .svn) — VCS metadata directories are read-only for the agent because deleting them loses repository history`,
-			);
+			return block(`${JSON.stringify(token)} targets ${repositoryRootReason(arg)}`);
+		}
+		if (!r.dangerous && protectRepositoryRoot && hasGlobMagic(arg)) {
+			const globRoot = checkGlobRepositoryRootDeletion(token, arg, resolveCwd, boundaryCwd);
+			if (globRoot.dangerous) return globRoot;
 		}
 		if (r.dangerous) {
 			return block(
