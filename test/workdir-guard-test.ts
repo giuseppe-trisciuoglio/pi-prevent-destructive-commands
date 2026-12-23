@@ -191,6 +191,8 @@ case_("cd a && cd b; cat ../../../x/y", true, "every cd of the chain may have fa
 case_("cd a && (cd b && ls); cat ../../x/y", true, "subshell cd does not leak");
 case_("cd src; cat ../x/y", true, "unchained cd: path checked from both directories");
 case_("cd sub; ls", false, "unchained cd without escaping paths");
+case_("cd a; cd b; ls", false, "two unchained cds without escaping paths");
+case_("cd a || cd b; rm -rf ../../x", true, "cd through || then a delete outside");
 case_("cd sub\nls a/b", false, "cd on its own line, paths inside");
 case_("cd ./subdir && cat ../README.md", false, "chained cd shifts the cwd");
 case_("cd a && cd b && cat ../../x/y", false, "chained cds");
@@ -3045,6 +3047,31 @@ case_("cat > a.txt <<'EOF'\nhi\nEOF\nx=`cat /etc/passwd`", true, "backticks afte
 case_("cat > a.txt <<'EOF'\nhi\nEOF\necho \"$(date)\"", false, "harmless substitution after a heredoc");
 case_("cat <<EOF\n$(ls $(pwd)/src # don't\ncat /etc/passwd)\nEOF", true, "a comment after a substitution does not break the scan");
 case_("cat <<EOF\n$(ls $(date) src # don't\nls -la)\nEOF", false,"harmless lines after a comment after a substitution");
+
+for (const [label, separator] of [[";", ";"], ["newline", "\n"], ["||", " || "]] as const) {
+	const command = Array.from({ length: 50 }, (_, index) => `cd d${index}`).join(separator);
+	const started = performance.now();
+	run(command);
+	const elapsed = performance.now() - started;
+	const ok = elapsed < 500;
+	if (ok) passed++;
+	else failed++;
+	console.log(`${ok ? "PASS" : "FAIL"} 50 cd joined by ${label} analysed in less than 500 ms (${elapsed.toFixed(1)} ms)`);
+}
+
+{
+	const command = `${Array.from({ length: 12 }, (_, index) => `cd d${index}`).join(";")}; ls`;
+	case_(command, false, "4096 possible directories are still tracked");
+}
+
+{
+	const command = `${Array.from({ length: 13 }, (_, index) => `cd d${index}`).join(";")}; ls`;
+	const result = run(command);
+	const ok = result.dangerous && (result.reason ?? "").includes("cannot be statically resolved");
+	if (ok) passed++;
+	else failed++;
+	console.log(`${ok ? "PASS" : "FAIL"} more than 4096 possible directories treated as an unresolvable cd`);
+}
 
 if (failed > 0) {
 	console.error(`\n${failed} test(s) failed`);
