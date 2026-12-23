@@ -1,0 +1,69 @@
+# ADR 0035: Shell words for `git checkout` arguments
+
+- Status: accepted
+- Date: 2026-12-23
+- Author: Giuseppe Trisciuoglio
+- Issue: [#101](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/101)
+- Related: [ADR 0033](0033-shell-comments.md), [ADR 0034](0034-nested-quote-readings.md)
+
+## Context
+
+`git checkout <tree-ish> <path>...` restores paths without `--`, so the guard
+blocks a checkout with more than one positional argument. This needs the number
+of arguments the shell passes to git. The token list cannot give it: partly
+quoted names, unquoted expansions, redirect descriptors and comments are split
+into several tokens, and everyday branch switches were blocked
+(`git checkout origin/"$BRANCH"`, `git checkout main # it's a note`).
+Rebuilding the words from the tokens failed repeatedly, because the tokens no
+longer carry that information.
+
+## Decision
+
+`src/rules/shell-words.ts` scans the command line and gives every character its
+shell word, if any, and its simple command. It follows quotes, `$'...'`,
+backslashes, backticks, `${...}`, `$(...)`, process substitutions, comments,
+redirects and separators.
+
+The tokenizer keeps its token list and additionally records the source text and
+the start position of each token (`tokenSource`). Only the git guard reads it,
+and only to read the arguments of `git checkout`: the positional count, `--`,
+`.` and `--pathspec-from-file`, also where a redirect stands among them. The
+last three are still checked on the tokens too, so the words only add blocks to
+that check; redirect descriptors and comments are removed from those tokens.
+
+`CommentScanner` in `src/comments.ts` follows the same syntax but reports
+comment and quote spans, not words, and stays unchanged. So do the other guards.
+
+When the words cannot be told apart, the positional rule does not apply and the
+tokens alone decide `--`, `.` and `--pathspec-from-file`, unfiltered, up to the
+first operator.
+
+## Consequences
+
+- Quoting, expansions, redirects and comments no longer add arguments to a
+  branch switch.
+- A path after a redirect or after `$(...)` is counted
+  (`git checkout HEAD 2>/dev/null a.ts` is blocked).
+- The shell syntax is now scanned in one more place, which has to stay in line
+  with the tokenizer and `CommentScanner`.
+
+## Known limits
+
+- When a quote or an expansion is left open, or an argument spans lines, the
+  positional rule is skipped and a path after a redirect is not seen
+  (`git checkout -- 2>/dev/null "a<newline>b"` stays allowed).
+- One reading of a command keeps the quote characters of a removed comment
+  (ADR 0033). A final word made only of quote characters and backslashes is
+  therefore not counted, so `git checkout main '`'` stays allowed. After `--`
+  only an empty word or an empty backtick pair is left out.
+- Where the `git` word itself sits inside a substitution, the rule applies only
+  to the separate analysis of that substitution (ADR 0032).
+
+## Verification
+
+`npm test` covers the forms in `test/smoke-test.ts`. A throw-away comparison
+with real bash over 4000 generated argument lists found no command blocked where
+bash passes one path, and 15 allowed where bash passes several, all ending in a
+quoted or escaped backtick. A second one over 6000 commands with redirects
+around `--` found no command with a path that `main` blocks and this rule
+allows.
