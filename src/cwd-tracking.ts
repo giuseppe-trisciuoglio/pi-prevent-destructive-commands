@@ -10,6 +10,7 @@
  */
 
 import { WRAPPER_COMMANDS } from "./config";
+import { runsAsCommandWord } from "./rules/workdir-guard";
 import { COMMAND_SEPARATORS } from "./token-segments";
 import { isShellOperator, joinedWord } from "./tokenizer";
 
@@ -73,15 +74,14 @@ export const SHELL_COMMAND_KEYWORDS: ReadonlySet<string> = new Set([
 	"!",
 ]);
 
+export const ANY_WORD_WRAPPERS: ReadonlySet<string> = new Set(["sudo", "env", "nice", "nohup", "timeout", "ionice", "time"]);
+
+const SHELL_PREFIX_WORDS: readonly string[] = [...SHELL_COMMAND_KEYWORDS, "builtin", "command", "eval", "exec"];
+
 /** Words that may precede a command name without being the command themselves. */
-const COMMAND_PREFIX_WORDS: ReadonlySet<string> = new Set([
-	...WRAPPER_COMMANDS,
-	...SHELL_COMMAND_KEYWORDS,
-	"builtin",
-	"command",
-	"eval",
-	"exec",
-]);
+const COMMAND_PREFIX_WORDS: ReadonlySet<string> = new Set([...WRAPPER_COMMANDS, ...SHELL_PREFIX_WORDS]);
+
+const ANY_WORD_WRAPPER_PREFIXES: ReadonlySet<string> = new Set([...ANY_WORD_WRAPPERS, ...SHELL_PREFIX_WORDS]);
 
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
 
@@ -90,11 +90,11 @@ const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
  * preceded only by keywords, wrappers and variable assignments. An argument
  * that merely reads `cd` (`echo cd a/b`) is not.
  */
-export function isCommandPosition(tokens: readonly string[], index: number): boolean {
+export function isCommandPosition(tokens: readonly string[], index: number, prefixes: ReadonlySet<string> = COMMAND_PREFIX_WORDS): boolean {
 	for (let i = index - 1; i >= 0; i--) {
 		const token = tokens[i]!;
 		if (isShellOperator(tokens, i)) return true;
-		if (COMMAND_PREFIX_WORDS.has(token)) continue;
+		if (prefixes.has(token)) continue;
 		if (ASSIGNMENT.test(token)) {
 			// The value of `VAR='a b'` is a separate token glued to `VAR=`.
 			continue;
@@ -107,15 +107,17 @@ export function isCommandPosition(tokens: readonly string[], index: number): boo
 
 /**
  * Whether `tokens[i]` is run as a command: either the command word of its simple
- * command, or anywhere after a wrapper (`sudo -u root poweroff`) because wrapper
- * option values cannot be told apart from the command. Conservative on purpose.
+ * command, anywhere after one of `ANY_WORD_WRAPPERS` (`sudo -u root poweroff`),
+ * or the word the option tables of the other wrappers find (`doas -u bob poweroff`).
  */
 export function isRunAsCommand(tokens: readonly string[], i: number): boolean {
 	if (isCommandPosition(tokens, i)) return true;
+	let followsParsedWrapper = false;
 	for (let k = i - 1; k >= 0 && !isShellOperator(tokens, k); k--) {
-		if (WRAPPER_COMMANDS.has(tokens[k]!) && isCommandPosition(tokens, k)) return true;
+		if (ANY_WORD_WRAPPERS.has(tokens[k]!) && isCommandPosition(tokens, k, ANY_WORD_WRAPPER_PREFIXES)) return true;
+		followsParsedWrapper ||= WRAPPER_COMMANDS.has(tokens[k]!) && !ANY_WORD_WRAPPERS.has(tokens[k]!);
 	}
-	return false;
+	return followsParsedWrapper && runsAsCommandWord(tokens, i);
 }
 
 export interface CdOperands {

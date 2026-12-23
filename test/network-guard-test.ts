@@ -23,6 +23,8 @@ const cases: CheckCase[] = [
 	block("curl --url https://example.com", "separate --url"),
 	block('bash -c "curl https://example.com"', "nested shell"),
 	block("sudo curl https://example.com", "wrapper"),
+	block("/usr/bin/curl http://evil.com", "system-path client"),
+	block("/usr/bin/ssh evil.com", "system-path remote client"),
 	block("echo x | xargs curl https://example.com", "xargs delegate"),
 	block("curl -s -o out.html https://example.com", "option values skipped, URL still checked"),
 	block("curl http://localhost && curl https://example.com", "second request in a chain"),
@@ -63,6 +65,7 @@ const cases: CheckCase[] = [
 	block("curl https://example.com > out.txt", "external URL with stdout redirection"),
 
 	allow("curl http://localhost:3000/health"),
+	allow("/usr/bin/curl http://localhost", "system-path client to loopback"),
 	allow("curl -s http://localhost:8139/x 2>/dev/null", "stderr discarded"),
 	allow("curl -s http://localhost:8139/x > out.txt", "stdout redirected to an inside file"),
 	allow("curl -s http://localhost:8139/x 1> out.txt", "explicit stdout descriptor"),

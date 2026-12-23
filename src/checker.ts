@@ -356,11 +356,6 @@ export function checkTokens(
 			continue;
 		}
 
-		// Wrapper commands: sudo rm, env -i rm, timeout 10 rm, …
-		if (WRAPPER_COMMANDS.has(token)) {
-			continue;
-		}
-
 		// Quoted-command wrappers: the first positional argument is a command
 		if (QUOTED_COMMAND_WRAPPERS.has(token)) {
 			const result = forEachCwd((candidate) =>
@@ -374,6 +369,11 @@ export function checkTokens(
 				),
 			);
 			if (result.dangerous) return result;
+			continue;
+		}
+
+		// Wrapper commands: sudo rm, env -i rm, timeout 10 rm, …
+		if (WRAPPER_COMMANDS.has(token)) {
 			continue;
 		}
 

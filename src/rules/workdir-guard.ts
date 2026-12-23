@@ -16,6 +16,7 @@ import {
 	COMMAND_LAUNCHERS,
 	FIND_EXEC_FLAGS,
 	HEREDOC_EXECUTOR_COMMANDS,
+	HTTP_CLIENT_COMMANDS,
 	MAX_NESTING_DEPTH,
 	NULL_DEVICE_READ_COMMANDS,
 	PATH_SENSITIVE_COMMANDS,
@@ -30,6 +31,7 @@ import {
 	WRAPPER_COMMANDS,
 } from "../config";
 import {
+	ANY_WORD_WRAPPERS,
 	type CwdState,
 	applyCd,
 	atCommandStart,
@@ -40,11 +42,13 @@ import {
 } from "../cwd-tracking";
 import { NestedVerdicts, checkReadings } from "../comments";
 import { hasBraceList, hasGlobMagic, hasShellVariable } from "./glob";
-import { hasUncertainOperators, hasShellVariable as hasTokenShellVariable, isAttachedValue, isExpandableToken, isGluedToPrevious, isShellOperator, joinedWord, resetExpandableTokens, sliceTokens } from "../tokenizer";
+import { hasUncertainOperators, hasShellVariable as hasTokenShellVariable, isAttachedValue, isEscapedOrQuotedOperator, isExpandableToken, isGluedToPrevious, isShellOperator, joinedWord, resetExpandableTokens, sliceTokens } from "../tokenizer";
 import { classifyProgramOperands, extractProgramLiterals, isClassifiedToolCommand, interpreterLanguage, RUNS_CD, type ProgramLanguage } from "./program-operands";
 import { collectSqlInlineInputs } from "./data-store";
+import { NETWORK_GUARD_CLIENTS } from "./network-guard";
 import { collectWrittenOperands } from "./write-operands";
 import { isAbsolute } from "node:path";
+import { systemPathCommandName } from "../system-path-command";
 import { COMMAND_SEPARATORS } from "../token-segments";
 import {
 	checkBraceExpansions,
@@ -779,7 +783,7 @@ function tarCreatesArchive(tokens: readonly string[], head: number): boolean {
 		const token = tokens[j]!;
 		if (COMMAND_SEPARATORS.has(token)) break;
 		if (TAR_ARCHIVE_LONG_OPTIONS.has(token)) return true;
-		const letters = /^-([A-Za-z]*)/.exec(token)?.[1];
+		const letters = (j === head + 1 ? /^-?([A-Za-z]*)/ : /^-([A-Za-z]*)/).exec(token)?.[1];
 		if (letters !== undefined && TAR_ARCHIVE_LETTERS.test(letters)) return true;
 	}
 	return false;
@@ -793,11 +797,15 @@ function clusterPathOption(tokens: readonly string[], index: number, xargsDelega
 } | null {
 	if (isGluedToPrevious(tokens, index)) return null;
 	const token = tokens[index]!;
-	if (!token.startsWith("-") || token.startsWith("--")) return null;
+	const dashOptions = token.startsWith("-") && !token.startsWith("--");
 	const head = commandHeadAt(tokens, index, xargsDelegate && simpleCommandStart(tokens, index) === 0);
 	if (head === null) return null;
 	const spec = ATTACHED_PATH_OPTIONS.get(head.word);
 	if (spec === undefined) return null;
+	if (!dashOptions) {
+		if (spec.archiveModes !== true || index !== head.index + 1 || !/^[A-Za-z]+$/.test(token)) return null;
+		if (![...token].every((letter) => spec.options.has(letter) || spec.flags?.includes(letter) === true)) return null;
+	}
 	if (spec.subcommand !== undefined && tokens[head.index + 1] !== spec.subcommand) return null;
 	if (spec.globalOnly) {
 		for (let k = head.index + 1; k < index; k++) {
@@ -805,7 +813,7 @@ function clusterPathOption(tokens: readonly string[], index: number, xargsDelega
 			else if (!tokens[k]!.startsWith("-")) return null;
 		}
 	}
-	let position = 1;
+	let position = dashOptions ? 1 : 0;
 	while (position < token.length && !spec.options.has(token[position]!) && spec.flags?.includes(token[position]!)) position++;
 	const option = token[position];
 	const access = option === undefined ? undefined : spec.options.get(option);
@@ -1047,7 +1055,7 @@ function commandWordOf(tokens: readonly string[], start: number, end: number): n
 			j = joinedWord(tokens, j).end;
 			continue;
 		}
-		if (COMMAND_WORD_PREFIXES.has(word) || WRAPPER_COMMANDS.has(word)) {
+		if (COMMAND_WORD_PREFIXES.has(word) || ANY_WORD_WRAPPERS.has(word)) {
 			j++;
 			continue;
 		}
@@ -1060,6 +1068,7 @@ interface WrapperArgumentSpec {
 	shortValueLetters: string;
 	longValueOptions: ReadonlySet<string>;
 	durationBeforeCommand: boolean;
+	operandsBeforeCommand?: number;
 }
 
 const WRAPPER_DURATION = /^(?:[0-9]*\.?[0-9]+[smhd]?|infinity|inf)$/;
@@ -1077,6 +1086,13 @@ const WRAPPER_ARGUMENT_SPECS: ReadonlyMap<string, WrapperArgumentSpec> = new Map
 	["nohup", { shortValueLetters: "", longValueOptions: new Set<string>(), durationBeforeCommand: false }],
 	["ionice", { shortValueLetters: "cnpPu", longValueOptions: new Set(["--class", "--classdata", "--pid", "--pgid", "--uid"]), durationBeforeCommand: false }],
 	["time", { shortValueLetters: "fo", longValueOptions: new Set(["--format", "--output"]), durationBeforeCommand: false }],
+	["stdbuf", { shortValueLetters: "ioe", longValueOptions: new Set(["--input", "--output", "--error"]), durationBeforeCommand: false }],
+	["setsid", { shortValueLetters: "", longValueOptions: new Set<string>(), durationBeforeCommand: false }],
+	["doas", { shortValueLetters: "aCu", longValueOptions: new Set<string>(), durationBeforeCommand: false }],
+	["flock", { shortValueLetters: "wE", longValueOptions: new Set(["--timeout", "--wait", "--conflict-exit-code"]), durationBeforeCommand: false, operandsBeforeCommand: 1 }],
+	["caffeinate", { shortValueLetters: "tw", longValueOptions: new Set<string>(), durationBeforeCommand: false }],
+	["watch", { shortValueLetters: "nqs", longValueOptions: new Set(["--interval", "--equexit", "--shotsdir"]), durationBeforeCommand: false }],
+	["command", { shortValueLetters: "", longValueOptions: new Set<string>(), durationBeforeCommand: false }],
 ]);
 
 function shortOptionConsumesNext(token: string, valueLetters: string): boolean {
@@ -1161,9 +1177,11 @@ function commandHeadAt(tokens: readonly string[], target: number, xargsDelegate 
 			continue;
 		}
 		if (WRAPPER_ARGUMENT_SPECS.has(token)) {
+			if (token === "command" && hasNonRunningOption(tokens, position, target + 1)) return head(token, position);
 			const spec = WRAPPER_ARGUMENT_SPECS.get(token)!;
 			let cursor = position + 1;
 			let optionsEnded = false;
+			let operandsToSkip = spec.operandsBeforeCommand ?? 0;
 			while (cursor <= target) {
 				const option = tokens[cursor]!;
 				if (ASSIGNMENT_PREFIX.test(option)) {
@@ -1181,6 +1199,11 @@ function commandHeadAt(tokens: readonly string[], target: number, xargsDelegate 
 				}
 				if (!optionsEnded && option.startsWith("-")) {
 					cursor += shortOptionConsumesNext(option, spec.shortValueLetters) ? 2 : 1;
+					continue;
+				}
+				if (operandsToSkip > 0) {
+					operandsToSkip--;
+					cursor++;
 					continue;
 				}
 				if (spec.durationBeforeCommand && WRAPPER_DURATION.test(option)) {
@@ -1247,6 +1270,54 @@ export function isWrappedCommandWord(tokens: readonly string[], index: number): 
 	const previous = tokens[start - 1];
 	if (previous === ">" || previous === ">>" || (previous === ")" && closesSubstitution(tokens, start - 1))) return false;
 	return commandHeadAt(tokens, index)?.index === index;
+}
+
+const REDIRECTIONS_BEFORE_MARK: ReadonlySet<string> = new Set([">", ">>", "2>", "2>>", "<"]);
+
+const NON_RUNNING_WRAPPER_OPTIONS: ReadonlyMap<string, { letters: string; long: ReadonlySet<string> }> = new Map([
+	["command", { letters: "vV", long: new Set<string>() }],
+	["sudo", { letters: "el", long: new Set(["--edit", "--list"]) }],
+]);
+
+function hasNonRunningOption(tokens: readonly string[], start: number, end: number): boolean {
+	for (let k = start; k < end; k++) {
+		const nonRunning = NON_RUNNING_WRAPPER_OPTIONS.get(tokens[k]!);
+		if (nonRunning === undefined) continue;
+		const valueLetters = WRAPPER_ARGUMENT_SPECS.get(tokens[k]!)!.shortValueLetters;
+		for (let j = k + 1; j < end && tokens[j]!.startsWith("-") && tokens[j] !== "--"; j++) {
+			const option = tokens[j]!;
+			if (nonRunning.long.has(option)) return true;
+			if (option.startsWith("--")) continue;
+			for (const letter of option.slice(1)) {
+				if (nonRunning.letters.includes(letter)) return true;
+				if (valueLetters.includes(letter)) break;
+			}
+			if (shortOptionConsumesNext(option, valueLetters)) j++;
+		}
+	}
+	return false;
+}
+
+export function runsAsCommandWord(tokens: readonly string[], index: number): boolean {
+	const start = simpleCommandStart(tokens, index);
+	const previous = tokens[start - 1];
+	if (previous !== undefined) {
+		if (previous === ")" || isEscapedOrQuotedOperator(tokens, start - 1)) return false;
+		if (previous === "(" && tokens[start - 2]?.endsWith("=")) return false;
+		if ((previous === "|" || previous === "&") && REDIRECTIONS_BEFORE_MARK.has(tokens[start - 2] ?? "")) return false;
+	}
+	return isWrappedCommandWord(tokens, index) && !hasNonRunningOption(tokens, start, index);
+}
+
+export function normalizeSystemCommandWords(tokens: string[]): string[] {
+	for (let i = 0; i < tokens.length; i++) {
+		const name = systemPathCommandName(tokens[i]!);
+		if (name === null || !isKnownCommandWord(name)) continue;
+		if (isGluedToPrevious(tokens, i) || isGluedToPrevious(tokens, i + 1) || !runsAsCommandWord(tokens, i)) continue;
+		if (tokens.slice(simpleCommandStart(tokens, i), i).includes("parallel")) continue;
+		tokens[i] = name;
+	}
+	return tokens;
 }
 
 const PLAIN_WORD = /^[A-Za-z0-9_./][A-Za-z0-9_./-]*$/;
@@ -1353,7 +1424,7 @@ const DIRECTORY_COMMANDS: ReadonlySet<string> = new Set([
 
 const COMMAND_RUNNERS: ReadonlySet<string> = new Set(["doas", "busybox", "chroot"]);
 
-function isKnownCommandWord(word: string): boolean {
+export function isKnownCommandWord(word: string): boolean {
 	return (
 		COMMAND_RUNNERS.has(word) ||
 		DIRECTORY_COMMANDS.has(word) ||
@@ -1369,6 +1440,8 @@ function isKnownCommandWord(word: string): boolean {
 		POWER_COMMANDS.has(word) ||
 		SQL_CLIENT_COMMANDS.has(word) ||
 		TEXT_COMMANDS.has(word) ||
+		HTTP_CLIENT_COMMANDS.has(word) ||
+		NETWORK_GUARD_CLIENTS.has(word) ||
 		isClassifiedToolCommand(word) ||
 		interpreterLanguage(word) !== null
 	);
@@ -1664,10 +1737,11 @@ function hasLoneSlashBetween(token: string): boolean {
 }
 
 function leadingWord(token: string): string | undefined {
-	return token
+	const first = token
 		.split(/\s+/)
 		.map((word) => word.replace(/["'\\]/g, ""))
 		.find((word) => word.length > 0 && word !== "!" && !ASSIGNMENT_PREFIX.test(word));
+	return first === undefined ? undefined : (systemPathCommandName(first) ?? first);
 }
 
 function startsWithKnownCommand(token: string): boolean {
