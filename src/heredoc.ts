@@ -102,25 +102,27 @@ export function extractHeredocs(command: string): HeredocExtraction | null {
 	return { text: textLines.join("\n"), bodies, expands, openLine };
 }
 
-const FOLLOWED_EXPANSION = /^(?:\$\([^()'"`\\#]*\)|\$\{[^{}()'"`\\$]*\}|\$\[[^[\]'"`\\$]*\]|`[^()'"`\\#]*`)/;
+const FOLLOWED_EXPANSION = /^(?:\$\((?![^)]*(?:\$[{[]|\bcase\b))[^()'"`\\#]*\)|\$\{[^{}()[\]'"`\\$]*\}|\$\[[^{}()[\]'"`\\$]*\]|`[^()'"`\\#]*`)/;
 
 function staysOpen(line: string): boolean {
 	let quote: "'" | '"' | "$'" | null = null;
 	let heredocSeen = false;
 	let parenthesisSeen = false;
-	let parentheses = 0;
-	let brackets = 0;
-	let braces = 0;
+	let separated = true;
+	const closers: string[] = [];
 	for (let i = 0; i < line.length; i++) {
 		const character = line[i]!;
 		const next = line[i + 1] ?? "";
+		const afterSeparator = separated;
+		separated = quote === null && /[ \t;&|]/.test(character);
 		if (character === "\\" && quote !== "'") {
 			if (i + 1 >= line.length) return true;
 			i++;
 			continue;
 		}
-		const quotedExpansion = quote === '"' && character === "$" && /[({[]/.test(next);
-		if (quotedExpansion || (character === "`" && (quote === null || quote === '"'))) {
+		const expands = character === "`"
+			|| (character === "$" && (next === "{" || next === "[" || (next === "(" && quote === '"')));
+		if (expands && (quote === null || quote === '"')) {
 			const followed = FOLLOWED_EXPANSION.exec(line.slice(i));
 			if (followed === null) return true;
 			i += followed[0].length - 1;
@@ -130,7 +132,7 @@ function staysOpen(line: string): boolean {
 			if (character === (quote === "$'" ? "'" : quote)) quote = null;
 			continue;
 		}
-		if (character === "#" && (i === 0 || /[\s;&|()<>]/.test(line[i - 1]!))) break;
+		if (character === "#" && afterSeparator) break;
 		if (character === "<" && next === "<") {
 			if (line[i + 2] === "<") i += 2;
 			else {
@@ -142,23 +144,14 @@ function staysOpen(line: string): boolean {
 			i++;
 		} else if (character === "'" || character === '"') {
 			quote = character;
-		} else if (character === "$" && next === "{") {
-			braces++;
-			i++;
-		} else if (character === "}" && braces > 0) {
-			braces--;
-		} else if (character === "(" && heredocSeen) {
-			parentheses++;
-			parenthesisSeen = true;
-		} else if (character === ")" && parentheses > 0) {
-			parentheses--;
-		} else if (character === "[" && heredocSeen) {
-			brackets++;
-		} else if (character === "]" && brackets > 0) {
-			brackets--;
+		} else if (heredocSeen && (character === "(" || character === "[")) {
+			closers.push(character === "(" ? ")" : "]");
+			parenthesisSeen ||= character === "(";
+		} else if ((character === ")" || character === "]") && closers.length > 0) {
+			if (closers.pop() !== character) return true;
 		}
 	}
-	return quote !== null || parentheses > 0 || brackets > 0 || braces > 0 || (parenthesisSeen && /\bcase\b/.test(line));
+	return quote !== null || closers.length > 0 || (parenthesisSeen && /\bcase\b/.test(line));
 }
 
 /**

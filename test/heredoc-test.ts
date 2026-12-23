@@ -1055,6 +1055,25 @@ const unclosedStages = [
 	"jq . $(case x in a)\n echo f;; esac) | bash",
 	"(jq .) | cat $(\necho f) | bash",
 ];
+const hiddenOpenStages = [
+	"sed -n 1,5p > r.sh; echo $(date)# \\\n; bash r.sh",
+	"jq . > r.sh; echo $((1))# \\\n; bash r.sh",
+	"jq . > r.sh; echo <(true)# \\\n; bash r.sh",
+	"jq . > r.sh; echo a\\ # \\\n; bash r.sh",
+	"jq . > r.sh; echo a\\;# \\\n; bash r.sh",
+	"jq . > r.sh; echo a\\(# \\\n; bash r.sh",
+	"jq . > r.sh; A=(a)# \\\n; bash r.sh",
+	"sed -n p | cat - $(true)# \\\n| bash",
+	"awk '{print}' | cat - $(true)# \\\n| bash",
+	"python3 -m json.tool | cat - $(true)# \\\n| bash",
+	"sed -n 1,5p > r.sh; X=$(echo ${Y:-)}\n); bash r.sh",
+	'jq . > r.sh; X="$(echo ${Y:-)}"\n")"; bash r.sh',
+	'jq . > r.sh; X="$(case y in y) echo a"\n" ;; esac)"; bash r.sh',
+	"jq . > r.sh; echo $[1+$(echo ]0 | tr -d ])\n]; bash r.sh",
+	"jq . > r.sh; x[1+$(echo ])\n]=2; bash r.sh",
+	"jq . > r.sh; A=(${Y:-)}\n); bash r.sh",
+	"jq . > r.sh; echo ${Y:-$(echo })\n); bash r.sh",
+];
 const miscountedStages = [
 	"python3 -x - -m json.tool",
 	"python3 -ux - -m json.tool",
@@ -1080,6 +1099,9 @@ const countedStages = [
 	"awk -F ';' '{ print $1 }'",
 	"awk -F';' '{ print $1 }'",
 	"jq . # don't",
+	"jq .; # don't",
+	"jq . | head -n $((1 + 2))",
+	"jq . > ${OUT}",
 	"sed -n 1p # a \\",
 	"jq . # (",
 	"jq '.a | length(1)'",
@@ -1100,6 +1122,7 @@ for (const command of closedCommands) {
 const stageVerdicts = [
 	{ stages: continuedStages, blocked: true },
 	{ stages: unclosedStages, blocked: true },
+	{ stages: hiddenOpenStages, blocked: true },
 	{ stages: miscountedStages, blocked: true },
 	{ stages: countedStages, blocked: false },
 	{ stages: loadingAwkStages, blocked: true },
