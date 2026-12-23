@@ -5,6 +5,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { SHELL_OPERATORS } from "../config";
 import { isGluedToPrevious, tokenSource } from "../tokenizer";
+import { argumentsAroundRedirections } from "./args";
 import { resolvePath } from "./path-utils";
 import { type ShellWord, scanShellWords } from "./shell-words";
 import { type CheckResult, SAFE, block } from "./types";
@@ -224,26 +225,6 @@ function subcommandArguments(tokens: string[], subIndex: number): SubcommandArgu
 		tokens: decided ? leadingTokens : own.filter((token) => token !== ""),
 		words: decided ? [...words.values()] : null,
 	};
-}
-
-const REDIRECTIONS: ReadonlySet<string> = new Set([">", "<", ">>", "<<", "2>", "2>>"]);
-
-function argumentsAroundRedirections(rest: string[]): string[] {
-	const args: string[] = [];
-	for (let k = 0; k < rest.length; k++) {
-		const token = rest[k]!;
-		if (REDIRECTIONS.has(token)) {
-			if (rest[k + 1] === "&" || rest[k + 1] === "|") k++;
-			k++;
-		} else if (token === "&" && REDIRECTIONS.has(rest[k + 1] ?? "")) {
-			continue;
-		} else if (SHELL_OPERATORS.has(token)) {
-			break;
-		} else {
-			args.push(token);
-		}
-	}
-	return args;
 }
 
 /** First argument that is not an option, or `undefined`. */
@@ -487,7 +468,7 @@ export function checkGit(
 	if (subIndex === -1) return SAFE;
 	const sub = tokens[subIndex];
 	const rest = tokens.slice(subIndex + 1);
-	const commandArgs = argumentsAroundRedirections(rest);
+	const commandArgs = argumentsAroundRedirections(tokens, subIndex + 1);
 	const subArgs =
 		sub === "checkout" || sub === "restore" || sub === "prune" || sub === "branch"
 			? subcommandArguments(tokens, subIndex)

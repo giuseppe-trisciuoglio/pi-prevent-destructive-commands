@@ -4,6 +4,95 @@
  */
 
 import { SHELL_OPERATORS } from "../config";
+import { isEscapedOrQuotedOperator, isGluedToPrevious, tokenSource } from "../tokenizer";
+import { scanShellWords, type ShellScan } from "./shell-words";
+
+const REDIRECTIONS: ReadonlySet<string> = new Set([">", "<", ">>", "<<", "2>", "2>>"]);
+const scannedShellWords = new WeakMap<object, ShellScan | null>();
+
+function isRedirectionContinuation(tokens: readonly string[], index: number): boolean {
+	const token = tokens[index];
+	if (token === undefined || isEscapedOrQuotedOperator(tokens, index)) return false;
+	return token === "&" || token === "|" || REDIRECTIONS.has(token);
+}
+
+function skipBalancedParentheses(tokens: readonly string[], openIndex: number): number {
+	let depth = 0;
+	let index = openIndex;
+	while (index < tokens.length) {
+		if (!isEscapedOrQuotedOperator(tokens, index) && tokens[index] === "(") depth++;
+		else if (!isEscapedOrQuotedOperator(tokens, index) && tokens[index] === ")") {
+			depth--;
+			if (depth === 0) return index + 1;
+		}
+		index++;
+	}
+	return index;
+}
+
+function scannedRedirectionTargetEnd(tokens: readonly string[], index: number): number | null {
+	const source = tokenSource(tokens);
+	if (source === undefined) return null;
+	const start = source.starts[index];
+	if (start === undefined) return null;
+	let scan = scannedShellWords.get(source);
+	if (scan === undefined) {
+		scan = scanShellWords(source.text);
+		scannedShellWords.set(source, scan);
+	}
+	if (scan === null) return null;
+	if (scan.wordIndexByCharacter[start] !== -1) return null;
+	const command = scan.commandNumberByCharacter[start];
+	let end = index;
+	while (end < tokens.length) {
+		const tokenStart = source.starts[end];
+		if (tokenStart === undefined) break;
+		if (scan.wordIndexByCharacter[tokenStart] !== -1) break;
+		if (scan.commandNumberByCharacter[tokenStart] !== command) break;
+		end++;
+	}
+	return end;
+}
+
+function skipRedirectionTarget(tokens: readonly string[], index: number): number {
+	const scanned = scannedRedirectionTargetEnd(tokens, index);
+	if (scanned !== null) return scanned;
+	if (tokens[index] === "(" && !isEscapedOrQuotedOperator(tokens, index)) return skipBalancedParentheses(tokens, index);
+	if (tokens[index] === "$" && tokens[index + 1] === "(" && !isEscapedOrQuotedOperator(tokens, index + 1)) return skipBalancedParentheses(tokens, index + 1);
+	let end = index;
+	while (end + 1 < tokens.length && isGluedToPrevious(tokens, end + 1)) end++;
+	return end + 1;
+}
+
+export function argumentIndicesAroundRedirections(tokens: readonly string[], start: number): number[] {
+	const indices: number[] = [];
+	for (let k = start; k < tokens.length; k++) {
+		const token = tokens[k]!;
+		if (REDIRECTIONS.has(token) && !isEscapedOrQuotedOperator(tokens, k)) {
+			while (k + 1 < tokens.length && isRedirectionContinuation(tokens, k + 1)) k++;
+			k = skipRedirectionTarget(tokens, k + 1) - 1;
+		} else if (
+			token === "&" &&
+			!isEscapedOrQuotedOperator(tokens, k) &&
+			REDIRECTIONS.has(tokens[k + 1] ?? "") &&
+			!isEscapedOrQuotedOperator(tokens, k + 1)
+		) {
+			continue;
+		} else if (
+			SHELL_OPERATORS.has(token) &&
+			!(REDIRECTIONS.has(token) && isEscapedOrQuotedOperator(tokens, k))
+		) {
+			break;
+		} else {
+			indices.push(k);
+		}
+	}
+	return indices;
+}
+
+export function argumentsAroundRedirections(tokens: readonly string[], start = 0): string[] {
+	return argumentIndicesAroundRedirections(tokens, start).map((index) => tokens[index]!);
+}
 
 /**
  * Visits each positional (non-flag) argument after `tokens[i]`, in order.
