@@ -3,7 +3,7 @@
  * (e.g. `rm`) targets a location outside the working directory.
  */
 
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, readdirSync, realpathSync } from "node:fs";
 import { isAbsolute, join, normalize, resolve } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { SKILL_ROOT_RELATIVE_PATHS, VCS_METADATA_DIRECTORIES } from "../config";
@@ -183,6 +183,18 @@ function vcsNameMatchedByGlobSegment(segment: string): string | null {
 	return VCS_METADATA_DIRECTORIES.find((name) => globSegmentMatches(segment, name)) ?? null;
 }
 
+function globSegmentMatchesEntry(segment: string, entry: string): boolean {
+	const startsWithMagic = /^[*?[]/.test(segment);
+	if (entry.startsWith(".") && startsWithMagic && !(segment.startsWith("[") && segment.slice(0, segment.indexOf("]") + 1).includes("."))) {
+		return false;
+	}
+	try {
+		return globSegmentToRegExp(segment).test(entry);
+	} catch {
+		return true;
+	}
+}
+
 /**
  * Blocks non-read access to a path with a VCS metadata segment (`.git`, `.hg`, `.svn`) below
  * `boundaryCwd`. `globRest` holds the glob segments after the resolved prefix. Paths outside the
@@ -212,6 +224,35 @@ function checkVcsMetadata(
  */
 export function isRepositoryRoot(resolved: string): boolean {
 	return VCS_METADATA_DIRECTORIES.some((name) => existsSync(join(resolved, name)));
+}
+
+const MAX_GLOB_EXPANSIONS = 4096;
+
+export function expandGlobDirectories(p: string, resolveCwd: string): string[] | null {
+	const expanded = expandTilde(p);
+	const { prefix, rest } = splitGlobPattern(expanded);
+	const resolvedPrefix = resolvePath(prefix, resolveCwd);
+	if (resolvedPrefix === null) return null;
+	if (rest === "") return [resolvedPrefix];
+	let current = [resolvedPrefix];
+	for (const segment of rest.split("/")) {
+		if (segment === "" || segment === ".") continue;
+		const next: string[] = [];
+		for (const base of current) {
+			let entries: string[];
+			try {
+				entries = readdirSync(base);
+			} catch {
+				continue;
+			}
+			for (const entry of entries) {
+				if (globSegmentMatchesEntry(segment, entry)) next.push(join(base, entry));
+			}
+		}
+		if (next.length > MAX_GLOB_EXPANSIONS) return null;
+		current = next;
+	}
+	return current;
 }
 
 function checkGlobBoundary(

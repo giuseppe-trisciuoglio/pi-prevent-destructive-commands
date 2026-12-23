@@ -30,6 +30,7 @@ import {
 	DELEGATION_COMMANDS,
 	FILE_READING_COMMANDS,
 	FIND_EXEC_FLAGS,
+	FIND_NAME_PATH_TESTS,
 	HTTP_CLIENT_COMMANDS,
 	MAX_NESTING_DEPTH,
 	PATH_SENSITIVE_COMMANDS,
@@ -50,7 +51,7 @@ import { checkGh } from "./rules/gh";
 import { checkGit } from "./rules/git";
 import { checkHttpClient } from "./rules/http-client";
 import { NETWORK_GUARD_CLIENTS, checkNetworkAccess } from "./rules/network-guard";
-import { checkPathSensitive } from "./rules/path-sensitive";
+import { checkPathSensitive, checkRepositoryRootDeletion } from "./rules/path-sensitive";
 import { checkCloud } from "./rules/cloud";
 import { checkRegistry } from "./rules/registry";
 import { checkVcs } from "./rules/vcs";
@@ -163,6 +164,19 @@ function hasFindDeleteAction(tokens: string[], from: number): boolean {
 	return false;
 }
 
+function hasFindNamePathTest(tokens: string[], from: number): boolean {
+	for (let k = from; k < tokens.length; k++) {
+		const t = tokens[k]!;
+		if (FIND_EXEC_FLAGS.has(t) && k + 1 < tokens.length) {
+			k = findExecTerminator(tokens, k);
+			continue;
+		}
+		if (isShellOperator(tokens, k) && t !== "(" && t !== ")") return false;
+		if (FIND_NAME_PATH_TESTS.has(t)) return true;
+	}
+	return false;
+}
+
 /**
  * `find ... -delete` removes files under its start paths, so each start path
  * (default `.`) gets the same write-mode treatment as an `rm` target: outside
@@ -170,6 +184,8 @@ function hasFindDeleteAction(tokens: string[], from: number): boolean {
  * installed-skills root is blocked.
  */
 function checkFindDelete(
+	tokens: string[],
+	from: number,
 	startPaths: string[],
 	skippedLeadingDash: boolean,
 	cwds: readonly (string | null)[],
@@ -184,10 +200,14 @@ function checkFindDelete(
 	// With no start path, or leading options before the first word, that word may be an
 	// option value and the real start path the implicit `.`.
 	const roots = startPaths.length === 0 || skippedLeadingDash ? [...startPaths, "."] : startPaths;
+	const namePathRestricted = hasFindNamePathTest(tokens, from);
 	for (const root of roots) {
-		const r = forEachCwd((candidate) =>
-			checkPathSensitive(["find", root], 0, "find -delete", candidate, boundaryCwd, false, false),
-		);
+		const r = forEachCwd((candidate) => {
+			const base = checkPathSensitive(["find", root], 0, "find -delete", candidate, boundaryCwd, false, false);
+			if (base.dangerous) return base;
+			if (namePathRestricted) return SAFE;
+			return checkRepositoryRootDeletion("find -delete", root, candidate, boundaryCwd);
+		});
 		if (r.dangerous) return r;
 	}
 	return SAFE;
@@ -340,7 +360,7 @@ export function checkTokens(
 				j++;
 			}
 			if (hasFindDeleteAction(tokens, i + 1)) {
-				const r = checkFindDelete(startPaths, skippedLeadingDash, cwds, forEachCwd, boundaryCwd);
+				const r = checkFindDelete(tokens, i + 1, startPaths, skippedLeadingDash, cwds, forEachCwd, boundaryCwd);
 				if (r.dangerous) return r;
 			}
 			while (j < tokens.length) {

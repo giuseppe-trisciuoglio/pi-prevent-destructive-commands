@@ -50,15 +50,28 @@ handling (readable, not writable; see
   `.hg` or `.svn` (`rm -rf .`, `rm -rf ../<cwd-name>`, `rm -rf packages/sub`
   when `packages/sub/.git` exists). Only the target itself is checked with
   `existsSync`; there is no recursive walk, so `rm -rf packages` is allowed when
-  only `packages/sub` is a repository. `cp x .`, `mv a/b .`, `chmod -R u+w .`,
-  `touch .` and `tar -C .` are not deletions and stay allowed.
-- **`find ... -delete` limitation.** Whether a `find` expression excludes the
-  VCS directory (`find . -name "*.log" -delete`) cannot be decided statically,
-  so the repository-root rule is not applied to `find`; only the segment rule is
-  applied to its start paths (`find .git -delete` and
-  `find packages/sub/.git -type f -delete` are blocked, `find . -delete` and
-  `find . -name "*.log" -delete` stay allowed as before). `find . -delete` in a
-  repository root can therefore still remove `.git`.
+  only `packages/sub` is a repository. A glob operand is expanded against the
+  file system, one directory level per glob segment, and blocked when an
+  expansion is a repository root (`rm -rf packages/*`, `rm -rf packages/s*`,
+  `unlink packages/*`), without a dot-file rule change: `*` still does not match
+  `.git` itself, and `rm -rf dist/*`, `rm -rf packages/plain/*` stay allowed.
+  The expansion stops at 4096 paths and blocks as unverifiable beyond that, and
+  intermediate directories of the expansion are not checked, so
+  `rm -rf packages/*/node_modules` is allowed. `cp x .`, `mv a/b .`,
+  `chmod -R u+w .`, `touch .` and `tar -C .` are not deletions and stay allowed.
+- **`find ... -delete` start paths.** When the expression contains no test that
+  restricts the matches by name or path (`-name`, `-iname`, `-path`, `-ipath`,
+  `-wholename`, `-regex`, `-iregex`), the repository-root rule applies to every
+  start path: `find . -delete`, `find . -type f -delete`,
+  `find . -mindepth 1 -delete` and `find packages/sub -delete` are blocked in a
+  repository root. A filtered deletion stays allowed
+  (`find . -name "*.log" -delete`); the residual risk of a match inside `.git`
+  is accepted and documented here. The simple scan treats a test anywhere in the
+  expression as restricting, so `find . -delete -name a` and
+  `find . -name a -o -delete` keep their previous verdict although `find` would
+  evaluate them as unrestricted deletions; the segment rule is applied to the
+  start paths regardless (`find .git -delete` and
+  `find packages/sub/.git -type f -delete` are blocked).
 - **Write targets without a slash.** The workdir guard only analysed tokens that
   look like paths; a bare write operand (`mv .git x`, `chmod -R 000 .git`) is now
   checked as a path too. `dd of=<path>` is checked on the value after `of=`
@@ -85,13 +98,17 @@ handling (readable, not writable; see
 - `cp .git/hooks/x hooks/x` stays allowed: `cp` treats only its last operand as a
   write target, and the `.git` source is a read.
 - Deleting `packages` when only `packages/sub` is a repository is not detected
-  (no directory walk).
+  (no directory walk); `rm -rf packages/*` is blocked because the expansion
+  reaches `packages/sub`, but `rm -rf packages/*/node_modules`, where the
+  repository root is only an intermediate expansion level, is not.
+- A filtered `find` deletion (`find . -name "*.log" -delete`) that matches inside
+  `.git` is not detected; only unrestricted `find ... -delete` on a repository
+  root is blocked, and the restricting-test scan does not model `find`'s
+  `-o`/positional semantics (see the decision above).
 - Commands the workdir guard does not classify as writes are not covered:
   `touch .git/hooks/x`, `mkdir -p .git/hooks/x`, `sed -i ... .git/config`,
   `rsync -a evil/ .git/hooks/` and interpreters writing files. This is the same
   limit as for the installed-skills roots; widening the write classification is
   a separate change.
-- A glob that expands to a repository root (`rm -rf packages/*`) is not
-  detected, like `rm -rf packages`.
 - Block results carry `kind: "vcs-metadata"` (see `src/rules/types.ts`) so
   callers decide on the marker, not on the reason wording.
