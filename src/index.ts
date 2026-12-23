@@ -160,7 +160,7 @@ export default function (pi: ExtensionAPI) {
 			if (isShellTool) {
 				const command = input.command;
 				if (typeof command === "string" && command.length > 0) {
-					const workdirBlock = checkCommandWorkdir(command, ctx.cwd);
+					const workdirBlock = checkCommandWorkdir(command, ctx.cwd, 0, true, event.toolName === "powershell");
 					if (workdirBlock.dangerous) {
 						return { block: true, reason: `[prevent-destructive-commands] Blocked: ${workdirBlock.reason}` };
 					}

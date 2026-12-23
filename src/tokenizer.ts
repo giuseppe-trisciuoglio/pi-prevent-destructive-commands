@@ -41,6 +41,12 @@ const QUOTED_VARIABLE = /^\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\}
 /** Per token array: indices of quoted tokens attached to a preceding `--opt=` (`--include='*.ts'`). */
 const attachedValues = new WeakMap<readonly string[], Set<number>>();
 
+const quotedTildeTokens = new WeakMap<readonly string[], Set<number>>();
+
+export function startsWithQuotedTilde(tokens: readonly string[], index: number): boolean {
+	return quotedTildeTokens.get(tokens)?.has(index) ?? false;
+}
+
 /** Whether `tokens[index]` is a quoted value written attached to the preceding `--opt=` token. */
 export function isAttachedValue(tokens: readonly string[], index: number): boolean {
 	return attachedValues.get(tokens)?.has(index) ?? false;
@@ -161,7 +167,7 @@ export function joinedWord(tokens: readonly string[], index: number): { word: st
 export function sliceTokens(tokens: readonly string[], start: number, end?: number): string[] {
 	const result = tokens.slice(start, end);
 	const limit = end ?? tokens.length;
-	for (const map of [attachedValues, gluedTokens, escapedOrQuotedOperators, tokensAfterParenthesis]) {
+	for (const map of [attachedValues, gluedTokens, escapedOrQuotedOperators, tokensAfterParenthesis, quotedTildeTokens]) {
 		const source = map.get(tokens);
 		if (source !== undefined) {
 			map.set(result, new Set([...source].filter((index) => index >= start && index < limit).map((index) => index - start)));
@@ -200,6 +206,8 @@ export function tokenize(input: string): string[] {
 	tokensAfterParenthesis.set(tokens, afterParenthesis);
 	const uncertain = new Set<number>();
 	uncertainOperators.set(tokens, uncertain);
+	const quotedTilde = new Set<number>();
+	quotedTildeTokens.set(tokens, quotedTilde);
 	const starts: number[] = [];
 	tokenSources.set(tokens, { text: input, starts });
 	let currentStart = 0;
@@ -320,6 +328,7 @@ export function tokenize(input: string): string[] {
 			let value = segment.text;
 			let expands = segment.expands;
 			let variable = segment.variable;
+			const leadingQuotedTilde = startsWord && value.startsWith("~");
 			// `"$TMPDIR"/*.pid` is one word: a quoted variable is the prefix of what follows, not a separate path.
 			const isQuotedVariable = ch === '"' && startsWord && QUOTED_VARIABLE.test(value);
 			if (isAttached || isQuotedVariable) {
@@ -349,6 +358,7 @@ export function tokenize(input: string): string[] {
 				escapedOrQuoted.add(tokens.length);
 				uncertain.add(tokens.length);
 			}
+			if (leadingQuotedTilde) quotedTilde.add(tokens.length);
 			starts.push(quoteStart);
 			tokens.push(value);
 			adjacent = true;

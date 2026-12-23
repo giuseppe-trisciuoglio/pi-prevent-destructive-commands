@@ -88,6 +88,25 @@ async function runFunctionalChecks(handler: (...args: unknown[]) => Promise<unkn
 	)) as ToolCallEventResult | undefined;
 	check(`${label}: allows "ls -la"`, safe === undefined, JSON.stringify(safe));
 
+	const quotedTildeCases = [
+		["bash", "cat \"~/x\"", false],
+		["bash", "echo \"~4 px\" >> notes.txt", false],
+		["bash", "echo \"~/x\" | sh", true],
+		["powershell", "cat \"~/x\"", true],
+		["powershell", "Remove-Item -Recurse -Force \"~/project\"", true],
+		["powershell", "Remove-Item -Path '~/project' -Recurse", true],
+		["powershell", "Get-Content \"~\"", true],
+		["powershell", "echo a > \"~/project\"", true],
+		["powershell", "cat ./README.md", false],
+	] as const;
+	for (const [toolName, command, expected] of quotedTildeCases) {
+		const verdict = (await handler(
+			{ type: "tool_call", toolCallId: "5", toolName, input: { command } },
+			ctx,
+		)) as ToolCallEventResult | undefined;
+		check(`${label}: ${toolName} ${expected ? "blocks" : "allows"} ${command}`, (verdict?.block === true) === expected, JSON.stringify(verdict));
+	}
+
 	const analysisFailure = (await handler(
 		{
 			type: "tool_call",
