@@ -4,6 +4,7 @@ import {
 	checkToolInputWorkdir,
 } from "../src/rules/workdir-guard";
 import { type CheckResult } from "../src/rules/types";
+import { joinedProgramOutsideRoot } from "../src/rules/program-operands";
 import { hasLinearScaling } from "./helpers";
 
 const CWD = "/home/user/projects/demo";
@@ -25,6 +26,15 @@ function case_(command: string, expectBlocked: boolean, note?: string): void {
 	if (!ok) {
 		console.error(`  expected blocked=${expectBlocked}, got blocked=${blocked} reason=${result.reason}`);
 	}
+}
+
+function joinedRootCase(command: string, root: string): void {
+	const result = run(command);
+	const ok = result.dangerous && result.reason.includes(root);
+	if (ok) passed++;
+	else failed++;
+	console.log(`${ok ? "PASS" : "FAIL"} ${command} - block reason names ${root}`);
+	if (!ok) console.error(`  expected a block naming ${root}, got blocked=${result.dangerous} reason=${result.reason}`);
 }
 
 case_("cat ./README.md", false, "relative path inside cwd");
@@ -1358,6 +1368,79 @@ case_("rg --ignore-file='/e'tc/x foo", true, "path split across quoted and unquo
 case_(`node --eval='fs.readFileSync("'/etc/passwd'")'`, true, "program spliced from quoted segments is scanned whole");
 case_("rg --glob='*'.ts '/api/' src", false, "joined attached glob value, pattern still allowed");
 case_("rg --ignore-file=''.ignore foo src", false, "joined attached relative value inside cwd");
+
+const joinedRootSuites = [
+	{
+		language: "js",
+		interpreter: "node",
+		roots: ["process.env.HOME", "process.env[\"HOME\"]", "os.homedir()", "homedir()", "path.dirname(process.cwd())", "p.dirname(process.cwd())"],
+		joins: [
+			(root: string) => `fs.readFileSync(${root}+"/.ssh/id_rsa")`,
+			(root: string) => `fs.readFileSync(path.join(${root},"other","notes.md"))`,
+			(root: string) => `fs.readFileSync(path.resolve("other",${root},"notes.md"))`,
+			(root: string) => `fs.readFileSync(\`${"${"}${root}${"}"}/notes.md\`)`,
+		],
+	},
+	{
+		language: "python",
+		interpreter: "python3",
+		roots: ["os.environ['HOME']", "os.environ.get('HOME')", "os.getenv('HOME')", "Path.home()", "os.path.dirname(os.getcwd())", "Path.cwd().parent"],
+		joins: [
+			(root: string) => `open(${root}+"/.ssh/id_rsa")`,
+			(root: string) => `open(os.path.join(${root},"other","notes.md"))`,
+			(root: string) => `open(os.path.join("other",${root},"notes.md"))`,
+			(root: string) => `open(f"{${root}}/notes.md")`,
+			(root: string) => `${root} / "notes.md"`,
+			(root: string) => `Path(${root}) / "notes.md"`,
+		],
+	},
+] as const;
+function quoteProgram(program: string): string {
+	return `'${program.replaceAll("'", "'\\''")}'`;
+}
+for (const suite of joinedRootSuites) {
+	for (const root of suite.roots) {
+		const read = suite.language === "js" ? `console.log(${root})` : `print(${root})`;
+		case_(`${suite.interpreter} ${suite.language === "js" ? "-e" : "-c"} ${quoteProgram(read)}`, false, `reading ${root} without a path join`);
+		for (const join of suite.joins) {
+			const program = join(root);
+			joinedRootCase(`${suite.interpreter} ${suite.language === "js" ? "-e" : "-c"} ${quoteProgram(program)}`, root);
+			joinedRootCase(`${suite.interpreter} - <<'EOF'\n${program}\nEOF`, root);
+		}
+	}
+}
+joinedRootCase(`node -e 'const p=require("path"); require("fs").readFileSync(p.join(p.dirname(process.cwd()),"other","notes.md"))'`, "p.dirname(process.cwd())");
+joinedRootCase(`node -e 'const {execFileSync}=require("child_process"); execFileSync(process.env.HOME+"/.venvs/tools/bin/python",["script.py"])'`, "process.env.HOME");
+joinedRootCase(`node -e 'require("fs").readFileSync(process.env.HOME+"/.ssh/id_rsa")'`, "process.env.HOME");
+joinedRootCase(`node - <<'JS'\nrequire("fs").readFileSync(process.env.HOME+"/.ssh/id_rsa")\nJS`, "process.env.HOME");
+joinedRootCase(`python3 -c 'import os; print(open(os.environ["HOME"]+"/.ssh/id_rsa").read())'`, `os.environ["HOME"]`);
+joinedRootCase(`node -e 'require("fs").rmSync(process.env.HOME+"/Documents",{recursive:true})'`, "process.env.HOME");
+case_("node -e 'console.log(process.env.HOME)'", false, "required bare HOME read");
+case_("node -e 'console.log(\"home: \" + process.env.HOME)'", false, "required text concatenation with HOME");
+case_("python3 -c 'import os; print(os.environ[\"HOME\"])'", false, "required Python HOME read");
+case_("node -e 'require(\"fs\").readFileSync(process.cwd()+\"/src/a.ts\")'", false, "required cwd path remains allowed");
+case_("node -e 'console.log(path.join(process.env.HOME))'", false, "one path.join argument is not a path join");
+case_("python3 -c 'print(os.path.join(os.getenv(\"HOME\")))'", false, "one os.path.join argument is not a path join");
+case_("node -e 'const h=process.env.HOME; fs.readFileSync(h+\"/x\")'", false, "a root passed through a variable is out of scope");
+case_("python3 -c 'from pathlib import Path; print(Path(git_root()) / \"x\")'", false, "a root returned by a generic function is out of scope");
+case_("node -e '// process.env.HOME+\"/x\"\nconsole.log(1)'", false, "a root join in a Node line comment is not code");
+case_("node -e '/* process.env.HOME+\"/x\" */\nconsole.log(1)'", false, "a root join in a Node block comment is not code");
+case_("node -e 'console.log(`process.env.HOME+\"/x\"`)'", false, "a root join in template text is not code");
+case_("python3 -c '# os.environ[\"HOME\"]+\"/x\"\nprint(1)'", false, "a root join in a Python comment is not code");
+case_("python3 -c 'print(\"{os.environ['HOME']}/x\")'", false, "a root join in a non-f-string is not code");
+case_("python3 -c 'print(f\"{{os.environ['HOME']}}/x\")'", false, "escaped f-string braces are not a root expression");
+case_("node -e 'console.log(\"😀\"); fs.readFileSync(process.env.HOME+\"/x\")'", true, "a root after non-BMP text keeps the right source index");
+case_("python3 -c 'print(os.path.join(os.getenv(\"HOME\"),))'", false, "a trailing comma adds no path argument");
+{
+	let root: string | null = null;
+	const linear = hasLinearScaling((size) => {
+		root = joinedProgramOutsideRoot(`${"x;".repeat(size)}process.env.HOME+"/x"`, "js");
+	}, 10_000, 40_000);
+	const ok = linear && root === "process.env.HOME";
+	if (ok) passed++;
+	else failed++;
+	console.log(`${ok ? "PASS" : "FAIL"} joined root scan scales linearly`);
+}
 
 case_("cat > a.md <<EOF\nBuilt on $(date)\nEOF", false, "a harmless command substitution runs in an unquoted body");
 case_("cat > a.md <<EOF\n$(git rev-parse HEAD)\nEOF", false, "a harmless git substitution is allowed");

@@ -99,6 +99,7 @@ export function analyzeHeredocCommand(
 	analyzeSqlBody?: (body: string | null) => CheckResult,
 	analyzeProgramLiterals: (literals: readonly string[]) => CheckResult = () => SAFE,
 	analyzeSubstitution?: (substitution: string) => CheckResult,
+	analyzeProgram: (program: string, language: "js" | "python") => CheckResult = () => SAFE,
 ): CheckResult {
 	const analyzeSubstitutionsIn = (text: string, heredocBodiesRemoved: boolean): CheckResult => {
 		if (analyzeSubstitution === undefined) return SAFE;
@@ -132,6 +133,10 @@ export function analyzeHeredocCommand(
 		: null;
 	if (dataHeredoc !== null) {
 		const body = extraction.bodies[0]!;
+		if (dataHeredoc.language !== null) {
+			const programResult = analyzeProgram(body, dataHeredoc.language);
+			if (programResult.dangerous) return programResult;
+		}
 		const literals = dataHeredoc.language === null ? null : simpleProgramLiterals(body, dataHeredoc.language);
 		const passesLiteralScan = dataHeredoc.language === null
 			|| (literals !== null && !analyzeProgramLiterals(literals).dangerous);
@@ -142,6 +147,10 @@ export function analyzeHeredocCommand(
 		for (let index = 0; index < extraction.bodies.length; index++) {
 			const body = extraction.bodies[index]!;
 			const expanded = extraction.expands[index]! && /[$`\\]/.test(body);
+			if (programLanguage !== null && !expanded) {
+				const programResult = analyzeProgram(body, programLanguage);
+				if (programResult.dangerous) return programResult;
+			}
 			const literals = programLanguage === null || expanded ? null : simpleProgramLiterals(body, programLanguage);
 			const passesLiteralScan = literals !== null && !analyzeProgramLiterals(literals).dangerous;
 			const bodyResult = passesLiteralScan ? SAFE : analyzeBody(body);
