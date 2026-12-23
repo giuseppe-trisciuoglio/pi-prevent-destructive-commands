@@ -229,6 +229,22 @@ EOF`,
 	"cat f | ssh localhost docker container exec -i db env PGPASSWORD=x psql",
 	"cat f | docker exec -i db ssh localhost sudo -u postgres psql",
 	"cat f | docker container exec -i db psql 2>&1",
+	"cat dump.sql | podman exec -ulocal -i db psql",
+	"cat dump.sql | podman exec -i -ePGl=x db psql",
+	"cat dump.sql | podman exec -i -w/sql db psql",
+	"cat dump.sql | docker exec -i db sudo -iu postgres psql",
+	"cat dump.sql | docker exec -i db sudo -i -u postgres psql",
+	"cat dump.sql | podman exec --latest=false db psql",
+	"cat dump.sql | podman exec -il psql",
+	"cat dump.sql | podman exec -li psql",
+	"cat f | docker exec -i db sudo A=b psql",
+	"cat f | docker exec -i db env -P /usr/bin psql",
+	"cat f | docker exec -i db env -S A=b psql",
+	"cat f | docker exec -i db nice -5 psql",
+	"cat f | docker exec -i db timeout -pv 5 psql",
+	"cat f | docker exec -i db ionice -c 2 -n 7 psql",
+	"cat f | docker exec -i db time -o timings.txt psql",
+	"cat f | docker exec -i db time -f '%E' psql",
 ];
 for (const command of sqlBlocked) check(`blocks: ${JSON.stringify(command)}`, blocked(command), true);
 
@@ -312,6 +328,10 @@ const sqlAllowed = [
 	"cat f | ssh localhost docker exec -i db grep psql",
 	"cat f | docker exec -i db sudo --unknown psql cat",
 	"cat f | docker exec -i db env --unknown psql cat",
+	"cat f | docker exec -i db sudo -iu psql cat",
+	"cat f | podman exec --latest=false db grep psql",
+	"cat f | docker exec -i db ionice -p psql cat",
+	"cat f | docker exec -i db time -o psql cat",
 	`psql <<EOF
 SELECT 1;
 EOF`,

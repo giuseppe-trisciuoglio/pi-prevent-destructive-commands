@@ -101,8 +101,10 @@ and on word boundaries, the statement classes:
   the launcher's own options, operands and `--` are skipped to find the started command (a quoted
   option value or a command substitution, with text attached to it, counts as one word:
   `-u $(id -u):$(id -g)`, `$(basename $PWD)_db_1`). Podman's `exec --latest` / `-l` replaces
-  the container operand. A started wrapper (`env`, `sudo`, `nice`, `nohup`, `timeout`, `ionice`
-  or `time`) or another known launcher is followed through at most five nested transitions, so
+  the container operand, while an explicit `--latest=false` retains it. In a short-option
+  cluster, the search for `-l` stops at the first option that takes a value, so attached values
+  such as `-ulocal`, `-ePGl=x` and `-w/sql` do not select the latest container. A started
+  wrapper (`env`, `sudo`, `nice`, `nohup`, `timeout`, `ionice` or `time`) or another known launcher is followed through at most five nested transitions, so
   `cat x.sql | docker exec -i db psql`, `... | docker exec -i db env PGPASSWORD=x psql`,
   `... | ssh host sudo -u postgres psql` and `... | ssh host docker exec -i db psql` are blocked.
   A client that is only an argument of the started command (`docker exec -i db grep psql`,

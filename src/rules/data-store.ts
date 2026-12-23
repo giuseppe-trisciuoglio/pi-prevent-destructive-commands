@@ -257,16 +257,32 @@ const SQL_WRAPPER_LAUNCHERS: ReadonlyMap<string, SqlClientLauncher> = new Map([
 		"sudo",
 		wrapperLauncher(
 			0,
-			"-u -g -h -p -C -D -R -T -U -r -t --user --group --host --prompt --close-from --chdir --chroot --command-timeout --other-user --role --type",
-			"-E -H -K -k -n -P -S -s -V -v --askpass --background --bell --login --non-interactive --preserve-env --set-home --shell --stdin --validate",
+			"-a -u -g -h -p -C -D -R -T -U -r -t --user --group --host --prompt --close-from --chdir --chroot --command-timeout --other-user --role --type --auth-type",
+			"-A -B -b -E -e -H -i -K -k -l -N -n -P -S -s -V -v --askpass --background --bell --edit --login --list --no-update --non-interactive --preserve-env --preserve-groups --remove-timestamp --reset-timestamp --set-home --shell --stdin --validate --version --help",
+			true,
 		),
 	],
-	["env", wrapperLauncher(0, "-u -C --unset --chdir", "-i -0 --ignore-environment --null --debug", true)],
-	["nice", wrapperLauncher(0, "-n --adjustment", "")],
-	["nohup", wrapperLauncher(0, "", "")],
-	["timeout", wrapperLauncher(1, "-k -s --kill-after --signal", "--preserve-status --foreground --verbose")],
-	["ionice", wrapperLauncher(0, "-c -n --class --classdata", "-t --ignore")],
-	["time", wrapperLauncher(0, "", "-p --portability")],
+	[
+		"env",
+		wrapperLauncher(
+			0,
+			"-a -u -C -P -S --argv0 --unset --chdir --split-string",
+			"-i -0 -v --ignore-environment --null --debug --block-signal --default-signal --ignore-signal --list-signal-handling --help --version",
+			true,
+		),
+	],
+	["nice", wrapperLauncher(0, "-n --adjustment", "-0 -1 -2 -3 -4 -5 -6 -7 -8 -9 --help --version")],
+	["nohup", wrapperLauncher(0, "", "--help --version")],
+	["timeout", wrapperLauncher(1, "-k -s --kill-after --signal", "-f -p -v --preserve-status --foreground --verbose --help --version")],
+	[
+		"ionice",
+		wrapperLauncher(
+			0,
+			"-c -n -p -P -u --class --classdata --pid --pgid --uid",
+			"-t -h -V --ignore --help --version",
+		),
+	],
+	["time", wrapperLauncher(0, "-f -o --format --output", "-a -h -l -p -q -v --append --portability --quiet --verbose --help --version")],
 ]);
 
 function closingParenthesis(tokens: readonly string[], open: number): number {
@@ -321,9 +337,15 @@ function replacesOperand(option: string, spec: SqlClientLauncher): boolean {
 	const replacements = spec.operandReplacingOptions;
 	if (replacements === undefined) return false;
 	if (replacements.has(option)) return true;
-	if (option.startsWith("--")) return replacements.has(option.split("=", 1)[0]!);
+	if (option.startsWith("--")) {
+		const [name, value] = option.split("=", 2);
+		return replacements.has(name!) && value?.toLowerCase() !== "false";
+	}
 	for (let k = 1; k < option.length; k++) {
-		if (replacements.has(`-${option[k]}`)) return true;
+		const short = `-${option[k]}`;
+		if (spec.valueOptions.has(short)) return false;
+		if (replacements.has(short)) return true;
+		if (!spec.flags.has(short)) return false;
 	}
 	return false;
 }
