@@ -4,7 +4,7 @@
  */
 
 import { SHELL_OPERATORS } from "../config";
-import { isAttachedValue, isEscapedOrQuotedOperator, isGluedToPrevious, joinedWord, tokenSource } from "../tokenizer";
+import { isAttachedToParenthesis, isAttachedValue, isEscapedOrQuotedOperator, isGluedToPrevious, isShellOperator, joinedWord, tokenSource } from "../tokenizer";
 import { scanShellWords, type ShellScan } from "./shell-words";
 
 const REDIRECTIONS: ReadonlySet<string> = new Set([">", "<", ">>", "<<", "2>", "2>>"]);
@@ -14,6 +14,36 @@ function isRedirectionContinuation(tokens: readonly string[], index: number): bo
 	const token = tokens[index];
 	if (token === undefined || isEscapedOrQuotedOperator(tokens, index)) return false;
 	return token === "&" || token === "|" || REDIRECTIONS.has(token);
+}
+
+export function expansionEnd(tokens: readonly string[], headIndex: number): number {
+	const head = tokens[headIndex]!;
+	const gluedHead = head.endsWith("$") || head === "<" || head === ">";
+	if (!gluedHead || headIndex + 1 >= tokens.length) return headIndex + 1;
+	const inner = tokens[headIndex + 1]!;
+	if (!isShellOperator(tokens, headIndex + 1) || (inner !== "(" && inner !== "<" && inner !== ">")) return headIndex + 1;
+	let depth = 0;
+	let cursor = headIndex + 1;
+	while (cursor < tokens.length) {
+		const token = tokens[cursor]!;
+		if (isShellOperator(tokens, cursor) && (token === "(" || token === "<" || token === ">")) depth++;
+		else if (isShellOperator(tokens, cursor) && token === ")") {
+			depth--;
+			cursor++;
+			if (depth === 0) return cursor;
+			continue;
+		}
+		cursor++;
+	}
+	return cursor;
+}
+
+export function wordExpansionsEnd(tokens: readonly string[], index: number): number {
+	let end = expansionEnd(tokens, index);
+	while (end < tokens.length && isGluedToPrevious(tokens, end)) {
+		end = expansionEnd(tokens, end);
+	}
+	return end;
 }
 
 function skipBalancedParentheses(tokens: readonly string[], openIndex: number): number {
@@ -52,14 +82,15 @@ function scannedRedirectionTargetEnd(tokens: readonly string[], index: number): 
 function skipRedirectionTarget(tokens: readonly string[], index: number): number {
 	const scanned = scannedRedirectionTargetEnd(tokens, index);
 	if (scanned !== null) return scanned;
-	if (tokens[index] === "(" && !isEscapedOrQuotedOperator(tokens, index)) return skipBalancedParentheses(tokens, index);
-	if (tokens[index] === "$" && tokens[index + 1] === "(" && !isEscapedOrQuotedOperator(tokens, index + 1)) return skipBalancedParentheses(tokens, index + 1);
-	let end = index;
-	while (end + 1 < tokens.length && isGluedToPrevious(tokens, end + 1)) end++;
-	return end + 1;
+	if (index >= tokens.length) return index + 1;
+	let end = tokens[index] === "(" && !isEscapedOrQuotedOperator(tokens, index) ? skipBalancedParentheses(tokens, index) : expansionEnd(tokens, index);
+	while (end < tokens.length && (isGluedToPrevious(tokens, end) || (isAttachedToParenthesis(tokens, end) && !isShellOperator(tokens, end)))) {
+		end = expansionEnd(tokens, end);
+	}
+	return end;
 }
 
-export function argumentIndicesAroundRedirections(tokens: readonly string[], start: number): number[] {
+export function argumentIndicesAroundRedirections(tokens: readonly string[], start: number, skipExpansions = false): number[] {
 	const indices: number[] = [];
 	for (let k = start; k < tokens.length; k++) {
 		const token = tokens[k]!;
@@ -75,18 +106,20 @@ export function argumentIndicesAroundRedirections(tokens: readonly string[], sta
 			continue;
 		} else if (
 			SHELL_OPERATORS.has(token) &&
-			!(REDIRECTIONS.has(token) && isEscapedOrQuotedOperator(tokens, k))
+			!(REDIRECTIONS.has(token) && isEscapedOrQuotedOperator(tokens, k)) &&
+			!(skipExpansions && !isShellOperator(tokens, k))
 		) {
 			break;
 		} else {
 			indices.push(k);
+			if (skipExpansions) k = expansionEnd(tokens, k) - 1;
 		}
 	}
 	return indices;
 }
 
-export function argumentsAroundRedirections(tokens: readonly string[], start = 0): string[] {
-	return argumentIndicesAroundRedirections(tokens, start).map((index) => tokens[index]!);
+export function argumentsAroundRedirections(tokens: readonly string[], start = 0, skipExpansions = false): string[] {
+	return argumentIndicesAroundRedirections(tokens, start, skipExpansions).map((index) => tokens[index]!);
 }
 
 /**
