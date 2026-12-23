@@ -22,6 +22,7 @@ import {
 	sshTargets,
 } from "./network-remote-clients";
 import { isUnresolvable, segmentEnd, shortClusterConsumesNext, shortClusterValue, splitLongOption } from "./remote-api";
+import { isEscapedOrQuotedOperator, tokenSource } from "../tokenizer";
 import { type CheckResult, SAFE, block } from "./types";
 
 /** Extracts the host-bearing values of one invocation from the client's own arguments. */
@@ -254,11 +255,109 @@ export function isLoopbackHost(hostname: string): boolean {
 }
 
 /** Prefixes that run the next word as a command, besides `WRAPPER_COMMANDS`. */
-const COMMAND_PREFIXES: ReadonlySet<string> = new Set(["command", "exec", "stdbuf"]);
+const COMMAND_PREFIXES: ReadonlySet<string> = new Set(["command", "exec", "stdbuf", "builtin", "coproc", "function"]);
+
+const REDIRECTION_OPERATORS: ReadonlySet<string> = new Set([">", ">>", "<", "<<", "2>", "2>>"]);
+
+const REDIRECTION_MIDDLE_MARKS: ReadonlySet<string> = new Set(["|", "&"]);
+
+const REDIRECT_FD_VARIABLE = /^\{[A-Za-z_][A-Za-z0-9_]*\}$/;
+
+function gluedToNext(tokens: readonly string[], j: number): boolean {
+	const source = tokenSource(tokens);
+	return source !== undefined && source.starts[j] + tokens[j]!.length === source.starts[j + 1];
+}
+
+function isRedirectOperator(tokens: readonly string[], j: number): boolean {
+	return REDIRECTION_OPERATORS.has(tokens[j] ?? "") && !isEscapedOrQuotedOperator(tokens, j);
+}
+
+function isRedirectMiddleMark(tokens: readonly string[], j: number): boolean {
+	return REDIRECTION_MIDDLE_MARKS.has(tokens[j] ?? "") && !isEscapedOrQuotedOperator(tokens, j);
+}
+
+function insideRedirect(tokens: readonly string[], j: number): boolean {
+	return isRedirectOperator(tokens, j - 1) && gluedToNext(tokens, j - 1);
+}
+
+function shellWordEnd(text: string, start: number): number {
+	const closers: string[] = [];
+	let k = start;
+	if ((text[k] === "<" || text[k] === ">") && text[k + 1] === "(") {
+		closers.push(")");
+		k += 2;
+	}
+	for (; k < text.length; k++) {
+		const ch = text[k]!;
+		const inside = closers[closers.length - 1];
+		if (inside === "'") {
+			if (ch === inside) closers.pop();
+		} else if (ch === "\\") {
+			k++;
+		} else if (ch === inside) {
+			closers.pop();
+		} else if (ch === "$" && (text[k + 1] === "(" || text[k + 1] === "{")) {
+			closers.push(text[k + 1] === "(" ? ")" : "}");
+			k++;
+		} else if (ch === "`" || ch === '"') {
+			closers.push(ch);
+		} else if (inside === '"') {
+			continue;
+		} else if (ch === "'" || (ch === "(" && inside === ")")) {
+			closers.push(ch === "(" ? ")" : ch);
+		} else if (inside === undefined && /[\s;&|()<>]/.test(ch)) {
+			break;
+		}
+	}
+	return k;
+}
+
+const redirections = new WeakMap<readonly string[], ReadonlyMap<number, number>>();
+
+function redirectionsByLastToken(tokens: readonly string[]): ReadonlyMap<number, number> {
+	const cached = redirections.get(tokens);
+	if (cached !== undefined) return cached;
+	const result = new Map<number, number>();
+	const source = tokenSource(tokens);
+	for (let first = 0; source !== undefined && first < tokens.length; first++) {
+		if (!isRedirectOperator(tokens, first)) continue;
+		let last = first;
+		while (gluedToNext(tokens, last) && (isRedirectOperator(tokens, last + 1) || isRedirectMiddleMark(tokens, last + 1))) last++;
+		const target = last + 1;
+		if (target < tokens.length) {
+			const end = shellWordEnd(source.text, source.starts[target]!);
+			let next = target;
+			while (next < tokens.length && source.starts[next]! < end) next++;
+			if (next > target) result.set(next - 1, first);
+		}
+		first = last;
+	}
+	redirections.set(tokens, result);
+	return result;
+}
 
 export function isCommandPosition(tokens: readonly string[], i: number): boolean {
+	const previous = tokens[i - 1];
+	const targets = redirectionsByLastToken(tokens);
+	if (!targets.has(i - 1) && (previous === "function" || (previous === "coproc" && tokens[i + 1] === "{"))) return false;
 	for (let j = i - 1; j >= 0; j--) {
+		const redirection = targets.get(j);
+		if (redirection !== undefined) {
+			j = redirection;
+			continue;
+		}
 		const token = tokens[j]!;
+		if (isRedirectOperator(tokens, j)) {
+			if (j === i - 1) return false;
+			continue;
+		}
+		if (isRedirectMiddleMark(tokens, j)) {
+			if (!insideRedirect(tokens, j)) {
+				const startsRedirect = isRedirectOperator(tokens, j + 1) && gluedToNext(tokens, j);
+				if (!startsRedirect) return true;
+			} else if (j + 1 === i) return false;
+			continue;
+		}
 		if (SHELL_OPERATORS.has(token) || token === "(" || token === ")") return true;
 		if (SHELL_COMMAND_KEYWORDS.has(token)) return isCommandPosition(tokens, j);
 		if (
@@ -270,7 +369,9 @@ export function isCommandPosition(tokens: readonly string[], i: number): boolean
 		) {
 			continue;
 		}
-		if (j > 0 && tokens[j - 1]!.startsWith("-")) continue;
+		if (REDIRECT_FD_VARIABLE.test(token) && isRedirectOperator(tokens, j + 1)) continue;
+		const before = tokens[j - 1];
+		if (before !== undefined && (before === "function" || before === "coproc" || before.startsWith("-"))) continue;
 		return false;
 	}
 	return true;
