@@ -454,6 +454,7 @@ export const SYSTEMCTL_VALUE_OPTIONS: ReadonlySet<string> = new Set([
 	"--drop-in",
 	"--when",
 	"--json",
+	"--legend",
 ]);
 
 export const SYSTEMCTL_FLAG_OPTIONS: ReadonlySet<string> = new Set([
@@ -493,10 +494,21 @@ export const SYSTEMCTL_FLAG_OPTIONS: ReadonlySet<string> = new Set([
 	"--user",
 	"--no-pager",
 	"--no-legend",
-	"--legend",
 	"--no-ask-password",
 	"-h", "--help",
 	"--version",
+	"--marked",
+	"--irreversible",
+	"--ignore-dependencies",
+	"--ignore-inhibitors",
+]);
+
+export const COMMAND_LAUNCHERS: ReadonlySet<string> = new Set([
+	"sudo", "env", "timeout", "nice", "nohup", "ionice", "time", "xargs", "parallel", "command", "exec", "builtin",
+	"nsenter", "unshare", "chroot", "runuser", "su", "sg", "pkexec", "doas", "run0", "gosu", "su-exec", "setpriv", "capsh",
+	"systemd-run", "systemd-inhibit", "setsid", "stdbuf", "unbuffer", "flock", "lockf", "strace", "ltrace", "valgrind",
+	"taskset", "chrt", "numactl", "prlimit", "setarch", "arch", "cgexec", "ip", "ssh", "sshpass", "busybox", "toybox",
+	"watch", "caffeinate", "chronic", "script", "xvfb-run", "fakeroot", "firejail", "bwrap", "proot", "tini", "dumb-init", "chpst",
 ]);
 
 /**

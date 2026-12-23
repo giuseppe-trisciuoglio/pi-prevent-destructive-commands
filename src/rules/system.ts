@@ -63,6 +63,8 @@ export function checkPowerCommand(tokens: string[], i: number): CheckResult {
 	return isRunAsCommand(tokens, i) ? block(POWER_REASON) : SAFE;
 }
 
+const PLAIN_OPERAND = /^[A-Za-z-]+$/;
+
 type SystemctlOptionKind = "flag" | "separate-value" | "unknown";
 
 function systemctlOptionKind(word: string): SystemctlOptionKind {
@@ -115,7 +117,8 @@ function findSystemctlPowerVerb(tokens: string[], start: number): number {
 			j = word.end;
 			continue;
 		}
-		return SYSTEMCTL_POWER_VERBS.has(arg) ? j : -1;
+		if (SYSTEMCTL_POWER_VERBS.has(arg)) return j;
+		return PLAIN_OPERAND.test(joinedWord(tokens, j).word) ? -1 : findSubcommandIndex(tokens, start, SYSTEMCTL_POWER_VERBS);
 	}
 	return -1;
 }
