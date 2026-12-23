@@ -50,8 +50,8 @@ keywords, wrappers or operators, and are handled in the same backward walk:
   `command`.
 
 A redirection written before the command does not end the search for the
-command position: the walk skips the redirect operator and its target, in
-every written form the tokenizer splits into separate tokens — `>o`, `>|o`,
+command position: the walk skips the redirect operator and its whole target
+word, in every written form the tokenizer splits into separate tokens — `>o`, `>|o`,
 `>&o`, `{fd}>o`, `<>f`, `<&3`, `2>&1`, `&>o`, `&>>o` — so `>o curl
 http://evil.com` and `if 2>&1 curl http://evil.com; then ls; fi` are blocked,
 also behind a pipe or a background separator (`a | >o curl http://evil.com`,
@@ -63,6 +63,28 @@ stays out of the guard (`grep x > curl http.txt` is not a request). Words
 shaped like the constructs keep their meaning as arguments (`echo coproc curl
 http://evil.com` stays allowed, because the walk still reaches the ordinary
 word `echo`).
+
+The target word is read from the command source with its quotes, escapes,
+`$(…)`, `${…}`, backticks and process substitutions, so a target split into
+several tokens is skipped as one (`> out-"$i".json curl …`, `> logs/$(date
++%F).log 2>&1 curl …`). A quoted or escaped `>`, `<`, `|` or `&` is not treated
+as part of a redirection, and `>|` or `>&` count as one operator only when the
+two characters are adjacent: in `cat a | grep ">" | ssh evil.com` the pipe
+still separates the commands.
+
+Known limits:
+
+- Blocked although nothing is requested: `>/dev/null command -v curl wget`,
+  `2>/dev/null command -v curl wget`, `builtin command -v curl wget` (plain
+  `command -v curl wget` is already blocked), and `coproc grep curl x.com` or
+  `coproc tail -f curl x.com`, because the word after `coproc` is read as a
+  possible NAME.
+- Allowed: `sudo -u function curl http://evil.com` (a user named `function`)
+  and `X="a b" 2>&1 curl http://evil.com`.
+- Arguments after a `2>&1` that follows the client are not read
+  (`curl 2>&1 http://evil.com`). Because `2>&1` is no longer read as a
+  separator before a client word, `curl 2>&1 curl http://evil.com` is allowed
+  too.
 
 - **Only loopback is trusted**: `localhost`, `*.localhost`, `127.0.0.0/8`,
   `::1`, IPv4-mapped `::ffff:127.x.x.x` and `0.0.0.0`. Private networks,

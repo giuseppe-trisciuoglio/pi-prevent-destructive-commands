@@ -51,7 +51,7 @@ const gluedTokens = new WeakMap<readonly string[], Set<number>>();
 
 const escapedOrQuotedOperators = new WeakMap<readonly string[], Set<number>>();
 
-const uncertainOperators = new WeakSet<readonly string[]>();
+const uncertainOperators = new WeakMap<readonly string[], Set<number>>();
 
 const tokensAfterParenthesis = new WeakMap<readonly string[], Set<number>>();
 
@@ -75,8 +75,57 @@ export function isShellOperator(tokens: readonly string[], index: number): boole
 	return !((token === "(" || token === ")") && isEscapedOrQuotedOperator(tokens, index));
 }
 
-export function hasUncertainOperators(tokens: readonly string[]): boolean {
-	return uncertainOperators.has(tokens);
+export function hasUncertainOperators(tokens: readonly string[], isHarmless: (index: number) => boolean = () => false): boolean {
+	return [...(uncertainOperators.get(tokens) ?? [])].some((index) => !isHarmless(index));
+}
+
+export interface StaticWord {
+	value: string | null;
+	prefix: string;
+	splits: boolean;
+}
+
+const WORD_END = /[\s|&;<>()]/;
+
+export function readStaticWord(tokens: readonly string[], index: number): StaticWord {
+	const source = tokenSources.get(tokens);
+	const start = source?.starts[index];
+	if (source === undefined || start === undefined) return { value: null, prefix: "", splits: true };
+	const { text } = source;
+	let value = "";
+	let prefix: string | null = null;
+	let splits = false;
+	let quote: "'" | '"' | null = null;
+	for (let i = start; i < text.length; i++) {
+		const character = text[i]!;
+		const next = text[i + 1] ?? "";
+		if (quote === null && WORD_END.test(character)) break;
+		if (quote === "'") {
+			if (character === "'") quote = null;
+			else value += character;
+			continue;
+		}
+		if (character === "\\") {
+			if (next !== "\n") value += quote === '"' && !/[$`"\\]/.test(next) ? character + next : next;
+			i++;
+			continue;
+		}
+		if (character === '"' || (character === "'" && quote === null)) {
+			quote = quote === null ? character : null;
+			continue;
+		}
+		const expandsDollar = character === "$"
+			&& (/[A-Za-z0-9_@*#?$!\-[({]/.test(next) || text.startsWith("\\\n", i + 1) || (quote === null && /['"]/.test(next)));
+		if (expandsDollar || character === "`") {
+			prefix ??= value;
+			if (quote === null || /^\$(?:@|\{[^}]*@)/.test(text.slice(i))) splits = true;
+		} else if (quote === null && (/[*?[{]/.test(character) || (character === "~" && value === ""))) {
+			prefix ??= value;
+			splits = true;
+		}
+		value += character;
+	}
+	return prefix === null ? { value, prefix: value, splits } : { value: null, prefix, splits };
 }
 
 /** Whether `tokens[index]` continues the shell word of `tokens[index - 1]`. */
@@ -139,6 +188,8 @@ export function tokenize(input: string): string[] {
 	escapedOrQuotedOperators.set(tokens, escapedOrQuoted);
 	const afterParenthesis = new Set<number>();
 	tokensAfterParenthesis.set(tokens, afterParenthesis);
+	const uncertain = new Set<number>();
+	uncertainOperators.set(tokens, uncertain);
 	const starts: number[] = [];
 	tokenSources.set(tokens, { text: input, starts });
 	let currentStart = 0;
@@ -155,7 +206,7 @@ export function tokenize(input: string): string[] {
 			if (currentGlued) glued.add(tokens.length);
 			if (SHELL_OPERATORS.has(current)) {
 				escapedOrQuoted.add(tokens.length);
-				uncertainOperators.add(tokens);
+				uncertain.add(tokens.length);
 			}
 			starts.push(currentStart);
 			tokens.push(current);
@@ -177,7 +228,7 @@ export function tokenize(input: string): string[] {
 		// Try multi-char operators first (order matters: && before &, || before |)
 		const twoChar = input.slice(i, i + 2);
 		if (SHELL_OPERATORS.has(twoChar)) {
-			if (twoChar === "2>" && (current !== "" || adjacent || input[i - 1] === ")")) uncertainOperators.add(tokens);
+			if (twoChar === "2>" && (current !== "" || adjacent || input[i - 1] === ")")) uncertain.add(-1);
 			flush();
 			starts.push(i);
 			tokens.push(twoChar);
@@ -286,7 +337,7 @@ export function tokenize(input: string): string[] {
 			if (adjacent) glued.add(tokens.length);
 			if (SHELL_OPERATORS.has(value)) {
 				escapedOrQuoted.add(tokens.length);
-				uncertainOperators.add(tokens);
+				uncertain.add(tokens.length);
 			}
 			starts.push(quoteStart);
 			tokens.push(value);

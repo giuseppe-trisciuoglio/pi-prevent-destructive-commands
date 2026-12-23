@@ -3,7 +3,7 @@
 - Status: accepted
 - Date: 2026-12-22
 - Author: Giuseppe Trisciuoglio
-- Issues: [#109](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/109), [#114](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/114), [#132](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/132)
+- Issues: [#109](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/109), [#114](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/114), [#132](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/132), [#147](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/147)
 - Related: [ADR 0012](0012-program-and-pattern-operands.md), [ADR 0016](0016-cd-tracking.md), issue #12, issue #61
 
 ## Context
@@ -47,6 +47,52 @@ A body is simple when all of these hold:
   `python3 <<EOF 2>&1 | tail -5` is allowed; other descriptors count as
   captured. An unrelated executor (`python3 - <<EOF && sed -n 1p a.txt`) does
   not disable it.
+- A command in the same pipeline after the interpreter that cannot run its
+  stdin as code does not disable the scan (#147):
+  - `python3 -m json.tool` with its own options (`--sort-keys`, `--compact`,
+    `--json-lines`, `--no-ensure-ascii`, `--no-infer-ascii`, `--tab`,
+    `--indent N`, `--indent=N`, `--no-indent`; interpreter flags such as `-B`
+    and `-u`, attached `-mjson.tool`). Any other `-m` module (`python3 -m pdb`),
+    `-c`, `node -e`, a script operand (`python3 run.py`,
+    `python3 /dev/stdin`) and `-i` keep the previous verdict, because a program
+    in the arguments does not mean the input is not run.
+  - `sed` whose script touches no file, with the script as operand or with
+    `-e`, `--expression` and the valueless options (`-n`, `-E`, `-r`, `-s`,
+    `-u`, `-z`, `--quiet`, ...). The `e` command, the `s///e` flag, `-f`, `-i`,
+    `w`, `r` and any other option keep the previous verdict. So do `-l` and
+    `--line-length`: GNU sed reads a value after `-l`, BSD sed does not.
+  - `awk` with an inline program and only the options `-F`, `-v`,
+    `--field-separator=` and `--assign=`. The long forms with a separate value
+    keep the previous verdict, because macOS awk ignores them and reads the next
+    word as the program. Every other option keeps the previous
+    verdict, because `-f`, `-E`, `-i`, `-l`, `-D` and the like load or run other
+    code. The program must have no `system`, no `getline`, no pipes, no output
+    redirections and no `@` directives.
+  - `jq` with its filter operand, or, when the filter cannot be told
+    statically, when none of its operands names an executor command.
+- A `sed` script and an `awk` program are read as the whole shell word, joined
+  quoted parts included (`sed 's/a/b/'e` is `s/a/b/e`). A word that depends on
+  an expansion, a glob or ANSI-C quoting keeps the previous verdict, as does an
+  unquoted expansion anywhere else among the arguments, which could add
+  options.
+- An option is accepted only when the number of values it takes is certain.
+- These filters apply only when the command line with the heredoc is proven
+  closed, because otherwise the command can go on after the body and that part
+  is not checked. The line is open, and the previous verdict stays, when:
+  - it ends with an unquoted backslash or inside quotes;
+  - a parenthesis or a square bracket opened after the `<<` is not closed in
+    nesting order (`$(`, `<(`, `$((`, `A=(`), or a parenthesis there comes with
+    the word `case`. Those opened before the `<<` do not count, so
+    `X=$(python3 <<'EOF' | jq .` stays allowed;
+  - a `${`, `$[` or backtick, or a `$(` inside double quotes, is not closed on
+    the line, or holds quotes, parentheses or backslashes; `${` and `$[` also
+    may not hold brackets, braces or `$`, and a quoted `$(` may not hold `${`,
+    `$[` or `case`.
+
+  A `#` starts a comment only at the start of the line or after an unescaped
+  space, tab, `;`, `&` or `|`.
+- An `awk` program is not taken as a file name by the next condition, so
+  `awk '{ print $1 }'` is allowed with `print(...)` in the body.
 - No later shell, interpreter or path command names a file that the program
   text mentions (`bash r.sh`, `./r.sh`, `source r.sh`, `bash < r.sh`), and no
   later shell runs a variable or glob path.
@@ -118,7 +164,14 @@ conditions keep the present protection until #105 is solved.
 ## Consequences
 
 Both reproductions of the issue (`Path.cwd() / 'notes.md'` and `# find the
-edge`) are allowed by `checkCommand` and `checkCommandWorkdir`.
+edge`) are allowed by `checkCommand` and `checkCommandWorkdir`, and so are the
+three pipelines of #147 (`python3 <<'EOF' | python3 -m json.tool`,
+`python3 <<'EOF' | sed -n 1,5p`, `python3 <<'EOF' | jq .`) whose division
+`print(1 / 2)` the workdir guard read as the root path. Because the literal
+scan replaces the shell analysis under a data filter, an invalid Python or
+Node body such as `rm -rf /etc` is now allowed there too, like the plain
+`python3 <<'PY'` body: it is not valid code, so the interpreter prints an
+error and pipes nothing.
 
 The accepted cost: a Ruby or Perl body, and a Python or Node body that matches
 any condition above, keeps the false positives of the shell analysis. `s.split('/')`
@@ -160,6 +213,33 @@ Known limits:
 - Another shell script can read the data file as code. Main already allows an
   equivalent form for every limit in this list.
 
+Data filters that keep the previous verdict although they are harmless (#147):
+
+- `awk` programs holding `>` or `|`, also as a comparison, an OR or a regular
+  expression (`NR>1`, `$1=="a" || $2=="b"`, `/foo|bar/`).
+- `awk -e`, `awk -F"$sep"` with the separator attached to a variable, and `awk`
+  or `sed` run by path (`/usr/bin/awk`).
+- The value of `awk -v` or `--assign` is still matched as a file name, so
+  `awk -v x=1` is blocked when the body holds `x` or `1`.
+- `sed --regexp-extended` and other long options not listed above, and the `a`,
+  `i` and `c` commands (`sed '1i header'`).
+- `jq --color-output`, `jq --monochrome-output` and other options not listed
+  above, before the filter `.`.
+- `awk -F '&'`, `awk -F $'\t'` and `awk` or `sed` programs written on several
+  lines.
+- `python3 -Bm json.tool` and `python3 -m json.tool -`.
+- `sed -l` and `awk --assign x=1` or `--field-separator ,` with a separate
+  value.
+- An unquoted expansion among the arguments (`sed -n 1p $FILE`).
+- `|& jq .` and `<<-'EOF' | jq .`.
+
+One harmful case is allowed: a variable that holds an option, as in
+`sed -e 's/a/b/' "$FILE"` with `FILE=-fs.sed`, loads a script. A quoted
+variable after the script is read as a file name.
+
+A command line that ends with a backslash after a command which main already
+accepts, such as `| cat \` followed by `| bash`, is still not checked.
+
 A Python or Node body with `-c`, `-e`, `-m` or a script operand keeps the shell
 analysis for its stdin data. The existing `python3 <<'PY'` body
 `rm /etc/passwd` is now allowed because it is not valid Python and runs
@@ -179,5 +259,14 @@ run by a shell, two matching interpreter heredocs, lone slash text inside progra
 followed by Node on a newline, `&&` or `;`, harmless executor arguments,
 unrelated shell scripts, matching interpreter literal scans, normalised and
 input-redirect script paths, repeated file mentions, control flow, grouping and
-pipelines. The full `npm test` and `npm run typecheck` verify that existing
+pipelines. They cover the data filters after the pipe (#147): the three
+pipelines of the issue through both guards, `sed 's/1/2/'`, `awk '{print}'`,
+`json.tool` with its own options and Node receivers, and the kept verdicts for
+`python3`, `python3 -`, `xargs rm`, `jq --args .`, `awk -f prog.awk`, a `sed`
+script that writes a file, the `s///e` flag, `awk` programs with `system`,
+pipes, `getline`, redirections and `@` directives, `-c`, `node -e`, interpreter
+script operands, `python3 -m pdb` and other `-m` modules, `-i`,
+`python3 /dev/stdin`, `node /dev/stdin`, unknown and value-taking `json.tool`
+options, `awk` options that load code, scripts made of joined or dynamic parts,
+and the ordinary `sed`, `awk`, `jq` and `json.tool` spellings, while `jq -f prog.jq` keeps its already allowed verdict. The full `npm test` and `npm run typecheck` verify that existing
 allowed commands retain their verdict.
