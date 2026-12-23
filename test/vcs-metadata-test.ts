@@ -322,6 +322,7 @@ populate(join(PROJECT, "dist"), 4097);
 populate(join(PROJECT, "mixed"), 4097);
 mkdirSync(join(PROJECT, "mixed", "repo", ".git"), { recursive: true });
 populateDirectories(join(PROJECT, "many"), 4097);
+for (let i = 0; i < 3000; i++) mkdirSync(join(PROJECT, "wide", `d${i}`, "x"), { recursive: true });
 populateDirectories(join(LINKED, "outside"), 2);
 mkdirSync(join(LINKED, "outside", "d0", ".git"), { recursive: true });
 
@@ -332,10 +333,12 @@ const linkedCases: Array<[string, boolean]> = [
 	["rm -rf mixed/*", true],
 	["rm -rf many/*", false],
 	["rm -rf mixed/* many/*", true],
-	["rm -rf many/* mixed/*", false],
+	["rm -rf many/* mixed/*", true],
 	["find mixed/* -delete", true],
 	["find mixed/* many/* -delete", true],
-	["find many/* mixed/* -delete", false],
+	["find many/* mixed/* -delete", true],
+	["rm -rf wide/*/* packages/*", true],
+	["rm -rf packages/* wide/*/*", true],
 	["rm -rf many/*/*", false],
 	["rm -rf node_modules/*", false],
 	["rm -f links/*", false],

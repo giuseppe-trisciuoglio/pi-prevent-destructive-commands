@@ -238,6 +238,21 @@ export function createGlobBudget(): GlobBudget {
 	return { directories: MAX_GLOB_DIRECTORIES, entries: MAX_GLOB_ENTRIES };
 }
 
+export function globBudgetShare(pool: GlobBudget, remaining: number): { budget: GlobBudget; refund: (child: GlobBudget) => void } {
+	const directories = remaining <= 1 ? pool.directories : Math.max(1, Math.ceil(pool.directories / remaining));
+	const entries = remaining <= 1 ? pool.entries : Math.max(1, Math.ceil(pool.entries / remaining));
+	pool.directories -= directories;
+	pool.entries -= entries;
+	const child: GlobBudget = { directories, entries };
+	return {
+		budget: child,
+		refund: (spent: GlobBudget) => {
+			pool.directories += spent.directories;
+			pool.entries += spent.entries;
+		},
+	};
+}
+
 function isDirectoryEntry(path: string, followSymlink: boolean): boolean {
 	try {
 		return (followSymlink ? statSync(path) : lstatSync(path)).isDirectory();

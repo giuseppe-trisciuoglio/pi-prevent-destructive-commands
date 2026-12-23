@@ -70,14 +70,25 @@ handling (readable, not writable; see
   blocked. This is a cautious choice; the behaviour of `rm` for this form was not
   tested. A literal operand (`rm -rf node_modules/mylib`) is unchanged.
 - **Expansion bound.** One expansion budget is created per deletion command
-  (`rm`, `rmdir`, `unlink`, `shred` and unrestricted `find ... -delete`) and
-  shared by its operands, its brace expansions and its `find` start paths: at
+  (`rm`, `rmdir`, `unlink`, `shred` and unrestricted `find ... -delete`): at
   most 100000 directory entries (`MAX_GLOB_ENTRIES`) read and at most 4096
-  matching directories (`MAX_GLOB_DIRECTORIES`) examined in total. Repository
-  roots found within the budget are blocked. When the budget is reached the rest
-  is not examined and the command keeps the verdict it has today (allowed unless
-  another rule blocks it): blocking it would stop ordinary clean-ups of large
-  folders.
+  matching directories (`MAX_GLOB_DIRECTORIES`) examined in total, so the time
+  of a command with many wide operands stays bounded by that one budget.
+  No single expansion is allowed to starve the others: each operand, each
+  brace expansion of an operand and each `find` start path is granted only
+  the remaining budget divided by the number of those still to examine
+  (`globBudgetShare` in `src/rules/path-utils.ts`, fed the remaining count by
+  `checkPathSensitive` and `checkFindDelete`; a single expansion therefore
+  still sees the whole budget, as it did per operand before). The grant is
+  reserved from the pool up front and whatever of it is not spent returns to
+  the pool, so an expansion that spends little leaves its share to the next
+  one and the last one sees all that is left. Repository roots found within
+  a grant are blocked, so `rm -rf wide/*/* packages/*` and
+  `rm -rf many/* mixed/*` stay blocked whatever the operand order, as they
+  were when every operand had its own budget. When a grant runs out the rest
+  of that expansion is not examined and the command keeps the verdict it has
+  today (allowed unless another rule blocks it): blocking it would stop
+  ordinary clean-ups of large folders.
 - **`find ... -delete` start paths.** When the expression contains no test that
   restricts the matches by name or path (`-name`, `-iname`, `-path`, `-ipath`,
   `-wholename`, `-regex`, `-iregex`), the repository-root rule applies to every
@@ -144,10 +155,13 @@ handling (readable, not writable; see
   `cp`, redirects, `tee`, `chmod`, `truncate`, `dd` and the file tools are no
   longer covered while the workdir guard is off.
 - Symlinks are not resolved: a link pointing to `.git` is not recognized.
-- A repository root beyond the expansion budget is not detected, and a command
-  whose earlier operand or brace expansion uses up the shared budget leaves its
-  later operands unexamined (`rm -rf mixed/* many/*` is blocked, `rm -rf many/*
-  mixed/*` is allowed once `many/*` has exhausted the budget).
+- A repository root beyond an expansion's share of the budget is not detected:
+  with `many/*` (4096 directories, no repository) before `mixed/*`
+  (repo in `mixed/repo`) as the budget is partitioned `many/*` first receives
+  only half, and when the repository of the second operand lies inside the
+  half it is granted, the command is blocked; only a repository that also lies
+  beyond the second operand's share (and beyond every other operand's share)
+  is missed, where earlier per-operand budgets would have found it.
 - Negated name or path tests count as restricting, so
   `find . -not -name x -delete` and `find . ! -name x -delete` are allowed in a
   repository root although they reach `.git`.
