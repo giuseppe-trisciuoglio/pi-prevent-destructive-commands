@@ -239,6 +239,15 @@ const cases: CheckCase[] = [
 	{ command: "rm -rf /tmp", expectBlocked: true, note: "the temp root itself is never a valid target" },
 	{ command: "rm -rf /tmp/", expectBlocked: true, note: "the temp root itself is never a valid target" },
 	{ command: "shred ./secrets.txt", expectBlocked: false, note: "inside cwd" },
+	{ command: "rm -rf >/dev/null /etc", expectBlocked: true, note: "redirect before operand" },
+	{ command: "rm -rf 2>/dev/null /etc", expectBlocked: true, note: "redirect before operand" },
+	{ command: "rm -rf 2>&1 /etc", expectBlocked: true, note: "redirect before operand" },
+	{ command: "rm -rf &>/dev/null /etc", expectBlocked: true, note: "redirect before operand" },
+	{ command: "rm -rf 1>/dev/null /etc", expectBlocked: true, note: "redirect before operand" },
+	{ command: "rm -rf 2>/dev/null dist", expectBlocked: false, note: "redirect before a target inside cwd" },
+	{ command: "rm -rf dist 2>/dev/null", expectBlocked: false, note: "redirect after a target inside cwd" },
+	{ command: "rm -rf 2>>/dev/null dist", expectBlocked: false, note: "append redirect before a target inside cwd" },
+	{ command: "rm -rf dist >/dev/null 2>&1; ls .git", expectBlocked: false, note: "redirected rm then harmless ls" },
 
 	// ─── cd tracking ────────────────────────────────────────────────────────
 	{

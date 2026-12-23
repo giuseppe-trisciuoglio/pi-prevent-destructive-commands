@@ -4,6 +4,58 @@
  */
 
 import { SHELL_OPERATORS } from "../config";
+import { isEscapedOrQuotedOperator, isGluedToPrevious } from "../tokenizer";
+
+const REDIRECTIONS: ReadonlySet<string> = new Set([">", "<", ">>", "<<", "2>", "2>>"]);
+
+function isRedirectionContinuation(tokens: readonly string[], index: number): boolean {
+	const token = tokens[index];
+	return token === "&" || token === "|" || (token !== undefined && REDIRECTIONS.has(token));
+}
+
+function skipBalancedParentheses(tokens: readonly string[], openIndex: number): number {
+	let depth = 0;
+	let index = openIndex;
+	while (index < tokens.length) {
+		if (!isEscapedOrQuotedOperator(tokens, index) && tokens[index] === "(") depth++;
+		else if (!isEscapedOrQuotedOperator(tokens, index) && tokens[index] === ")") {
+			depth--;
+			if (depth === 0) return index + 1;
+		}
+		index++;
+	}
+	return index;
+}
+
+function skipRedirectionTarget(tokens: readonly string[], index: number): number {
+	if (tokens[index] === "(" && !isEscapedOrQuotedOperator(tokens, index)) return skipBalancedParentheses(tokens, index);
+	if (tokens[index] === "$" && tokens[index + 1] === "(" && !isEscapedOrQuotedOperator(tokens, index + 1)) return skipBalancedParentheses(tokens, index + 1);
+	let end = index;
+	while (end + 1 < tokens.length && isGluedToPrevious(tokens, end + 1)) end++;
+	return end + 1;
+}
+
+export function argumentIndicesAroundRedirections(tokens: readonly string[], start: number): number[] {
+	const indices: number[] = [];
+	for (let k = start; k < tokens.length; k++) {
+		const token = tokens[k]!;
+		if (REDIRECTIONS.has(token)) {
+			while (k + 1 < tokens.length && isRedirectionContinuation(tokens, k + 1)) k++;
+			k = skipRedirectionTarget(tokens, k + 1) - 1;
+		} else if (token === "&" && REDIRECTIONS.has(tokens[k + 1] ?? "")) {
+			continue;
+		} else if (SHELL_OPERATORS.has(token)) {
+			break;
+		} else {
+			indices.push(k);
+		}
+	}
+	return indices;
+}
+
+export function argumentsAroundRedirections(tokens: readonly string[], start = 0): string[] {
+	return argumentIndicesAroundRedirections(tokens, start).map((index) => tokens[index]!);
+}
 
 /**
  * Visits each positional (non-flag) argument after `tokens[i]`, in order.

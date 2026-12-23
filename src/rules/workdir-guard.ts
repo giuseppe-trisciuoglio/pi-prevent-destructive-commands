@@ -51,6 +51,7 @@ import {
 	type PathAccess,
 	resolvePath,
 } from "./path-utils";
+import { argumentIndicesAroundRedirections } from "./args";
 import { type CheckResult, SAFE, block } from "./types";
 
 export type WorkdirAccess = PathAccess;
@@ -882,7 +883,9 @@ function collectWriteTargetIndices(tokens: string[], xargsDelegate: boolean): {
 		if (separate !== null && !clusterOptionTargets.has(i + 1)) clusterOptionTargets.set(i + 1, separate);
 
 		if (PATH_SENSITIVE_COMMANDS.has(token)) {
-			addPositionals(tokens, i + 1, writeTargets, "all");
+			for (const index of argumentIndicesAroundRedirections(tokens, i + 1)) {
+				if (!tokens[index]!.startsWith("-")) writeTargets.add(index);
+			}
 			continue;
 		}
 

@@ -42,6 +42,17 @@ const blockedByBothGates: string[] = [
 	"rm -rf .git/*",
 	"rm -rf */.git",
 	"unlink packages/sub/.git/HEAD",
+	"rm -rf >/dev/null .git",
+	"rm -rf 2>/dev/null .git",
+	"rm -rf 2>&1 .git",
+	"rm -rf &>/dev/null .git",
+	"rm -rf 1>/dev/null .git",
+	"rm -rf 2>>/dev/null .git",
+	"rm -rf 2>/dev/null /etc",
+	"rm -rf 1>/dev/null /etc",
+	"rmdir 2>/dev/null .git",
+	"unlink 2>/dev/null .git/index",
+	"shred 2>/dev/null .git/config",
 ];
 
 /** Deletion-only rules: the repository root and `find -delete` are not seen as writes by the workdir guard. */
@@ -110,6 +121,11 @@ const blockedByWorkdirGuard: string[] = [
 const allowedByBothGates: string[] = [
 	"rm -rf node_modules",
 	"rm -rf dist",
+	"rm -rf dist 2>/dev/null",
+	"rm -rf 2>/dev/null dist",
+	"rm -rf >/dev/null dist",
+	"rm -rf 2>>/dev/null dist",
+	"rm -rf dist >/dev/null 2>&1; ls .git",
 	"rm .gitignore",
 	"rm foo.git",
 	"rm foo.GIT",

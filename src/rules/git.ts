@@ -5,6 +5,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { SHELL_OPERATORS } from "../config";
 import { tokenSource } from "../tokenizer";
+import { argumentsAroundRedirections } from "./args";
 import { resolvePath } from "./path-utils";
 import { type ShellWord, scanShellWords } from "./shell-words";
 import { type CheckResult, SAFE, block } from "./types";
@@ -212,26 +213,6 @@ function checkoutArguments(tokens: string[], subIndex: number): CheckoutArgument
 	};
 }
 
-const REDIRECTIONS: ReadonlySet<string> = new Set([">", "<", ">>", "<<", "2>", "2>>"]);
-
-function argumentsAroundRedirections(rest: string[]): string[] {
-	const args: string[] = [];
-	for (let k = 0; k < rest.length; k++) {
-		const token = rest[k]!;
-		if (REDIRECTIONS.has(token)) {
-			if (rest[k + 1] === "&" || rest[k + 1] === "|") k++;
-			k++;
-		} else if (token === "&" && REDIRECTIONS.has(rest[k + 1] ?? "")) {
-			continue;
-		} else if (SHELL_OPERATORS.has(token)) {
-			break;
-		} else {
-			args.push(token);
-		}
-	}
-	return args;
-}
-
 /** First argument that is not an option, or `undefined`. */
 function firstPositional(args: string[]): string | undefined {
 	return args.find((a) => !a.startsWith("-"));
@@ -364,7 +345,7 @@ export function checkGit(
 	const own = checkLocalDataLoss(sub, ownArguments(rest), () => checkoutArguments(tokens, subIndex));
 	if (own.dangerous) return own;
 
-	const commandArgs = argumentsAroundRedirections(rest);
+	const commandArgs = argumentsAroundRedirections(tokens, subIndex + 1);
 	const hasOption = (name: string) => rest.includes(name) || commandArgs.some((t) => longOptionMatches(t, name));
 
 	if (sub === "reset" && hasOption("--hard")) {
