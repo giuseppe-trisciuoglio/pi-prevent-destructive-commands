@@ -54,7 +54,7 @@ import { collectSqlInlineInputs, isLaunchedSqlClient } from "./data-store";
 import { NETWORK_GUARD_CLIENTS } from "./network-guard";
 import { collectWrittenOperands } from "./write-operands";
 import { LINE_EXECUTORS } from "./quoted-tilde";
-import { isAbsolute } from "node:path";
+import { isAbsolute, dirname } from "node:path";
 import { systemPathCommandName } from "../system-path-command";
 import { COMMAND_SEPARATORS } from "../token-segments";
 import {
@@ -68,6 +68,7 @@ import {
 } from "./path-utils";
 import { argumentIndicesAroundRedirections } from "./args";
 import { type CheckResult, SAFE, block } from "./types";
+import { lstatSync } from "node:fs";
 
 export type WorkdirAccess = PathAccess;
 
@@ -1878,6 +1879,22 @@ function startsWithKnownCommand(token: string): boolean {
 	return first !== undefined && isKnownCommandWord(first);
 }
 
+function reachedThroughSymbolicLink(resolvedFile: string, boundaryCwd: string): boolean {
+	const boundary = boundaryCwd.replace(/\/+$/, "");
+	const target = resolvedFile.replace(/\/+$/, "");
+	if (!target.startsWith(`${boundary}/`)) return true;
+	let prefix = boundary;
+	for (const segment of target.slice(boundary.length + 1).split("/")) {
+		prefix = `${prefix}/${segment}`;
+		try {
+			if (lstatSync(prefix).isSymbolicLink()) return true;
+		} catch (error) {
+			return (error as NodeJS.ErrnoException).code !== "ENOENT";
+		}
+	}
+	return false;
+}
+
 function checkCommandTokens(
 	tokens: string[],
 	cwd: string,
@@ -2892,9 +2909,29 @@ function analyzeCommandWorkdir(command: string, cwd: string, depth: number, runs
 		(tokens) => checkCommandTokens(tokens, cwd, depth, cwd),
 		(body) => checkCommandWorkdir(body, cwd, depth + 1),
 		undefined,
-		(literals) => {
-			for (const literal of literals) {
+		(scan) => {
+			for (const literal of scan.literals) {
 				const r = checkProgramLiteral(literal, cwd, cwd, depth);
+				if (r.dangerous) return r;
+			}
+			if (scan.scriptFile === null) {
+				for (const specifier of scan.specifiers) {
+					const r = checkProgramLiteral(specifier, cwd, cwd, depth);
+					if (r.dangerous) return r;
+				}
+				return SAFE;
+			}
+			const resolved = resolvePath(scan.scriptFile, cwd);
+			if (resolved === null || reachedThroughSymbolicLink(resolved, cwd)) {
+				for (const specifier of scan.specifiers) {
+					const r = checkProgramLiteral(specifier, cwd, cwd, depth);
+					if (r.dangerous) return r;
+				}
+				return SAFE;
+			}
+			const scriptFolder = dirname(resolved);
+			for (const specifier of scan.specifiers) {
+				const r = checkPathInsideWorkdir(specifier, scriptFolder, cwd, "read");
 				if (r.dangerous) return r;
 			}
 			return SAFE;

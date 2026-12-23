@@ -29,6 +29,30 @@ const cases: CheckCase[] = [
 	{ command: "git tag -d v1.0", expectBlocked: true },
 	{ command: "git checkout -f .", expectBlocked: true },
 	{ command: "git checkout -qf main", expectBlocked: true },
+	{ command: "git checkout main; rm -f ./tmp.txt", expectBlocked: false },
+	{ command: "git checkout main && rm -f a.txt", expectBlocked: false },
+	{ command: "git checkout main && npm test -- -f", expectBlocked: false },
+	{ command: "git checkout main\nrm -f a.txt", expectBlocked: false },
+	{ command: "git checkout main && git checkout -f", expectBlocked: true },
+	{ command: "git checkout 2>/dev/null -f", expectBlocked: true },
+	{ command: "git checkout -- a.ts 'b", expectBlocked: true },
+	{ command: "git checkout HEAD -- 'b", expectBlocked: true },
+	{ command: "git checkout -- a.ts; echo it's", expectBlocked: true },
+	{ command: "git checkout -- ${F:-it's}", expectBlocked: true },
+	{ command: "git push <(x) -f", expectBlocked: true },
+	{ command: "git push <(x) --delete", expectBlocked: true },
+	{ command: "git reset <(x) --hard", expectBlocked: true },
+	{ command: "git tag <(x) -d", expectBlocked: true },
+	{ command: "git checkout ./", expectBlocked: true },
+	{ command: "git checkout ./src", expectBlocked: true },
+	{ command: "git checkout ../src", expectBlocked: true },
+	{ command: "git checkout src/", expectBlocked: true },
+	{ command: "git checkout feature/x", expectBlocked: false },
+	{ command: "git checkout -b feature/x", expectBlocked: false },
+	{ command: "git branch --color -df x", expectBlocked: true },
+	{ command: "git push origin main -f", expectBlocked: true },
+	{ command: "git diff --name-only | xargs -P $(nproc) git checkout --", expectBlocked: true },
+	{ command: "git checkout main -- # it's a note\necho 'done'", expectBlocked: false },
 	{ command: "git diff --name-only | xargs git checkout --", expectBlocked: true },
 	{ command: "git diff --name-only | xargs git checkout -- && npm test", expectBlocked: true },
 	{ command: "git rebase main", expectBlocked: true },
@@ -1204,7 +1228,18 @@ check("guards off → git push --dele blocked", isBlocked("git push --dele origi
 check("guards off → git push --dry-run origin main allowed", isBlocked("git push --dry-run origin main", CWD, false), false);
 check("guards off → git push origin main && npm version --f allowed", isBlocked("git push origin main && npm version --f", CWD, false), false);
 check("guards off → git push origin main; rg --de foo allowed", isBlocked("git push origin main; rg --de foo", CWD, false), false);
-check("backtick substitution restoring a path blocked", checkCommand("x=`git checkout HEAD a.ts`", CWD).dangerous, true);
+check("guards off → git push origin main && rm -f a.txt allowed", isBlocked("git push origin main && rm -f a.txt", CWD, false), false);
+for (const redirect of ["&>o", "&> o", "&>>o", "&>> o", "&> \"a b\"", "2> >(tee o)", "> >(tee o) 2>&1", "< <(printf '')", ">$(date).txt", "> a$(date)b"]) {
+	check(`git reset ${redirect} --hard blocked`, isBlocked(`git reset ${redirect} --hard HEAD`, CWD, false), true);
+	check(`git push ${redirect} --force blocked`, isBlocked(`git push ${redirect} --force origin main`, CWD, false), true);
+	check(`git tag ${redirect} -d blocked`, isBlocked(`git tag ${redirect} -d v1`, CWD, false), true);
+	check(`git clean ${redirect} -n allowed`, isBlocked(`git clean ${redirect} -n`, CWD, false), false);
+	check(`git reset ${redirect} --hard in a substitution blocked`, isBlocked(`echo $(git reset ${redirect} --hard HEAD)`, CWD, false), true);
+	check(`git clean ${redirect} -n in a substitution allowed`, isBlocked(`echo $(git clean ${redirect} -n)`, CWD, false), false);
+}
+check("redirect before -- with a multiline path blocked", isBlocked("git checkout 2>/dev/null -- a.ts 'a\nb'", CWD, false), true);
+check("quoted parenthesis before --hard blocked", isBlocked("git reset \"(\" --hard", CWD, false), true);
+check("backtick substitution restoring a path blocked",checkCommand("x=`git checkout HEAD a.ts`", CWD).dangerous, true);
 check("checkCommand allows git checkout main -- # it's a note", checkCommand("git checkout main -- # it's a note", CWD).dangerous, false);
 runCheckCases(
 	[
