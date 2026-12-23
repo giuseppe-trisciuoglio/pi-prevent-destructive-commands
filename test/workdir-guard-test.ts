@@ -2207,6 +2207,121 @@ case_(`cat > f.mjs <<'EOF'
 cat /etc/passwd
 EOF
 node f'.mjs'`, true, "a quote-glued interpreter path keeps the shell analysis");
+case_(`cat > f.mjs <<'EOF'
+const a = 7 / 2;
+EOF
+node f.mjs 2>&1`, false, "a written Node program uses the literal scan with stderr duplication on a later line");
+case_(`cat > f.mjs <<'EOF'
+const a = 7 / 2;
+EOF
+node f.mjs 2>/dev/null`, false, "a written Node program uses the literal scan with stderr to the null device");
+case_(`cat > f.mjs <<'EOF'
+const a = 7 / 2;
+EOF
+node f.mjs > out.txt`, false, "a written Node program uses the literal scan with stdout redirected to another static file");
+case_(`cat > f.mjs <<'EOF'
+const a = 7 / 2;
+EOF
+node f.mjs >> out.txt 2>&1`, false, "a written Node program uses the literal scan with appended output and stderr duplication");
+case_(`cat > f.mjs <<'EOF'
+const a = 7 / 2;
+EOF
+> out.txt node f.mjs`, false, "a redirect before the Node operands keeps the literal scan");
+case_(`cat > f.mjs <<'EOF'
+const a = 7 / 2;
+EOF
+node > out.txt f.mjs`, false, "a redirect between the Node operands keeps the literal scan");
+case_(`cat > f.mjs <<'EOF'; node f.mjs 2>&1
+const a = 7 / 2;
+EOF`, false, "a written Node program keeps the literal scan with an attached semicolon and stderr duplication");
+case_(`cat > f.mjs <<'EOF'; node f.mjs > out.txt
+const a = 7 / 2;
+EOF`, false, "a written Node program keeps the literal scan with an attached semicolon and stdout redirect");
+case_(`cat > f.mjs <<-'EOF'
+const a = 7 / 2;
+EOF
+node f.mjs`, false, "a tab-stripping heredoc keeps the written Node literal scan");
+case_(`cat > f.mjs <<-'EOF'; node f.mjs
+const a = 7 / 2;
+EOF`, false, "a tab-stripping heredoc on the opening line keeps the written Node literal scan");
+case_(`cat > f.mjs <<'EOF' 2>/dev/null
+const a = 7 / 2;
+EOF
+node f.mjs`, false, "stderr to the null device on the writer keeps the literal scan");
+case_(`cat > f.mjs <<'EOF' 2>&1
+const a = 7 / 2;
+EOF
+node f.mjs`, false, "stderr duplication on the writer keeps the literal scan");
+for (const redirect of [" 2>&1", " 2>/dev/null", " > out.txt", "", " 2>&1 > out.txt"]) {
+	case_(`cat > f.mjs <<'EOF'
+fs.rmSync('/etc/x')
+EOF
+node f.mjs${redirect}`, true, `an outside path in the written Node program stays blocked:${redirect}`);
+}
+case_(`cat > f.mjs <<-'EOF'
+fs.rmSync('/etc/x')
+EOF
+node f.mjs`, true, "an outside path in the tab-stripping heredoc stays blocked");
+for (const execute of ["bash f.sh", "./f.sh", "node f.sh", "bash < f.sh"]) {
+	case_(`cat > f.mjs <<'EOF'
+const a = 7 / 2;
+EOF
+node f.mjs > f.sh; ${execute}`, true, `the output redirect run later keeps the previous verdict: ${execute}`);
+}
+case_(`cat > f.mjs <<'EOF'
+const a = 7 / 2;
+EOF
+node f.mjs > f.mjs`, true, "an output redirect to the written file keeps the previous verdict");
+case_(`cat > f.mjs <<'EOF'
+const a = 7 / 2;
+EOF
+node f.mjs > out.txt; cat out.txt`, false, "the output redirect read later keeps the literal scan");
+case_(`cat > f.mjs <<'EOF'
+const a = 7 / 2;
+EOF
+node f.mjs 2>&1 | tail -5`, true, "a pipe after stderr duplication keeps the shell analysis");
+case_(`cat > f.mjs <<'EOF'
+const a = 7 / 2;
+EOF
+node f.mjs 2> err.log`, true, "a stderr redirect to a file keeps the shell analysis");
+case_(`cat > f.mjs <<'EOF'
+const a = 7 / 2;
+EOF
+node f.mjs >&2`, true, "stdout duplicated to stderr keeps the shell analysis");
+case_(`cat > f.mjs <<'EOF'
+const a = 7 / 2;
+EOF
+node f.mjs 2>/dev/null; echo node`, false, "a harmless later command after stderr discard keeps the literal scan");
+case_(`> f.mjs cat <<'EOF'
+const a = 7 / 2;
+EOF
+node f.mjs`, false, "an output redirect before the writer keeps the literal scan");
+const math = "cat > f.mjs <<'EOF'\nconst a = 7 / 2;\nEOF\n";
+const prose = "cat > README.md <<'EOF'\nUse rows / cols\nEOF\n";
+for (const command of [
+	`> app.log\n${math}node f.mjs`, "cat > notes.md <<'EOF'\nhello\nEOF\n> app.log", `${math}node f.mjs\n>> app.log`,
+	"cat > notes.md <<'EOF'\nhello\nEOF\n> a.txt 2>&1", "cat > notes.md <<'EOF'\nhello\nEOF\n2>/dev/null",
+	`${math}node f.mjs; grep -c '>' seqs.fasta`, `${math}grep \\> a.html; node f.mjs`, `${math}node f.mjs; echo '>'`, `${math}node f.mjs 2>&1; grep '>' a.html`,
+	`${prose}echo 'console.log(1)' > run.js\nnode run.js`, `${prose}echo 'echo hi' > run.sh; bash run.sh`, `${prose}cat a.js b.js > bundle.js && node bundle.js`,
+	`${prose}node index.js; ls > dist/index.js`, `echo 'export const x = 1' > a.mjs\n${math}node a.mjs; node f.mjs`,
+	`${math}echo x > 'app/[slug]/page.tsx'; node f.mjs`, `${math}echo x > a.txt~; node f.mjs`,
+	`${math}node f.mjs > out.txt; grep -c 2 out.txt`, `${math}node f.mjs >> out.txt; node f.mjs >> out.txt`,
+]) case_(command, false, `an unrelated redirect or a text reading keeps the command allowed: ${command}`);
+for (const later of [
+	"f.sh; time ./f.sh", "f.sh; sudo ./f.sh", "f.sh; nohup ./f.sh", "f.sh; env X=1 ./f.sh", "f.sh; X=1 ./f.sh", "f.sh; timeout 60 ./f.sh", "f.sh; time ./*.sh",
+	"f.ts; npx tsx f.ts", "f.mk; make -f f.mk", "f.mk; make -ff.mk", "f.patch; git apply f.patch", "m.js; npx m", "f.txt; cat f.txt > g.sh; bash g.sh",
+	"f.sh2>/dev/null; bash f.sh2", "Makefile; make", "package.json; npm test", "m.js; node m",
+]) case_(`${math}node f.mjs > ${later}`, true, `output that may be run later keeps the previous verdict: ${later}`);
+for (const tail of ["node r.js 2>&1", "node r.js > out.txt"]) {
+	case_(`cat > r.js <<'EOF'\nconst p = path.join(os.homedir(), ".x");\nEOF\n${tail}`, true, `a written script joining a home path is blocked with a redirect: ${tail}`);
+	case_(`cat > r.js <<'EOF'\nconst a = 7 / 2;\nEOF\n${tail}`, false, `a written script joining no path is allowed with a redirect: ${tail}`);
+}
+for (const later of [
+	"'my gen.mjs'; node 'my gen.mjs'", "'my gen.mjs'; node 'my gen'", "'./my script.sh'; time './my script.sh'", "'my build.mk'; make -f 'my build.mk'",
+	"'my build.mk'; make --file='my build.mk'", "'my build.mk'; make -f'my build.mk'", "gen@2.mjs; node gen@2.mjs", "'my out.txt'; cat 'my out.txt' > run.mjs; node run.mjs",
+]) case_(`${math}node f.mjs > ${later}`, true, `output with a separator character in its name is recognised later: ${later}`);
+case_(`${math}node f.mjs > 'my out.txt'; cat 'my out.txt'`, false, "reading an output with a space in its name keeps the literal scan");
+case_(`${math}node f.mjs 2>>/dev/null`, false, "appending stderr to the null device keeps the literal scan");
 case_(`while read l; do eval "$l"; done <<'EOF'
 cat /etc/passwd
 EOF`, true, "control flow keeps the shell analysis");
