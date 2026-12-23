@@ -2,7 +2,7 @@
 
 import { DOCKER_DESTRUCTIVE_COMPOUND, DOCKER_DESTRUCTIVE_SUBCOMMANDS, SHELL_OPERATORS } from "../config";
 import { findSubcommandIndex } from "./args";
-import { transferAttachedValues } from "../tokenizer";
+import { isAttachedValue, transferAttachedValues } from "../tokenizer";
 import { type CheckResult, SAFE, block } from "./types";
 
 const DOCKER_SUBCOMMANDS: ReadonlySet<string> = new Set([
@@ -141,7 +141,7 @@ function findAfterGlobalOptions(
 				if (position + 1 >= tokens.length || SHELL_OPERATORS.has(tokens[position + 1]!)) break;
 				position += 2;
 			} else {
-				position++;
+				position += isAttachedValue(tokens, position + 1) && !verbs.has(tokens[position + 1]!) ? 2 : 1;
 			}
 			continue;
 		}

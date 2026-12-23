@@ -1222,6 +1222,25 @@ function commandHeadAt(tokens: readonly string[], target: number, xargsDelegate 
 	return null;
 }
 
+function closesSubstitution(tokens: readonly string[], close: number): boolean {
+	let depth = 0;
+	for (let k = close; k >= 0; k--) {
+		if (tokens[k] === ")") depth++;
+		else if (tokens[k] === "(" && --depth === 0) {
+			const previous = tokens[k - 1] ?? "";
+			return previous.endsWith("$") || previous === "<" || previous === ">";
+		}
+	}
+	return false;
+}
+
+export function isWrappedCommandWord(tokens: readonly string[], index: number): boolean {
+	const start = simpleCommandStart(tokens, index);
+	const previous = tokens[start - 1];
+	if (previous === ">" || previous === ">>" || (previous === ")" && closesSubstitution(tokens, start - 1))) return false;
+	return commandHeadAt(tokens, index)?.index === index;
+}
+
 const DD_READ_DEVICES: ReadonlySet<string> = new Set([
 	"/dev/zero",
 	"/dev/urandom",
