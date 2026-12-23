@@ -2316,6 +2316,12 @@ for (const tail of ["node r.js 2>&1", "node r.js > out.txt"]) {
 	case_(`cat > r.js <<'EOF'\nconst p = path.join(os.homedir(), ".x");\nEOF\n${tail}`, true, `a written script joining a home path is blocked with a redirect: ${tail}`);
 	case_(`cat > r.js <<'EOF'\nconst a = 7 / 2;\nEOF\n${tail}`, false, `a written script joining no path is allowed with a redirect: ${tail}`);
 }
+for (const later of [
+	"'my gen.mjs'; node 'my gen.mjs'", "'my gen.mjs'; node 'my gen'", "'./my script.sh'; time './my script.sh'", "'my build.mk'; make -f 'my build.mk'",
+	"'my build.mk'; make --file='my build.mk'", "'my build.mk'; make -f'my build.mk'", "gen@2.mjs; node gen@2.mjs", "'my out.txt'; cat 'my out.txt' > run.mjs; node run.mjs",
+]) case_(`${math}node f.mjs > ${later}`, true, `output with a separator character in its name is recognised later: ${later}`);
+case_(`${math}node f.mjs > 'my out.txt'; cat 'my out.txt'`, false, "reading an output with a space in its name keeps the literal scan");
+case_(`${math}node f.mjs 2>>/dev/null`, false, "appending stderr to the null device keeps the literal scan");
 case_(`while read l; do eval "$l"; done <<'EOF'
 cat /etc/passwd
 EOF`, true, "control flow keeps the shell analysis");

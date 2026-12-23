@@ -701,6 +701,7 @@ const SIMPLE_SEPARATORS: ReadonlySet<string> = new Set([";", "&&", "||"]);
 const ECHO_LIKE_COMMANDS: ReadonlySet<string> = new Set(["echo", "printf", "grep", "rg"]);
 const TEXT_READER_COMMANDS: ReadonlySet<string> = new Set(["cat", "head", "tail", "grep", "egrep", "fgrep", "rg", "wc", "ls", "diff", "stat", "file", "echo", "printf", "cut"]);
 const IMPLICITLY_RUN_FILES: ReadonlySet<string> = new Set(["makefile", "gnumakefile", "justfile", "package.json"]);
+const WORD_SPLITTERS = /[\s;&|<>()'"`=:,@]+/;
 const DATA_EXTENSIONS: ReadonlySet<string> = new Set([".md", ".txt", ".json", ".yml", ".yaml", ".toml", ".csv", ".html", ".css"]);
 const NODE_EXTENSIONS: ReadonlySet<string> = new Set([".js", ".mjs", ".cjs", ".ts"]);
 const REJECTED_SIMPLE_TOKENS: ReadonlySet<string> = new Set([
@@ -860,6 +861,8 @@ function stripStderrRedirects(entries: readonly DataToken[], tokens: readonly st
 		const target = entries[index + 1];
 		if (target?.token === "/dev/null") {
 			index += 1;
+		} else if (entry.token === "2>" && isRedirectOperator(tokens, target, [">"]) && entries[index + 2]?.token === "/dev/null") {
+			index += 2;
 		} else if (entry.token === "2>" && isRedirectOperator(tokens, target, ["&"]) && entries[index + 2]?.token === "1") {
 			index += 2;
 		} else {
@@ -896,9 +899,13 @@ function usedLater(commands: readonly DataToken[][], tokens: readonly string[], 
 	const name = basename(output).toLowerCase();
 	const extension = extname(name);
 	const names = new Set(NODE_EXTENSIONS.has(extension) ? [name, name.slice(0, -extension.length)] : [name]);
-	const mayName = (word: string) => /[*?[{]/.test(word) || word.toLowerCase()
-		.split(/[\s;&|<>()'"`=:,@]+/)
-		.some((piece) => names.has(basename(piece)) || (/^-[a-z]/.test(piece) && names.has(piece.slice(2))));
+	const mayName = (word: string) => {
+		if (/[*?[{]/.test(word)) return true;
+		const lower = word.toLowerCase();
+		if (WORD_SPLITTERS.test(name) && lower.includes(name)) return true;
+		const values = [lower, lower.slice(lower.indexOf("=") + 1), ...(/^-[a-z]/.test(lower) ? [lower.slice(2)] : [])];
+		return [...values, ...lower.split(WORD_SPLITTERS)].some((value) => names.has(basename(value)));
+	};
 	return commands.some((command) => {
 		const mentioned = command.some((entry, index) => !isRedirectOperator(tokens, command[index - 1], [">", ">>"]) && mayName(entry.token));
 		if (!mentioned) return false;
