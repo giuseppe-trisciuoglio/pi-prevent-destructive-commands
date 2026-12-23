@@ -23,9 +23,12 @@ const cases: CheckCase[] = [
 	{ command: "git push origin main", expectBlocked: true, note: "push guard active by default" },
 	{ command: "git push --delete origin feature", expectBlocked: true },
 	{ command: "git branch -D old-feature", expectBlocked: true },
+	{ command: "git branch --delete --force old-feature", expectBlocked: true },
 	{ command: "git branch -d old-feature", expectBlocked: false, note: "-d is safe" },
 	{ command: "git tag -d v1.0", expectBlocked: true },
 	{ command: "git checkout -f .", expectBlocked: true },
+	{ command: "git checkout -qf main", expectBlocked: true },
+	{ command: "git diff --name-only | xargs git checkout --", expectBlocked: true },
 	{ command: "git rebase main", expectBlocked: true },
 	{ command: "git filter-branch --HEAD", expectBlocked: true },
 	{ command: "git reflog expire --expire=now --all", expectBlocked: true },
@@ -51,7 +54,10 @@ const cases: CheckCase[] = [
 	{ command: "git prune", expectBlocked: true },
 	{ command: "sudo git prune", expectBlocked: true },
 	{ command: "git prune -n", expectBlocked: false },
+	{ command: "git prune -nv", expectBlocked: false },
+	{ command: "git prune --dry", expectBlocked: false },
 	{ command: "git prune --dry-run", expectBlocked: false },
+	{ command: "git prune 2>/dev/null -n", expectBlocked: false },
 	{ command: "git prune --expire now", expectBlocked: true },
 	{ command: "git checkout HEAD~1 src/a.ts", expectBlocked: true },
 	{ command: "git checkout main src/a.ts src/b.ts", expectBlocked: true },
@@ -75,6 +81,7 @@ const cases: CheckCase[] = [
 	{ command: "git stash apply", expectBlocked: false },
 	{ command: "git stash pop", expectBlocked: false },
 	{ command: "git restore --staged .", expectBlocked: false },
+	{ command: "git restore --stag a.ts", expectBlocked: false },
 	{ command: "git restore -S file.ts", expectBlocked: false },
 	{ command: "git restore --source=HEAD --staged .", expectBlocked: false },
 	{ command: "git checkout main", expectBlocked: false },
@@ -99,6 +106,8 @@ const cases: CheckCase[] = [
 	{ command: "git checkout 2>/dev/null --pathspec-from-file=list.txt", expectBlocked: true },
 	{ command: "git prune -- -n", expectBlocked: true },
 	{ command: "git prune -- --dry-run", expectBlocked: true },
+	{ command: "git checkout main -- # it's a note", expectBlocked: false },
+	{ command: "git checkout v\"$MAJOR\".\"$MINOR\"", expectBlocked: false },
 	{ command: "git checkout main # it's a note", expectBlocked: false },
 	{ command: "git checkout main # don't stop", expectBlocked: false },
 	{ command: "git checkout main # say \"hi\" now", expectBlocked: false },
@@ -835,6 +844,7 @@ check("guards off → git push --dry-run origin main allowed", isBlocked("git pu
 check("guards off → git push origin main && npm version --f allowed", isBlocked("git push origin main && npm version --f", CWD, false), false);
 check("guards off → git push origin main; rg --de foo allowed", isBlocked("git push origin main; rg --de foo", CWD, false), false);
 check("backtick substitution restoring a path blocked", checkCommand("x=`git checkout HEAD a.ts`", CWD).dangerous, true);
+check("checkCommand allows git checkout main -- # it's a note", checkCommand("git checkout main -- # it's a note", CWD).dangerous, false);
 check("checkCommand allows git checkout main # it's a note", checkCommand("git checkout main # it's a note", CWD).dangerous, false);
 check("checkCommand allows git checkout main # don't stop", checkCommand("git checkout main # don't stop", CWD).dangerous, false);
 check("checkCommand allows git checkout main # say \"hi\" now", checkCommand("git checkout main # say \"hi\" now", CWD).dangerous, false);

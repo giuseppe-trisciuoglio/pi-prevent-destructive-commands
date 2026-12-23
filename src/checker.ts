@@ -482,7 +482,7 @@ export function checkTokens(
 
 		if (token === "git") {
 			for (const candidate of cwds) {
-				const r = checkGit(tokens, i, options.gitGuardsEnabled, candidate);
+				const r = checkGit(tokens, i, options.gitGuardsEnabled, candidate, stdinArgs);
 				if (r.dangerous) return r;
 			}
 			continue;

@@ -3,7 +3,7 @@
 - Status: accepted
 - Date: 2026-12-23
 - Author: Giuseppe Trisciuoglio
-- Issue: [#101](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/101)
+- Issue: [#101](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/101), [#185](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/185)
 - Related: [ADR 0033](0033-shell-comments.md), [ADR 0034](0034-nested-quote-readings.md)
 
 ## Context
@@ -26,24 +26,36 @@ redirects and separators.
 
 The tokenizer keeps its token list and additionally records the source text and
 the start position of each token (`tokenSource`). Only the git guard reads it,
-and only to read the arguments of `git checkout`: the positional count, `--`,
-`.` and `--pathspec-from-file`, also where a redirect stands among them. The
-last three are still checked on the tokens too, so the words only add blocks to
-that check; redirect descriptors and comments are removed from those tokens.
+and it reads the arguments of the git subcommand as shell words, also where a
+redirect stands among them. For `git checkout`, the positional count, `.` and
+the text after `--` are decided on the shell words when the word count is
+certain: a separate `.` token inside a longer quoted word does not count, and
+an empty word or quote remnant after `--` does not count either.
+`--pathspec-from-file` is checked on the shell words and on the leading tokens
+of the words, so a quoted option is still seen. Other git subcommands use the
+same words for restore, prune and branch options; when the words are not
+available, the tokens decide.
 
 `CommentScanner` in `src/comments.ts` follows the same syntax but reports
 comment and quote spans, not words, and stays unchanged. So do the other guards.
 
 When the words cannot be told apart, the positional rule does not apply and the
-tokens alone decide `--`, `.` and `--pathspec-from-file`, unfiltered, up to the
-first operator.
+tokens alone decide `--`, `.` and `--pathspec-from-file`, up to the first
+operator, ignoring empty tokens so a quote remnant of a comment after `--`
+does not count. A `.` token at the start of a shell word still blocks
+(`git checkout ."/"`).
 
 ## Consequences
 
 - Quoting, expansions, redirects and comments no longer add arguments to a
-  branch switch.
+  branch switch, and quoted pieces do not create a separate `.`
+  (`git checkout v"$MAJOR"."$MINOR"` is allowed).
 - A path after a redirect or after `$(...)` is counted
   (`git checkout HEAD 2>/dev/null a.ts` is blocked).
+- `git checkout --` with a trailing `--` is blocked when delegated by `xargs`
+  or `parallel`, because the paths come from standard input.
+- A comment after `--` and an empty word after `--` no longer block
+  (`git checkout main -- # it's a note`, `git checkout -- ""`).
 - The shell syntax is now scanned in one more place, which has to stay in line
   with the tokenizer and `CommentScanner`.
 
@@ -55,13 +67,15 @@ first operator.
 - One reading of a command keeps the quote characters of a removed comment
   (ADR 0033). A final word made only of quote characters and backslashes is
   therefore not counted, so `git checkout main '`'` stays allowed. After `--`
-  only an empty word or an empty backtick pair is left out.
+  an empty word and an empty backtick pair are left out, so a comment with
+  quotes after `--` no longer blocks.
 - Where the `git` word itself sits inside a substitution, the rule applies only
   to the separate analysis of that substitution (ADR 0032).
 
 ## Verification
 
-`npm test` covers the forms in `test/smoke-test.ts`. A throw-away comparison
+`npm test` covers the forms in `test/smoke-test.ts`, including the variants
+from issue #185. A throw-away comparison
 with real bash over 4000 generated argument lists found no command blocked where
 bash passes one path, and 15 allowed where bash passes several, all ending in a
 quoted or escaped backtick. A second one over 6000 commands with redirects
