@@ -3,7 +3,7 @@ import { HEREDOC_EXECUTOR_COMMANDS, SHELL_COMMANDS, SHELL_OPERATORS, SQL_CLIENT_
 import { extractHeredocs } from "./heredoc";
 import { sqlHeredocBodies } from "./rules/data-store";
 import { systemPathCommandName } from "./system-path-command";
-import { forEachPositionalArg } from "./rules/args";
+import { argumentIndicesAroundRedirections, redirectionEndAt } from "./rules/args";
 import { interpreterLanguage, interpreterProgramInput, simpleProgramLiterals, type ProgramLiteral } from "./rules/program-operands";
 import { COMMAND_SEPARATORS } from "./token-segments";
 import { type CheckResult, SAFE } from "./rules/types";
@@ -364,13 +364,30 @@ export function scriptWordReadings(tokens: readonly string[], index: number): st
 	return end > index + 1 && word !== token ? [token, word] : [token];
 }
 
+function operandAfterRedirects(tokens: readonly string[], index: number): { word: string; end: number } | undefined {
+	let cursor = index;
+	for (;;) {
+		const after = redirectionEndAt(tokens, cursor);
+		if (after === cursor) break;
+		cursor = after;
+	}
+	if (cursor >= tokens.length || SHELL_OPERATORS.has(tokens[cursor]!)) return undefined;
+	return joinedWord(tokens, cursor);
+}
+
 export function stringExecutorScripts(tokens: readonly string[], index: number): string[] {
 	if (!isRunAsCommand(tokens, index)) return [];
 	const token = tokens[index]!;
 	const scripts: string[] = [];
 	if (token === "eval") {
 		const operands: string[] = [];
-		for (let j = index + 1; j < tokens.length && !SHELL_OPERATORS.has(tokens[j]!);) {
+		for (let j = index + 1; j < tokens.length;) {
+			const afterRedirect = redirectionEndAt(tokens, j);
+			if (afterRedirect !== j) {
+				j = afterRedirect;
+				continue;
+			}
+			if (SHELL_OPERATORS.has(tokens[j]!)) break;
 			const { word, end } = joinedWord(tokens, j);
 			operands.push(word);
 			j = end;
@@ -379,9 +396,18 @@ export function stringExecutorScripts(tokens: readonly string[], index: number):
 		return scripts;
 	}
 	if (token === "trap") {
-		for (let j = index + 1; j < tokens.length && !SHELL_OPERATORS.has(tokens[j]!); j++) {
+		for (let j = index + 1; j < tokens.length;) {
+			const afterRedirect = redirectionEndAt(tokens, j);
+			if (afterRedirect !== j) {
+				j = afterRedirect;
+				continue;
+			}
+			if (SHELL_OPERATORS.has(tokens[j]!)) break;
 			const operand = tokens[j]!;
-			if (operand === "--") continue;
+			if (operand === "--") {
+				j++;
+				continue;
+			}
 			if (operand.startsWith("-")) break;
 			scripts.push(joinedWord(tokens, j).word);
 			break;
@@ -389,7 +415,13 @@ export function stringExecutorScripts(tokens: readonly string[], index: number):
 		return scripts;
 	}
 	if (token === "su" || token === "npx") {
-		for (let j = index + 1; j < tokens.length && !SHELL_OPERATORS.has(tokens[j]!); j++) {
+		for (let j = index + 1; j < tokens.length; j++) {
+			const afterRedirect = redirectionEndAt(tokens, j);
+			if (afterRedirect !== j) {
+				j = afterRedirect - 1;
+				continue;
+			}
+			if (SHELL_OPERATORS.has(tokens[j]!)) break;
 			const argument = tokens[j]!;
 			let script: string | undefined;
 			if (/^-[A-Za-z]*c[A-Za-z]*$/.test(argument)) {
@@ -397,14 +429,16 @@ export function stringExecutorScripts(tokens: readonly string[], index: number):
 				if (attached.end > j + 1) {
 					script = attached.word.slice(argument.length);
 					j = attached.end - 1;
-				} else if (j + 1 < tokens.length && !SHELL_OPERATORS.has(tokens[j + 1]!)) {
-					const operand = joinedWord(tokens, j + 1);
-					script = operand.word;
-					j = operand.end - 1;
+				} else {
+					const operand = operandAfterRedirects(tokens, j + 1);
+					if (operand !== undefined) {
+						script = operand.word;
+						j = operand.end - 1;
+					}
 				}
 			} else if (argument === "--command" || argument === "--session-command") {
-				if (j + 1 < tokens.length && !SHELL_OPERATORS.has(tokens[j + 1]!)) {
-					const operand = joinedWord(tokens, j + 1);
+				const operand = operandAfterRedirects(tokens, j + 1);
+				if (operand !== undefined) {
 					script = operand.word;
 					j = operand.end - 1;
 				}
@@ -419,7 +453,13 @@ export function stringExecutorScripts(tokens: readonly string[], index: number):
 		return scripts;
 	}
 	if (token === "parallel") {
-		for (let j = index + 1; j < tokens.length && !SHELL_OPERATORS.has(tokens[j]!); j++) {
+		for (let j = index + 1; j < tokens.length; j++) {
+			const afterRedirect = redirectionEndAt(tokens, j);
+			if (afterRedirect !== j) {
+				j = afterRedirect - 1;
+				continue;
+			}
+			if (SHELL_OPERATORS.has(tokens[j]!)) break;
 			const argument = tokens[j]!;
 			if (argument === ":::") break;
 			for (const script of scriptWordReadings(tokens, j)) {
@@ -499,6 +539,11 @@ export function hereStringScript(tokens: readonly string[], index: number): stri
 			const operandIndex = j + 2;
 			if (operandIndex >= tokens.length || SHELL_OPERATORS.has(tokens[operandIndex]!)) return undefined;
 			return joinedWord(tokens, operandIndex).word;
+		}
+		const afterRedirect = redirectionEndAt(tokens, j);
+		if (afterRedirect !== j) {
+			j = afterRedirect - 1;
+			continue;
 		}
 		if (!token.startsWith("-")) break;
 	}
@@ -1701,25 +1746,36 @@ export function checkQuotedCommandWrapper(
 	depth: number,
 	analyze: (command: string, cwd: string, depth: number) => CheckResult,
 ): CheckResult {
-	let dangerous: CheckResult | undefined;
-	forEachPositionalArg(tokens, index, (_argument, j) => {
+	for (const j of argumentIndicesAroundRedirections(tokens, index + 1)) {
+		const argument = tokens[j]!;
+		if (!argument) break;
+		if (argument.startsWith("-")) continue;
 		for (const script of scriptWordReadings(tokens, j)) {
 			const result = analyze(script, currentCwd, depth + 1);
-			if (result.dangerous) {
-				dangerous = result;
-				return false;
-			}
+			if (result.dangerous) return result;
 		}
-	});
-	return dangerous ?? SAFE;
+	}
+	return SAFE;
 }
 
 function shellCommandScriptIndex(tokens: readonly string[], index: number): number | undefined {
 	let cursor = index + 1;
 	while (cursor < tokens.length) {
+		const afterRedirect = redirectionEndAt(tokens, cursor);
+		if (afterRedirect !== cursor) {
+			cursor = afterRedirect;
+			continue;
+		}
 		const token = tokens[cursor]!;
 		if (/^-[A-Za-z]*c[A-Za-z]*$/.test(token) && cursor + 1 < tokens.length) {
-			return tokens[cursor + 1] === "--" ? cursor + 2 : cursor + 1;
+			let script = cursor + 1;
+			for (;;) {
+				const afterScriptRedirect = redirectionEndAt(tokens, script);
+				if (afterScriptRedirect === script) break;
+				script = afterScriptRedirect;
+			}
+			if (script >= tokens.length) return undefined;
+			return tokens[script] === "--" ? script + 1 : script;
 		}
 		if (/^-[A-Za-z]*[oO]$/.test(token)) {
 			cursor += 2;

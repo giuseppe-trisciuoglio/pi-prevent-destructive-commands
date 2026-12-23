@@ -3,7 +3,6 @@
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { SHELL_OPERATORS } from "../config";
 import { isGluedToPrevious, isShellOperator, tokenSource } from "../tokenizer";
 import { argumentIndicesAroundRedirections, argumentsAroundRedirections } from "./args";
 import { resolvePath } from "./path-utils";
@@ -28,19 +27,17 @@ const GIT_GLOBAL_FLAGS_WITH_ARG: ReadonlySet<string> = new Set([
  * Returns the subcommand index, or -1 if not found.
  */
 function findGitSubcommandIndex(tokens: string[], start: number): number {
-	let j = start + 1;
-	while (j < tokens.length) {
-		const t = tokens[j];
+	const indices = argumentIndicesAroundRedirections(tokens, start + 1);
+	for (let k = 0; k < indices.length; k++) {
+		const j = indices[k]!;
+		const t = tokens[j]!;
 		if (!t || t === "--") return -1;
 		if (GIT_GLOBAL_FLAGS_WITH_ARG.has(t)) {
-			j += 2; // flag + argument
+			k++;
 			continue;
 		}
-		if (t.startsWith("-")) {
-			j++;
-			continue;
-		}
-		return j; // first non-flag token = subcommand
+		if (t.startsWith("-")) continue;
+		return j;
 	}
 	return -1;
 }
@@ -161,12 +158,6 @@ function checkWorktreeRemove(args: string[], baseDir: string | null): CheckResul
 	if (gitDir === null) return cannotVerify(`the state of ${JSON.stringify(target)} cannot be checked`);
 	if (existsSync(join(gitDir, "locked"))) return cannotVerify(`${JSON.stringify(target)} is locked`);
 	return SAFE;
-}
-
-/** Arguments of the git command itself: everything up to the first shell operator. */
-function ownArguments(rest: string[]): string[] {
-	const end = rest.findIndex((t) => SHELL_OPERATORS.has(t));
-	return end === -1 ? rest : rest.slice(0, end);
 }
 
 const ONLY_QUOTE_CHARACTERS = /^[\\'"`]+$/;
@@ -447,14 +438,13 @@ function checkoutRestoresPaths({ tokens, words }: SubcommandArguments, stdinArgs
 function checkLocalDataLoss(
 	sub: string,
 	args: string[],
-	commandArgs: string[],
 	subArgs: SubcommandArguments,
 	stdinArgs: boolean,
 ): CheckResult {
 	if (sub === "stash" && (args[0] === "drop" || args[0] === "clear")) {
 		return block(`git stash ${args[0]} permanently deletes stashed changes`);
 	}
-	if (sub === "restore" && restoreTouchesWorktree(subArgs.words ?? commandArgs)) {
+	if (sub === "restore" && restoreTouchesWorktree(subArgs.words ?? args)) {
 		return block(
 			"git restore without --staged overwrites working tree files and discards local changes (use --staged to unstage only)",
 		);
@@ -469,7 +459,7 @@ function checkLocalDataLoss(
 		const dashes = args.indexOf("--");
 		const options = dashes === -1 ? args : args.slice(0, dashes);
 		if (options.includes("-n") || options.includes("--dry-run")) return SAFE;
-		if (pruneHasDryRun(subArgs.words ?? commandArgs)) return SAFE;
+		if (pruneHasDryRun(subArgs.words ?? args)) return SAFE;
 		return block("git prune permanently deletes unreachable objects");
 	}
 	if (sub === "remote") {
@@ -501,14 +491,12 @@ export function checkGit(
 	const ownWords = subArgs.words ?? commandArgs;
 	const ownMatches = (name: string) => ownWords.some((t) => longOptionMatches(t, name));
 
-	if (sub === "worktree" && rest[0] === "remove") {
-		let end = 1;
-		while (end < rest.length && rest[end] && !SHELL_OPERATORS.has(rest[end]!)) end++;
-		const r = checkWorktreeRemove(rest.slice(1, end), gitWorkingDirectory(tokens, i, subIndex, cwd));
+	if (sub === "worktree" && commandArgs[0] === "remove") {
+		const r = checkWorktreeRemove(commandArgs.slice(1), gitWorkingDirectory(tokens, i, subIndex, cwd));
 		if (r.dangerous) return r;
 	}
 
-	const own = checkLocalDataLoss(sub, ownArguments(rest), commandArgs, subArgs, stdinArgs);
+	const own = checkLocalDataLoss(sub, commandArgs, subArgs, stdinArgs);
 	if (own.dangerous) return own;
 
 	if (sub === "reset" && ownMatches("--hard")) {
@@ -529,11 +517,10 @@ export function checkGit(
 		if (ownMatches("--delete")) {
 			return block("git push --delete removes remote branches/tags");
 		}
-		const pushArgs = ownArguments(rest);
-		if (pushArgs.some((t) => longOptionMatches(t, "--mirror"))) {
+		if (commandArgs.some((t) => longOptionMatches(t, "--mirror"))) {
 			return block("git push --mirror overwrites and deletes remote refs to match the local repository");
 		}
-		if (pushArgs.some((t) => longOptionMatches(t, "--prune"))) {
+		if (commandArgs.some((t) => longOptionMatches(t, "--prune"))) {
 			return block("git push --prune deletes remote refs that have no local counterpart");
 		}
 		if (gitGuardsEnabled) {

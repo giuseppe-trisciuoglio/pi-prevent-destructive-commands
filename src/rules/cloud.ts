@@ -1,12 +1,11 @@
-import { CLOUD_RULES, type CloudRule, type CloudSubcommandPath, SHELL_OPERATORS } from "../config";
-import { findSubcommandIndex, forEachPositionalArg } from "./args";
+import { CLOUD_RULES, type CloudRule, type CloudSubcommandPath } from "../config";
+import { argumentIndicesAroundRedirections, findSubcommandIndex } from "./args";
 import { type CheckResult, SAFE, block } from "./types";
 
 const APPLY: ReadonlySet<string> = new Set(["apply"]);
 
 function hasDestroyFlag(tokens: string[], start: number): boolean {
-	for (let j = start; j < tokens.length; j++) {
-		if (SHELL_OPERATORS.has(tokens[j])) return false;
+	for (const j of argumentIndicesAroundRedirections(tokens, start)) {
 		if (tokens[j] === "-destroy" || tokens[j] === "--destroy") return true;
 	}
 	return false;
@@ -14,14 +13,13 @@ function hasDestroyFlag(tokens: string[], start: number): boolean {
 
 function triggerWordIn(tokens: string[], i: number, words: readonly string[] | undefined): string | null {
 	if (!words || words.length === 0) return null;
-	let found: string | null = null;
-	forEachPositionalArg(tokens, i, (arg) => {
-		if (words.includes(arg)) {
-			found = arg;
-			return false;
-		}
-	});
-	return found;
+	for (const j of argumentIndicesAroundRedirections(tokens, i + 1)) {
+		const arg = tokens[j]!;
+		if (!arg) break;
+		if (arg.startsWith("-")) continue;
+		if (words.includes(arg)) return arg;
+	}
+	return null;
 }
 
 function isApplyDestroy(tokens: string[], i: number, rule: CloudRule): boolean {
