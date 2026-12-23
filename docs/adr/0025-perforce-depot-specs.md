@@ -3,7 +3,7 @@
 - Status: accepted
 - Date: 2026-12-22
 - Author: Giuseppe Trisciuoglio
-- Issue: [#100](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/100)
+- Issue: [#100](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/100), [#131](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/131)
 - Related: [ADR 0008](0008-api-endpoint-arguments.md), [ADR 0005](0005-command-operand-classification.md)
 
 ## Context
@@ -25,7 +25,13 @@ clients. `p4` counts only as a whole shell word in command position
 (behind wrappers such as `sudo`/`env`, after shell operators, or inside
 `bash -c`), never glued to a neighbour and never as a redirect target
 (`>|`, `>&`, `<&`, `<<` included, as the tokenizer splits them), and the
-exemption lasts until the next shell operator.
+exemption lasts until the next shell operator. The command head is the
+one the shared wrapper option tables find, so a wrapper with arguments
+(`timeout 30`, `sudo -u bob`), a delegate (`xargs`, `flock` past its lock
+file) and a `find -exec` body all count, and a system path form
+(`/usr/bin/p4`) counts through the same replacement the other command
+rules use. A wrapper whose command cannot be read (a variable or a
+substitution among its words) gives no exemption.
 
 The allowlist is `//` followed by letters, digits, spaces and
 `_ . - / @ # , % * + = : ~`. Any other character (`$`, backtick, `{`, `(`,
@@ -66,11 +72,18 @@ Local path operands of `p4` are still checked: `p4 add /etc/x` and
 still a filesystem path: `cat //etc/passwd` stays blocked. A `//...` value
 written after an output option or a redirection in a `p4` command is a local
 file destination, not a depot spec, and stays checked, also in grouped
-form (`-qo`). The same applies to the values of the global options `-x` and
-`-d`, which name local files (`p4 -x //etc/passwd files` stays blocked,
-also after other global options: `p4 -c cl -x //etc/passwd files`); `-d`
-after the subcommand is a different option (`p4 submit -d "text"` stays
-allowed).
+form (`-qo`), while the command itself goes on after the redirection
+(`p4 files > out.txt //depot/...` is allowed, and its redirect target
+stays checked). Only `-o` is an output option of `p4`, so a clustered
+form whose letters carry no `o` (`p4 fstat -Ol //depot/x.c`) reads the
+following operand as a spec. The same applies to the values of the global
+options `-x` and `-d`, which name local files (`p4 -x //etc/passwd files`
+stays blocked, also after other global options:
+`p4 -c cl -x //etc/passwd files`); `-d` after the subcommand is a
+different option: on `submit` and `change` its value is free text
+(`p4 submit -d "fix //depot/x.c"` is allowed, its value included), read
+separate, attached or quote-joined like other message options, and a
+value holding a variable or a substitution keeps the command non-plain.
 
 ## Known limits
 

@@ -447,9 +447,22 @@ const PERFORCE_REDIRECT_OPERATORS: ReadonlySet<string> = new Set([
 	"<<",
 ]);
 
+const PERFORCE_DESCRIPTION_SUBCOMMANDS: ReadonlySet<string> = new Set(["submit", "change"]);
+
 function isPerforceCommandAt(tokens: readonly string[], index: number): boolean {
-	if (tokens[index] !== "p4" || isGluedToPrevious(tokens, index) || isGluedToPrevious(tokens, index + 1)) return false;
-	if (!isCommandPosition(tokens, index)) return false;
+	const token = tokens[index]!;
+	if (token !== "p4" && !(token.startsWith("/") && systemPathCommandName(token) === "p4")) return false;
+	if (isGluedToPrevious(tokens, index) || isGluedToPrevious(tokens, index + 1)) return false;
+	const head = commandHeadAt(tokens, index);
+	if (head === null || head.index !== index) return false;
+	if (head.word !== "p4" && systemPathCommandName(head.word) !== "p4") return false;
+	if (!runsAsCommandWord(tokens, index)) return false;
+	const start = simpleCommandStart(tokens, index);
+	for (let k = start; k < index; k++) {
+		const prefix = tokens[k]!;
+		if (ASSIGNMENT_PREFIX.test(prefix) || isGluedToPrevious(tokens, k)) continue;
+		if (prefix === "" || isExpandableToken(prefix) || hasTokenShellVariable(prefix) || prefix.includes("`")) return false;
+	}
 	const before = tokens[index - 1];
 	if (before !== undefined && PERFORCE_REDIRECT_OPERATORS.has(before)) return false;
 	if (before === "|" && index >= 2 && PERFORCE_REDIRECT_OPERATORS.has(tokens[index - 2]!)) return false;
@@ -464,17 +477,42 @@ export function collectPerforceDepotSpecIndices(tokens: string[]): Set<number> {
 	if (tokens.some((token) => token.includes("`") || token.includes("$(") || token === "eval")) return indices;
 	let inPerforce = false;
 	let inGlobalOptions = false;
+	let subcommand: string | null = null;
 	let skipNext = false;
+	let skipNextExempt = false;
+	let redirectPending = false;
 	let plain = true;
 	let current = new Set<number>();
 	const commitCurrent = () => {
 		if (plain) for (const index of current) indices.add(index);
 		current = new Set<number>();
 		plain = true;
+		subcommand = null;
+		skipNextExempt = false;
+		redirectPending = false;
 	};
 	for (let i = 0; i < tokens.length; i++) {
 		const token = tokens[i]!;
 		if (SHELL_OPERATORS.has(token)) {
+			if (inPerforce && token === "&" && tokens[i - 1] === ">" && tokens[i + 1] !== undefined) {
+				skipNext = false;
+				skipNextExempt = false;
+				redirectPending = true;
+				continue;
+			}
+			if (inPerforce && token === "&" && tokens[i + 1] !== undefined && /^[12]?>>?$/.test(tokens[i + 1]!)) {
+				skipNext = true;
+				skipNextExempt = false;
+				redirectPending = true;
+				continue;
+			}
+			if (inPerforce && PERFORCE_REDIRECT_OPERATORS.has(token)) {
+				skipNext = true;
+				skipNextExempt = false;
+				redirectPending = true;
+				continue;
+			}
+			if (inPerforce && redirectPending && (token === "&" || token === "|")) continue;
 			commitCurrent();
 			inPerforce = false;
 			inGlobalOptions = false;
@@ -490,6 +528,7 @@ export function collectPerforceDepotSpecIndices(tokens: string[]): Set<number> {
 			continue;
 		}
 		if (isGluedToPrevious(tokens, i)) {
+			redirectPending = false;
 			if (token.includes("$") || token.includes("{") || token.includes("`")) plain = false;
 			continue;
 		}
@@ -498,13 +537,36 @@ export function collectPerforceDepotSpecIndices(tokens: string[]): Set<number> {
 		const wordHasSubstitution = Array.from({ length: end - i }, (_, k) => tokens[i + k]!).some(
 			(fragment) => fragment.includes("$") || fragment.includes("{") || fragment.includes("`"),
 		);
-		if (wordHasSubstitution) {
+		if (skipNext) {
+			skipNext = false;
+			redirectPending = false;
+			if (skipNextExempt) {
+				skipNextExempt = false;
+				for (let k = i; k < end; k++) current.add(k);
+			} else if (wordHasSubstitution) {
+				plain = false;
+			}
+			if (skipNextExempt === false && hasTokenShellVariable(word)) plain = false;
+			continue;
+		}
+		if (wordHasSubstitution || hasTokenShellVariable(word)) {
 			plain = false;
 			continue;
 		}
-		if (skipNext) {
-			skipNext = false;
-			continue;
+		if (!inGlobalOptions && subcommand !== null && PERFORCE_DESCRIPTION_SUBCOMMANDS.has(subcommand) && /^-[A-Za-z]+$/.test(token)) {
+			const descriptionAt = token.indexOf("d", 1);
+			if (descriptionAt >= 0) {
+				if (wordHasGlue) {
+					for (let k = i; k < end; k++) current.add(k);
+					i = end - 1;
+				} else if (descriptionAt === token.length - 1) {
+					skipNext = true;
+					skipNextExempt = true;
+				} else {
+					current.add(i);
+				}
+				continue;
+			}
 		}
 		if (wordHasGlue && word.startsWith("-")) {
 			plain = false;
@@ -516,14 +578,14 @@ export function collectPerforceDepotSpecIndices(tokens: string[]): Set<number> {
 			!token.startsWith("--") &&
 			PERFORCE_GLOBAL_VALUE_OPTIONS.has(token.slice(0, 2));
 		if (attachedGlobalValue) continue;
-		const outputCluster =
+		const outputOption =
+			!inGlobalOptions &&
 			token.startsWith("-") &&
 			!token.startsWith("--") &&
-			token.length > 2 &&
 			!token.includes("=") &&
-			/[oO]/.test(token.slice(1));
-		if (OUTPUT_OPTION_FLAGS.has(token) || outputCluster) {
-			skipNext = true;
+			token.indexOf("o", 1) > 0;
+		if (outputOption) {
+			if (token.indexOf("o", 1) === token.length - 1) skipNext = true;
 			continue;
 		}
 		if (inGlobalOptions && PERFORCE_GLOBAL_VALUE_OPTIONS.has(token)) {
@@ -532,6 +594,7 @@ export function collectPerforceDepotSpecIndices(tokens: string[]): Set<number> {
 		}
 		if (inGlobalOptions && !token.startsWith("-")) {
 			inGlobalOptions = false;
+			subcommand = word;
 			continue;
 		}
 		if (inGlobalOptions && token.startsWith("-") && !PERFORCE_GLOBAL_BOOLEAN_OPTIONS.has(token) && !token.startsWith("--")) {
@@ -1427,6 +1490,7 @@ const COMMAND_RUNNERS: ReadonlySet<string> = new Set(["doas", "busybox", "chroot
 
 export function isKnownCommandWord(word: string): boolean {
 	return (
+		word === "p4" ||
 		COMMAND_RUNNERS.has(word) ||
 		DIRECTORY_COMMANDS.has(word) ||
 		FILE_READING_COMMANDS.has(word) ||
