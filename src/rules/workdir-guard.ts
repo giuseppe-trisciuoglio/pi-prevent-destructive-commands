@@ -2478,9 +2478,96 @@ const ASSIGNMENT_BUILTIN_COMMANDS: ReadonlySet<string> = new Set([
 
 const TEXT_ARG_COMMANDS: ReadonlySet<string> = new Set(["echo", "printf"]);
 
+const SHELL_VARIABLE_REFERENCE = /\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))/y;
+
+interface AssignmentRecord {
+	name: string;
+	start: number;
+	end: number;
+	position: number;
+}
+
+interface UsageRecord {
+	name: string;
+	position: number;
+	kind: "always" | "echo";
+}
+
+interface UnescapeScanState {
+	marks: Set<number>;
+	assignments: AssignmentRecord[];
+	usages: UsageRecord[];
+}
+
+function commandNameWord(word: string): string {
+	return word.slice(word.lastIndexOf("/") + 1).toLowerCase().replace(/\.exe$/, "");
+}
+
 function textConsumerCommand(word: string): boolean {
-	const name = word.slice(word.lastIndexOf("/") + 1).toLowerCase().replace(/\.exe$/, "");
+	const name = commandNameWord(word);
 	return name === "read" || name === "xargs" || TEXT_CONSUMER_SHELL_COMMANDS.has(name);
+}
+
+function isShellTextCommand(word: string): boolean {
+	return TEXT_CONSUMER_SHELL_COMMANDS.has(commandNameWord(word));
+}
+
+function variableNamesInRawWord(raw: string): string[] {
+	const names: string[] = [];
+	let quote: "'" | '"' | null = null;
+	for (let index = 0; index < raw.length; ) {
+		const character = raw[index]!;
+		if (quote === "'") {
+			if (character === "'") quote = null;
+			index++;
+			continue;
+		}
+		if (character === "\\") {
+			index += 2;
+			continue;
+		}
+		if (quote === null && (character === "'" || character === '"')) {
+			quote = character;
+			index++;
+			continue;
+		}
+		if (quote === '"' && character === '"') {
+			quote = null;
+			index++;
+			continue;
+		}
+		if (quote === null && /[\s|&;<>()]/.test(character)) break;
+		if (character === "$") {
+			SHELL_VARIABLE_REFERENCE.lastIndex = index;
+			const match = SHELL_VARIABLE_REFERENCE.exec(raw);
+			if (match !== null) {
+				names.push(match[1] ?? match[2]!);
+				index = SHELL_VARIABLE_REFERENCE.lastIndex;
+				continue;
+			}
+		}
+		index++;
+	}
+	return names;
+}
+
+function tokenVariableNames(tokens: readonly string[], index: number): string[] {
+	const source = tokenSource(tokens);
+	if (source === undefined) return [];
+	const start = source.starts[index];
+	if (start === undefined) return [];
+	const limit = index + 1 < source.starts.length ? source.starts[index + 1]! : source.text.length;
+	return variableNamesInRawWord(source.text.slice(start, limit));
+}
+
+function collectTokenUsage(tokens: readonly string[], index: number, kind: UsageRecord["kind"], state: UnescapeScanState | null): void {
+	if (state === null) return;
+	for (const name of tokenVariableNames(tokens, index)) state.usages.push({ name, position: index, kind });
+}
+
+function collectRangeUsage(tokens: readonly string[], start: number, end: number, kind: UsageRecord["kind"], state: UnescapeScanState | null): void {
+	if (state === null) return;
+	for (let index = start; index < end; index++) collectTokenUsage(tokens, index, kind, state);
 }
 
 function markTokenRange(marks: Set<number> | null, start: number, end: number): void {
@@ -2488,27 +2575,31 @@ function markTokenRange(marks: Set<number> | null, start: number, end: number): 
 	for (let index = start; index < end; index++) marks.add(index);
 }
 
-function markWordRange(tokens: readonly string[], index: number, marks: Set<number> | null): number {
+function recordAssignment(tokens: readonly string[], index: number, state: UnescapeScanState | null): number {
 	const end = joinedWord(tokens, index).end;
-	markTokenRange(marks, index, end);
+	if (state !== null) {
+		const name = ASSIGNMENT_PREFIX.exec(tokens[index]!)?.[1];
+		if (name !== undefined) state.assignments.push({ name, start: index, end, position: index });
+	}
 	return end;
 }
 
-function markTextArguments(tokens: readonly string[], index: number, end: number, marks: Set<number> | null): void {
-	if (marks === null) return;
+function markTextArguments(tokens: readonly string[], index: number, end: number, state: UnescapeScanState | null): void {
+	if (state === null) return;
 	let cursor = index + 1;
 	while (cursor < end) {
 		if (isConsumerRedirectStart(tokens, cursor)) {
 			cursor = skipConsumerRedirect(tokens, cursor, end);
 			continue;
 		}
-		marks.add(cursor);
+		state.marks.add(cursor);
+		collectTokenUsage(tokens, cursor, "echo", state);
 		cursor++;
 	}
 }
 
-function markAssignmentBuiltinArguments(tokens: readonly string[], index: number, end: number, marks: Set<number> | null): void {
-	if (marks === null) return;
+function markAssignmentBuiltinArguments(tokens: readonly string[], index: number, end: number, state: UnescapeScanState | null): void {
+	if (state === null) return;
 	let cursor = index + 1;
 	while (cursor < end) {
 		if (isConsumerRedirectStart(tokens, cursor)) {
@@ -2516,26 +2607,104 @@ function markAssignmentBuiltinArguments(tokens: readonly string[], index: number
 			continue;
 		}
 		if (ASSIGNMENT_PREFIX.test(tokens[cursor]!)) {
-			cursor = markWordRange(tokens, cursor, marks);
+			cursor = recordAssignment(tokens, cursor, state);
 			continue;
 		}
 		cursor++;
 	}
 }
 
-function markHereStringTargets(tokens: readonly string[], start: number, end: number, marks: Set<number> | null): void {
-	if (marks === null) return;
+function markHereStringTargets(tokens: readonly string[], start: number, end: number, state: UnescapeScanState | null): void {
+	if (state === null) return;
 	for (let index = start; index < end; index++) {
 		if (tokens[index] === "<<" && tokens[index + 1] === "<") {
 			const target = index + 2;
-			if (target < end) markTokenRange(marks, target, Math.min(joinedWord(tokens, target).end, end));
+			if (target < end) {
+				const targetEnd = Math.min(joinedWord(tokens, target).end, end);
+				markTokenRange(state.marks, target, targetEnd);
+				collectRangeUsage(tokens, target, targetEnd, "always", state);
+			}
 			index = target;
 			continue;
 		}
 		if (tokens[index] === "<<<") {
 			const target = index + 1;
-			if (target < end) markTokenRange(marks, target, Math.min(joinedWord(tokens, target).end, end));
+			if (target < end) {
+				const targetEnd = Math.min(joinedWord(tokens, target).end, end);
+				markTokenRange(state.marks, target, targetEnd);
+				collectRangeUsage(tokens, target, targetEnd, "always", state);
+			}
 			index = target;
+		}
+	}
+}
+
+function shellScriptTokenIndex(tokens: readonly string[], index: number, end: number): number | undefined {
+	let cursor = index + 1;
+	while (cursor < end) {
+		const token = tokens[cursor]!;
+		if (/^-[A-Za-z]*c[A-Za-z]*$/.test(token) && cursor + 1 < end) {
+			const script = tokens[cursor + 1] === "--" ? cursor + 2 : cursor + 1;
+			return script < end ? script : undefined;
+		}
+		if (/^-[A-Za-z]*[oO]$/.test(token)) {
+			cursor += 2;
+			continue;
+		}
+		if (token.startsWith("-")) {
+			cursor++;
+			continue;
+		}
+		break;
+	}
+	return undefined;
+}
+
+function collectShellScriptUsage(tokens: readonly string[], index: number, end: number, state: UnescapeScanState | null): void {
+	if (state === null) return;
+	const script = shellScriptTokenIndex(tokens, index, end);
+	if (script === undefined) return;
+	const scriptEnd = Math.min(joinedWord(tokens, script).end, end);
+	collectRangeUsage(tokens, script, scriptEnd, "always", state);
+}
+
+function collectEvalUsage(tokens: readonly string[], index: number, end: number, state: UnescapeScanState | null): void {
+	if (state === null) return;
+	let cursor = index + 1;
+	while (cursor < end) {
+		if (isConsumerRedirectStart(tokens, cursor)) {
+			cursor = skipConsumerRedirect(tokens, cursor, end);
+			continue;
+		}
+		collectTokenUsage(tokens, cursor, "always", state);
+		cursor++;
+	}
+}
+
+function applyAssignmentMarks(state: UnescapeScanState, hasConsumer: boolean): void {
+	if (state.assignments.length === 0 || state.usages.length === 0) return;
+	const assignmentBuckets = new Map<number, AssignmentRecord[]>();
+	const usageBuckets = new Map<number, UsageRecord[]>();
+	let maxPosition = 0;
+	for (const assignment of state.assignments) {
+		const bucket = assignmentBuckets.get(assignment.position);
+		if (bucket === undefined) assignmentBuckets.set(assignment.position, [assignment]);
+		else bucket.push(assignment);
+		maxPosition = Math.max(maxPosition, assignment.position);
+	}
+	for (const usage of state.usages) {
+		const bucket = usageBuckets.get(usage.position);
+		if (bucket === undefined) usageBuckets.set(usage.position, [usage]);
+		else bucket.push(usage);
+		maxPosition = Math.max(maxPosition, usage.position);
+	}
+	const latest = new Map<string, AssignmentRecord>();
+	for (let position = 0; position <= maxPosition; position++) {
+		for (const assignment of assignmentBuckets.get(position) ?? []) latest.set(assignment.name, assignment);
+		for (const usage of usageBuckets.get(position) ?? []) {
+			if (usage.kind === "echo" && !hasConsumer) continue;
+			const assignment = latest.get(usage.name);
+			if (assignment !== undefined) markTokenRange(state.marks, assignment.start, assignment.end);
 		}
 	}
 }
@@ -2573,7 +2742,7 @@ function skipConsumerRedirect(tokens: readonly string[], index: number, end: num
 	return joinedWord(tokens, cursor).end;
 }
 
-function findSegmentHasTextConsumer(tokens: readonly string[], start: number, end: number, marks: Set<number> | null): boolean {
+function findSegmentHasTextConsumer(tokens: readonly string[], start: number, end: number, state: UnescapeScanState | null, mode: "full" | "usageOnly"): boolean {
 	let found = false;
 	let index = start;
 	while (index < end) {
@@ -2584,13 +2753,13 @@ function findSegmentHasTextConsumer(tokens: readonly string[], start: number, en
 		const commandStart = index + 1;
 		let commandEnd = commandStart;
 		while (commandEnd < end && !isFindExecTerminator(tokens[commandEnd]!)) commandEnd++;
-		if (commandStart < commandEnd && segmentHasTextConsumer(tokens, commandStart, commandEnd, marks)) found = true;
+		if (commandStart < commandEnd && segmentHasTextConsumer(tokens, commandStart, commandEnd, state, mode)) found = true;
 		index = commandEnd + 1;
 	}
 	return found;
 }
 
-function segmentHasTextConsumer(tokens: readonly string[], start: number, end: number, marks: Set<number> | null): boolean {
+function segmentHasTextConsumer(tokens: readonly string[], start: number, end: number, state: UnescapeScanState | null, mode: "full" | "usageOnly"): boolean {
 	let index = start;
 	while (index < end) {
 		const token = tokens[index]!;
@@ -2605,13 +2774,17 @@ function segmentHasTextConsumer(tokens: readonly string[], start: number, end: n
 			}
 		}
 		if (ASSIGNMENT_PREFIX.test(token)) {
-			index = markWordRange(tokens, index, marks);
+			index = mode === "full" ? recordAssignment(tokens, index, state) : joinedWord(tokens, index).end;
 			continue;
 		}
 		if (token === "function") {
 			index++;
 			if (index < end && tokens[index] !== "{" && tokens[index] !== "(") index++;
 			continue;
+		}
+		if (token === "eval" && mode === "full") {
+			collectEvalUsage(tokens, index, end, state);
+			return false;
 		}
 		if (COMMAND_WORD_PREFIXES.has(token) || token === "busybox" || token === "toybox") {
 			index++;
@@ -2627,7 +2800,7 @@ function segmentHasTextConsumer(tokens: readonly string[], start: number, end: n
 				const option = tokens[cursor]!;
 				if (isConsumerRedirectStart(tokens, cursor)) break;
 				if (ASSIGNMENT_PREFIX.test(option)) {
-					cursor = markWordRange(tokens, cursor, marks);
+					cursor = mode === "full" ? recordAssignment(tokens, cursor, state) : joinedWord(tokens, cursor).end;
 					continue;
 				}
 				if (!optionsEnded && option === "--") {
@@ -2669,20 +2842,30 @@ function segmentHasTextConsumer(tokens: readonly string[], start: number, end: n
 			index = cursor;
 			continue;
 		}
-		if (token === "find") return findSegmentHasTextConsumer(tokens, index + 1, end, marks);
+		if (token === "find") return findSegmentHasTextConsumer(tokens, index + 1, end, state, mode);
 		const word = joinedWord(tokens, index).word;
-		const name = word.slice(word.lastIndexOf("/") + 1).toLowerCase().replace(/\.exe$/, "");
+		const name = commandNameWord(word);
 		if (textConsumerCommand(word)) {
-			markHereStringTargets(tokens, start, end, marks);
-			return true;
-		}
-		if (TEXT_ARG_COMMANDS.has(name)) {
-			markTextArguments(tokens, index, end, marks);
+			if (isShellTextCommand(word)) collectShellScriptUsage(tokens, index, end, state);
+			if (mode === "full") {
+				markHereStringTargets(tokens, start, end, state);
+				if (name === "xargs") {
+					const delegate = xargsCommandIndex(tokens, index + 1, end);
+					if (delegate >= 0 && delegate < end) segmentHasTextConsumer(tokens, delegate, end, state, "usageOnly");
+				}
+				return true;
+			}
 			return false;
 		}
-		if (ASSIGNMENT_BUILTIN_COMMANDS.has(name)) {
-			markAssignmentBuiltinArguments(tokens, index, end, marks);
-			return false;
+		if (mode === "full") {
+			if (TEXT_ARG_COMMANDS.has(name)) {
+				markTextArguments(tokens, index, end, state);
+				return false;
+			}
+			if (ASSIGNMENT_BUILTIN_COMMANDS.has(name)) {
+				markAssignmentBuiltinArguments(tokens, index, end, state);
+				return false;
+			}
 		}
 		return false;
 	}
@@ -2692,7 +2875,7 @@ function segmentHasTextConsumer(tokens: readonly string[], start: number, end: n
 const COMPOUND_OPENERS: ReadonlySet<string> = new Set(["for", "select", "while", "until", "if", "case"]);
 const COMPOUND_CLOSERS: ReadonlySet<string> = new Set(["done", "fi", "esac"]);
 
-function lineHasTextConsumer(tokens: readonly string[], marks: Set<number> | null): boolean {
+function lineHasTextConsumer(tokens: readonly string[], state: UnescapeScanState | null): boolean {
 	let found = false;
 	let segmentStart = 0;
 	const compounds: Array<{ consumer: boolean }> = [];
@@ -2702,7 +2885,7 @@ function lineHasTextConsumer(tokens: readonly string[], marks: Set<number> | nul
 			const first = tokens[segmentStart]!;
 			const opener = COMPOUND_OPENERS.has(first) ? { consumer: false } : null;
 			if (opener !== null) compounds.push(opener);
-			const segmentConsumer = segmentHasTextConsumer(tokens, segmentStart, index, marks);
+			const segmentConsumer = segmentHasTextConsumer(tokens, segmentStart, index, state, "full");
 			if (segmentConsumer) {
 				found = true;
 				if (compounds.length > 0) compounds[compounds.length - 1]!.consumer = true;
@@ -2710,7 +2893,7 @@ function lineHasTextConsumer(tokens: readonly string[], marks: Set<number> | nul
 			if (COMPOUND_CLOSERS.has(first)) {
 				const compound = compounds.pop();
 				if (compound?.consumer) {
-					markHereStringTargets(tokens, segmentStart, index, marks);
+					markHereStringTargets(tokens, segmentStart, index, state);
 					if (compounds.length > 0) compounds[compounds.length - 1]!.consumer = true;
 				}
 			}
@@ -2736,17 +2919,29 @@ export function checkCommandWorkdir(
 		if (result.dangerous || !command.includes("\\")) return result;
 		const stripped = removeComments(command);
 		const extraction = extractHeredocs(stripped);
-		const lineTokens = normalizeSystemCommandWords(tokenize(extraction === null ? stripped : extraction.text));
-		if (!lineHasTextConsumer(lineTokens, null)) return result;
-		const tokens = extraction === null ? lineTokens : normalizeSystemCommandWords(tokenize(stripped));
-		const marks = new Set<number>();
-		if (tokens !== lineTokens) lineHasTextConsumer(tokens, marks);
+		let tokens: string[];
+		let consumerFound: boolean;
+		let state: UnescapeScanState;
+		if (extraction === null) {
+			tokens = normalizeSystemCommandWords(tokenize(stripped));
+			state = { marks: new Set<number>(), assignments: [], usages: [] };
+			consumerFound = lineHasTextConsumer(tokens, state);
+		} else {
+			const lineTokens = normalizeSystemCommandWords(tokenize(extraction.text));
+			consumerFound = lineHasTextConsumer(lineTokens, null);
+			if (!consumerFound) return result;
+			tokens = normalizeSystemCommandWords(tokenize(stripped));
+			state = { marks: new Set<number>(), assignments: [], usages: [] };
+			lineHasTextConsumer(tokens, state);
+		}
+		applyAssignmentMarks(state, consumerFound);
+		if (!consumerFound && state.marks.size === 0) return result;
 		const starts = tokenSource(tokens)?.starts;
 		if (starts === undefined) return result;
 		let tokenIndex = 0;
 		const unescaped = unescapeQuotedTexts(stripped, (start) => {
 			while (tokenIndex + 1 < starts.length && starts[tokenIndex + 1]! <= start) tokenIndex++;
-			return marks.has(tokenIndex);
+			return state.marks.has(tokenIndex);
 		});
 		if (unescaped === null || unescaped === stripped) return result;
 		const second = checkReadings(unescaped, depth, analyze);

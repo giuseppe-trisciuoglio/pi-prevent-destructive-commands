@@ -174,8 +174,13 @@ The workdir guard therefore reads the command a second time, without its
 comments, removing backslashes only from the quoted spans that can reach the
 consumer (`'...'`, `"..."` and `$'...'`): the arguments of `echo` and
 `printf` (also behind the known wrappers), the here-string of a shell, `read`
-or `xargs` (including a loop body) and the value of a variable assignment.
-Every other quoted span keeps its backslashes, including patterns of `grep`,
+or `xargs` (including a loop body) and the value of a variable assignment
+only when that variable (`$NAME` or `${NAME}`, quoted or not, including with
+`export`, `local` or `readonly`) is used later on the line in the command
+string of a shell (`-c`, also in a cluster such as `-lc`, behind wrappers,
+`xargs` or `find -exec`), an argument of `eval`, the here-string of a shell,
+`read` or `xargs`, or an argument of `echo`/`printf` when the line holds a
+consumer. Every other quoted span keeps its backslashes, including patterns of `grep`,
 `rg`, `sed`, `awk`, `perl`, `jq`, `tr` and `git`, the arguments of the
 consumer itself, and the text of `bash -c` and `eval`, which is already
 analysed as a command. The reading runs only when the processed command line
@@ -201,11 +206,20 @@ linear in the length of the command.
   "\/api\/v1"`, `git diff --name-only | xargs grep -n "from '\.\.\/"`,
   `cat list.txt | while read -r l; do echo "$l" | sed 's/\/$//'; done` and
   `jq -r '.a | gsub("\/"; "-")' a.json | xargs echo`.
+- Pattern variables used only by another command or script keep their
+  backslashes: `PATTERN="\/users\/"; rg -l "$PATTERN" src | xargs head -3`,
+  `sep='\/'; while read -r l; do echo "$l" | cut -d/ -f1; done < a.txt`,
+  `re='\/api'; bash scripts/run.sh "$re"`,
+  `RE='\/v1\/'; bash build.sh; grep "$RE" a.txt` and
+  `export RE='\/v1'; sh a.sh` stay allowed.
 - No command blocked before becomes allowed; the new reading is consulted
   only after the earlier readings allow the command.
 
 ### Known limits
 
+- A variable copied into another one (`y="$x"; sh -c "$y"`) is not followed:
+  the value of `x` keeps its backslashes because the only use of `$x` is an
+  assignment value.
 - A consumer that removes backslashes from text written in a heredoc body is
   not covered by this reading; a shell that executes the body already
   analyses the body as its own command line.

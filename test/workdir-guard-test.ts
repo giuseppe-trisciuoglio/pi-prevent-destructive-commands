@@ -832,6 +832,15 @@ case_("git diff --name-only | xargs grep -n \"from '\\.\\.\\/\"", false, "a grep
 case_("cat list.txt | while read -r l; do echo \"$l\" | sed 's/\\/$//'; done", false, "a sed pattern with escaped slashes keeps its verdict in a read loop");
 case_("jq -r '.a | gsub(\"\\/\"; \"-\")' a.json | xargs echo", false, "a jq expression with escaped slashes keeps its verdict with xargs");
 case_("X=\"cat \\/etc\\/hosts\"; eval \"$X\"", true, "a variable run through eval stays blocked");
+case_("F=\"\\/etc\\/hosts\"; sh -c \"cat $F\"", true, "a variable used in a shell command string is checked unescaped");
+case_("X=\"\\/etc\\/hosts\"; read -r x <<< \"$X\"", true, "a variable used in a here-string is checked unescaped");
+case_("X=\"\\/etc\\/hosts\"; printf '%s' \"$X\" | xargs cat", true, "a variable used in a printf argument is checked unescaped");
+case_("PATTERN=\"\\/users\\/\"; rg -l \"$PATTERN\" src | xargs head -3", false, "a pattern variable used by rg keeps its backslashes");
+case_("sep='\\/'; while read -r l; do echo \"$l\" | cut -d/ -f1; done < a.txt", false, "a variable holding a separator used by cut keeps its backslashes");
+case_("re='\\/api'; bash scripts/run.sh \"$re\"", false, "a pattern variable passed to a script keeps its backslashes");
+case_("RE='\\/v1\\/'; bash build.sh; grep \"$RE\" a.txt", false, "a pattern variable used by grep keeps its backslashes");
+case_("export RE='\\/v1'; sh a.sh", false, "an exported pattern variable keeps its backslashes");
+case_("x=\"\\/etc\\/hosts\"; y=\"$x\"; sh -c \"$y\"", false, "a copy of a variable into another one is a known limit");
 case_("sed \"s/x/y/\" ../../../../../../etc/hosts", true, "double-quoted sed input outside stays blocked");
 case_("cat \"../../../../../../etc/hosts\"", true, "double-quoted path outside stays blocked");
 case_("sed \"s/x/y/w ../../../../../../etc/x\" file.txt", true, "double-quoted sed write file outside stays blocked");
