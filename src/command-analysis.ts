@@ -1,4 +1,4 @@
-import { basename, extname, normalize } from "node:path";
+import { basename, extname, isAbsolute, normalize } from "node:path";
 import { HEREDOC_EXECUTOR_COMMANDS, SHELL_COMMANDS, SHELL_OPERATORS, SQL_CLIENT_COMMANDS, WRAPPER_COMMANDS } from "./config";
 import { extractHeredocs } from "./heredoc";
 import { systemPathCommandName } from "./system-path-command";
@@ -99,6 +99,7 @@ export function analyzeHeredocCommand(
 	analyzeSqlBody?: (body: string | null) => CheckResult,
 	analyzeProgramLiterals: (literals: readonly string[]) => CheckResult = () => SAFE,
 	analyzeSubstitution?: (substitution: string) => CheckResult,
+	analyzeProgram: (program: string, language: "js" | "python") => CheckResult = () => SAFE,
 ): CheckResult {
 	const analyzeSubstitutionsIn = (text: string, heredocBodiesRemoved: boolean): CheckResult => {
 		if (analyzeSubstitution === undefined) return SAFE;
@@ -132,6 +133,10 @@ export function analyzeHeredocCommand(
 		: null;
 	if (dataHeredoc !== null) {
 		const body = extraction.bodies[0]!;
+		if (dataHeredoc.scriptLanguage !== null) {
+			const programResult = analyzeProgram(body, dataHeredoc.scriptLanguage);
+			if (programResult.dangerous) return programResult;
+		}
 		const literals = dataHeredoc.language === null ? null : simpleProgramLiterals(body, dataHeredoc.language);
 		const passesLiteralScan = dataHeredoc.language === null
 			|| (literals !== null && !analyzeProgramLiterals(literals).dangerous);
@@ -142,6 +147,10 @@ export function analyzeHeredocCommand(
 		for (let index = 0; index < extraction.bodies.length; index++) {
 			const body = extraction.bodies[index]!;
 			const expanded = extraction.expands[index]! && /[$`\\]/.test(body);
+			if (programLanguage !== null && !expanded) {
+				const programResult = analyzeProgram(body, programLanguage);
+				if (programResult.dangerous) return programResult;
+			}
 			const literals = programLanguage === null || expanded ? null : simpleProgramLiterals(body, programLanguage);
 			const passesLiteralScan = literals !== null && !analyzeProgramLiterals(literals).dangerous;
 			const bodyResult = passesLiteralScan ? SAFE : analyzeBody(body);
@@ -685,6 +694,7 @@ function backtickEnd(source: string, start: number): number | null {
 
 interface PlainDataHeredoc {
 	language: "js" | "python" | null;
+	scriptLanguage: "js" | "python" | null;
 }
 
 const SIMPLE_SEPARATORS: ReadonlySet<string> = new Set([";", "&&", "||"]);
@@ -763,6 +773,7 @@ function dataHeredocUse(commands: readonly string[][], receiverIndex: number, wr
 	const matchingKind = extension === ".py" ? "python" : NODE_EXTENSIONS.has(extension) ? "node" : null;
 	const executorKinds: string[] = [];
 	let language: "js" | "python" | null = null;
+	let scriptLanguage: "js" | "python" | null = null;
 	for (let index = 0; index < commands.length; index++) {
 		if (index === receiverIndex) continue;
 		const command = commands[index]!;
@@ -785,7 +796,9 @@ function dataHeredocUse(commands: readonly string[][], receiverIndex: number, wr
 				} else {
 					const kind = name === "node" ? "node" : "python";
 					executorKinds.push(kind);
-					if (kind === matchingKind || samePath(script.path, writtenFile)) language = kind === "node" ? "js" : "python";
+					const programLanguage = kind === "node" ? "js" : "python";
+					if (kind === matchingKind || samePath(script.path, writtenFile)) language = programLanguage;
+					if (sameFile(script.path, writtenFile)) scriptLanguage = programLanguage;
 				}
 			} else {
 				return null;
@@ -799,7 +812,7 @@ function dataHeredocUse(commands: readonly string[][], receiverIndex: number, wr
 	if (!DATA_EXTENSIONS.has(extension)) {
 		if (matchingKind === null || executorKinds.some((kind) => kind !== "echo" && kind !== matchingKind)) return null;
 	}
-	return { language };
+	return { language, scriptLanguage };
 }
 
 function simpleCommandList(tokens: readonly string[]): string[][] | null {
@@ -903,6 +916,14 @@ function staticPath(token: string | undefined): string | null {
 
 function samePath(left: string | null, right: string): boolean {
 	return left !== null && basename(left).toLowerCase() === basename(right).toLowerCase();
+}
+
+function sameFile(script: string, written: string): boolean {
+	const left = script.toLowerCase();
+	const right = written.toLowerCase();
+	return left === right
+		|| (isAbsolute(left) && !isAbsolute(right) && left.endsWith(`/${right}`))
+		|| (isAbsolute(right) && !isAbsolute(left) && right.endsWith(`/${left}`));
 }
 
 function mentionsPath(token: string, writtenFile: string): boolean {

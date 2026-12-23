@@ -44,7 +44,7 @@ import { NestedVerdicts, checkReadings } from "../comments";
 import { hasBraceList, hasGlobMagic, hasShellVariable } from "./glob";
 import { lineMayExpandQuotedTilde } from "./quoted-tilde";
 import { hasUncertainOperators, hasShellVariable as hasTokenShellVariable, isAttachedValue, isEscapedOrQuotedOperator, isExpandableToken, isGluedToPrevious, isShellOperator, joinedWord, resetExpandableTokens, sliceTokens, startsWithQuotedTilde } from "../tokenizer";
-import { classifyProgramOperands, extractProgramLiterals, isClassifiedToolCommand, interpreterLanguage, RUNS_CD, type ProgramLanguage } from "./program-operands";
+import { classifyProgramOperands, extractProgramLiterals, isClassifiedToolCommand, interpreterLanguage, joinedProgramOutsideRoot, RUNS_CD, type ProgramLanguage } from "./program-operands";
 import { collectSqlInlineInputs, isLaunchedSqlClient } from "./data-store";
 import { NETWORK_GUARD_CLIENTS } from "./network-guard";
 import { collectWrittenOperands } from "./write-operands";
@@ -1903,7 +1903,16 @@ function checkCommandTokens(
 
 		const language = programIndices.get(i);
 		if (language !== undefined && !expands) {
-			const literals = extractProgramLiterals(programText(token), language);
+			const program = programText(token);
+			if (language === "js" || language === "python") {
+				const root = joinedProgramOutsideRoot(program, language);
+				if (root !== null) return block(`inline program joins ${root} to a path outside the working directory`);
+				if (!isGluedToPrevious(tokens, i) && isGluedToPrevious(tokens, i + 1)) {
+					const wholeRoot = joinedProgramOutsideRoot(programText(joinedWord(tokens, i).word), language);
+					if (wholeRoot !== null) return block(`inline program joins ${wholeRoot} to a path outside the working directory`);
+				}
+			}
+			const literals = extractProgramLiterals(program, language);
 			if (literals !== null) {
 				for (const literal of literals) {
 					const r = forEachCwd((candidate) => checkProgramLiteral(literal, candidate, boundaryCwd, depth));
@@ -2349,6 +2358,10 @@ function analyzeCommandWorkdir(command: string, cwd: string, depth: number, runs
 			return SAFE;
 		},
 		runsSubstitutions ? substitution : undefined,
+		(program, language) => {
+			const root = joinedProgramOutsideRoot(program, language);
+			return root === null ? SAFE : block(`interpreter program joins ${root} to a path outside the working directory`);
+		},
 	);
 }
 

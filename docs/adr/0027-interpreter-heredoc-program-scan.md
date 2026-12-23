@@ -177,8 +177,9 @@ flow, a function, substitution, backtick, `eval`, `source`, `.`, `exec`, alias,
 background execution, a dynamic or quote-glued path, or multiple heredocs keeps
 the previous verdict. SQL analysis is unchanged.
 
-Paths built at runtime (#105) remain out of scope. The home and parent
-conditions keep the present protection until #105 is solved.
+Direct home and parent joins in inline programs and interpreter heredocs are
+covered by [ADR 0036](0036-inline-program-outside-roots.md). Other paths built
+at runtime remain out of scope.
 
 ## Consequences
 
@@ -213,7 +214,8 @@ Known limits:
 - N9: a folder returned by any other function, as in
   `shutil.rmtree(Path(git_root()) / 'x')` or
   `Path(os.environ['VIRTUAL_ENV']) / 'x'`, is allowed. A text rule cannot tell
-  it from `Path.cwd() / 'notes.md'`. To be handled with #105.
+  it from `Path.cwd() / 'notes.md'`. The direct home and parent forms are
+  handled by [ADR 0036](0036-inline-program-outside-roots.md).
 - N10: HTML-style comments (`<!--`) in Node can hide code from the scan.
 - A literal starting with another command missing from the known list (`fd`,
   `rclone`, ...) and holding a lone `/` is read as text.
