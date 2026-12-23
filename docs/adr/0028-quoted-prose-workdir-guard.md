@@ -171,8 +171,14 @@ is removed and the path becomes real (`echo "\/etc\/hosts" | xargs cat`,
 `sh <<< "\/etc\/x.sh"`, `CMD="\/etc\/x.sh"; bash -c "$CMD"`).
 
 The workdir guard therefore reads the command a second time, without its
-comments, after removing every backslash inside a quoted span (`'...'`,
-`"..."` and `$'...'`). The reading runs only when the processed command line
+comments, removing backslashes only from the quoted spans that can reach the
+consumer (`'...'`, `"..."` and `$'...'`): the arguments of `echo` and
+`printf` (also behind the known wrappers), the here-string of a shell, `read`
+or `xargs` (including a loop body) and the value of a variable assignment.
+Every other quoted span keeps its backslashes, including patterns of `grep`,
+`rg`, `sed`, `awk`, `perl`, `jq`, `tr` and `git`, the arguments of the
+consumer itself, and the text of `bash -c` and `eval`, which is already
+analysed as a command. The reading runs only when the processed command line
 contains a text consumer at a command position: a shell (including the shell
 names accepted elsewhere, with a path or `.exe`), `xargs` or `read`, also
 behind wrappers and their options, in a loop body, after a pipe, in a function
@@ -189,8 +195,12 @@ linear in the length of the command.
   variable names other than `CMD`, `read -r`, `xargs` options, wrappers,
   loops, functions, comments, redirects, line continuations and `find -exec`.
 - `echo "a..\/..\/..\/..\/x"` stays allowed, as do escaped-slash text that
-  does not reach a consumer and consumer names used as arguments
-  (`grep xargs file; echo "\/etc\/hosts"`).
+  does not reach a consumer, consumer names used as arguments
+  (`grep xargs file; echo "\/etc\/hosts"`) and escaped patterns of other
+  commands with a consumer on the line: `find src -name '*.ts' | xargs grep -l
+  "\/api\/v1"`, `git diff --name-only | xargs grep -n "from '\.\.\/"`,
+  `cat list.txt | while read -r l; do echo "$l" | sed 's/\/$//'; done` and
+  `jq -r '.a | gsub("\/"; "-")' a.json | xargs echo`.
 - No command blocked before becomes allowed; the new reading is consulted
   only after the earlier readings allow the command.
 

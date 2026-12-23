@@ -345,7 +345,7 @@ export function neutralizeQuotedTexts(command: string, keepNewlines = false): st
 	return output + command.slice(copied);
 }
 
-export function unescapeQuotedTexts(command: string): string | null {
+export function unescapeQuotedTexts(command: string, shouldUnescape: (start: number) => boolean = () => true): string | null {
 	if (!command.includes("\\")) return command;
 	const scanner = new CommentScanner(command, false, true);
 	if (scanner.command(0, command.length, false) === FAILED) return null;
@@ -353,7 +353,8 @@ export function unescapeQuotedTexts(command: string): string | null {
 	let copied = 0;
 	for (const span of scanner.quoted) {
 		if (span.end < 0 || span.start < copied) continue;
-		output += command.slice(copied, span.start) + command.slice(span.start, span.end).replaceAll("\\", "");
+		const text = command.slice(span.start, span.end);
+		output += command.slice(copied, span.start) + (shouldUnescape(span.start) ? text.replaceAll("\\", "") : text);
 		copied = span.end;
 	}
 	return output + command.slice(copied);

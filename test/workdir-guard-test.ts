@@ -822,10 +822,16 @@ case_("echo \"\\/etc\\/hosts\" | xargs -I '{}' cat", true, "attached and separat
 case_("echo \"\\/etc\\/hosts\" | sudo -u root xargs cat", true, "wrapped xargs keeps the unescaped check");
 case_("for f in a; do read -r x; done <<< \"\\/etc\\/x.sh\"", true, "a consumer in a loop body is found");
 case_("f() { echo \"\\/etc\\/hosts\" | xargs cat; }", true, "a consumer in a function body is found");
-case_("find . -exec sh -c 'cat \"\\/etc\\/x.sh\"' \\;", true, "a shell consumer after find -exec is found");
+case_("find . -name '*.ts' -exec sh -c 'sed \"s/\\/a/\\/b/\" \"$1\"' _ {} \\;", false, "a sed pattern in find -exec shell keeps its verdict");
+case_("find . -exec sh -c 'echo \"\\/etc\\/x.sh\" | xargs cat' \\;", true, "a shell consumer after find -exec analyses its text");
 case_("echo \"\\/etc\\/hosts\" # don't use xargs\ncat", false, "a comment does not count as a consumer");
 case_("grep xargs file; echo \"\\/etc\\/hosts\"", false, "a consumer name as an argument does not count");
 case_("echo \"\\/etc\\/hosts\" | grep bash", false, "a consumer name after a pipe as an argument does not count");
+case_("find src -name '*.ts' | xargs grep -l \"\\/api\\/v1\"", false, "a grep pattern with escaped slashes keeps its verdict with xargs");
+case_("git diff --name-only | xargs grep -n \"from '\\.\\.\\/\"", false, "a grep pattern with an escaped parent path keeps its verdict with xargs");
+case_("cat list.txt | while read -r l; do echo \"$l\" | sed 's/\\/$//'; done", false, "a sed pattern with escaped slashes keeps its verdict in a read loop");
+case_("jq -r '.a | gsub(\"\\/\"; \"-\")' a.json | xargs echo", false, "a jq expression with escaped slashes keeps its verdict with xargs");
+case_("X=\"cat \\/etc\\/hosts\"; eval \"$X\"", true, "a variable run through eval stays blocked");
 case_("sed \"s/x/y/\" ../../../../../../etc/hosts", true, "double-quoted sed input outside stays blocked");
 case_("cat \"../../../../../../etc/hosts\"", true, "double-quoted path outside stays blocked");
 case_("sed \"s/x/y/w ../../../../../../etc/x\" file.txt", true, "double-quoted sed write file outside stays blocked");
