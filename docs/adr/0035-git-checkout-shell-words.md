@@ -38,7 +38,8 @@ same words for restore, prune and branch options; when the words are not
 available, the tokens decide. A trailing `--` under `xargs` or `parallel` is
 blocked only when the git command is the command that delegation runs, up to
 the first separator, newline or closing parenthesis; `xargs -I` and `xargs -J`
-replace the placeholder instead of appending paths and stay allowed.
+replace the placeholder instead of appending paths and stay allowed, except with
+the `{}` placeholder, which the workdir guard blocks as an unresolved path.
 
 `CommentScanner` in `src/comments.ts` follows the same syntax but reports
 comment and quote spans, not words, and stays unchanged. So do the other guards.
@@ -59,10 +60,10 @@ does not count. A `.` token at the start of a shell word still blocks
 - `git checkout --` with a trailing `--` is blocked when the git command is
 the one delegated by `xargs` or `parallel`, because the paths come from
 standard input; later commands in the same chain and `xargs -I` / `-J`
-replacement forms stay allowed.
+forms with a placeholder such as `%` stay allowed.
 - A comment after `--` and an empty word after `--` no longer block
   (`git checkout main -- # it's a note`, `git checkout -- ""`), also when
-another line follows the comment.
+another line follows the comment, unless a later line contains a single quote.
 - The shell syntax is now scanned in one more place, which has to stay in line
   with the tokenizer and `CommentScanner`.
 
@@ -75,11 +76,16 @@ another line follows the comment.
   (ADR 0033). A final word made only of quote characters and backslashes is
   therefore not counted, so `git checkout main '`'` stays allowed. After `--`
   an empty word and an empty backtick pair are left out, so a comment with
-  quotes after `--` no longer blocks, also when followed by another line.
+  quotes after `--` no longer blocks, also when followed by another line without
+  single quotes.
 - Artificial forms still allowed although main blocks them: `git checkout
   ${DIR:-"."}`, `git checkout "$(echo ".")"`, `git checkout $'.'`,
   `git restore --pathspec-from-file --source -W --st`, and
   `git prune --expire 2>/dev/null -n`.
+- A trailing `--` is not seen when an `xargs` or `parallel` option contains an
+  unquoted substitution (`xargs -P $(nproc) git checkout --`); with `-P 4` or
+  `-P "$(nproc)"` it is blocked. The deprecated `xargs -i% git checkout % --` is
+  blocked although it only switches branch.
 - Where the `git` word itself sits inside a substitution, the rule applies only
   to the separate analysis of that substitution (ADR 0032).
 
