@@ -53,6 +53,12 @@ const escapedOrQuotedOperators = new WeakMap<readonly string[], Set<number>>();
 
 const uncertainOperators = new WeakSet<readonly string[]>();
 
+const tokensAfterParenthesis = new WeakMap<readonly string[], Set<number>>();
+
+export function isAttachedToParenthesis(tokens: readonly string[], index: number): boolean {
+	return tokensAfterParenthesis.get(tokens)?.has(index) ?? false;
+}
+
 export function isEscapedOrQuotedOperator(tokens: readonly string[], index: number): boolean {
 	return escapedOrQuotedOperators.get(tokens)?.has(index) ?? false;
 }
@@ -90,7 +96,7 @@ export function joinedWord(tokens: readonly string[], index: number): { word: st
 export function sliceTokens(tokens: readonly string[], start: number, end?: number): string[] {
 	const result = tokens.slice(start, end);
 	const limit = end ?? tokens.length;
-	for (const map of [attachedValues, gluedTokens, escapedOrQuotedOperators]) {
+	for (const map of [attachedValues, gluedTokens, escapedOrQuotedOperators, tokensAfterParenthesis]) {
 		const source = map.get(tokens);
 		if (source !== undefined) {
 			map.set(result, new Set([...source].filter((index) => index >= start && index < limit).map((index) => index - start)));
@@ -123,6 +129,8 @@ export function tokenize(input: string): string[] {
 	gluedTokens.set(tokens, glued);
 	const escapedOrQuoted = new Set<number>();
 	escapedOrQuotedOperators.set(tokens, escapedOrQuoted);
+	const afterParenthesis = new Set<number>();
+	tokensAfterParenthesis.set(tokens, afterParenthesis);
 	let current = "";
 	let i = 0;
 	/** Whether the last pushed token ends exactly at `input[i]`. */
@@ -165,6 +173,7 @@ export function tokenize(input: string): string[] {
 		if (SHELL_OPERATORS.has(oneChar)) {
 			flush();
 			tokens.push(oneChar);
+			if (oneChar === ")" && /^\S/.test(characterAfter(i))) afterParenthesis.add(tokens.length);
 			i++;
 			adjacent = false;
 			return true;

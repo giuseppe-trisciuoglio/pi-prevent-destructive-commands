@@ -93,11 +93,21 @@ and on word boundaries, the statement classes:
 - SQL inside application code and migration tools is not inspected.
 - Shell escapes in client meta-commands (`psql -c '\! cmd'`, `sqlite3 db ".shell cmd"`)
   are not detected.
-- The pipe rule applies only when the client is the command word of its pipeline segment
-  (also behind `sudo`/`env`/prefix assignments). A client reached through another program
-  (`cat x.sql | docker exec -i db psql`, `... | kubectl exec -i pod -- psql`,
-  `... | ssh host psql`) is not covered by it; inline SQL and files on such command lines
-  are still inspected.
+- The pipe rule applies when the client is the command word of its pipeline segment
+  (also behind `sudo`/`env`/prefix assignments) and when it is the command started by a
+  known launcher that is itself the command of the segment (`docker exec` / `run`,
+  `docker compose exec` / `run`, `docker-compose exec` / `run`, `podman exec` / `run`,
+  `kubectl exec`, `ssh <host>`): the launcher's own options, operands and `--` are skipped
+  to find the started command (a quoted option value or a command substitution, with the text
+  attached to it, counts as one word: `-u $(id -u):$(id -g)`, `$(basename $PWD)_db_1`), so `cat x.sql | docker exec -i db psql`,
+  `... | kubectl exec -i pod -- psql` and `... | ssh host psql` are blocked. A client that
+  is only an argument of the started command (`docker exec -i db grep psql`), a client inside
+  a nested shell string (`docker exec db sh -c "psql"`) and launchers outside the list are
+  not covered by it; inline SQL and files on such command lines are still inspected.
+- The launcher table (`SQL_CLIENT_LAUNCHERS` in `src/config.ts`) states which options take
+  a value and which are boolean. An option it does not know is read both ways, so it can
+  block a command whose client name is only an argument. For `kubectl exec` with `--` only
+  the word after it is the command.
 - Other clients and helper binaries are not covered: `mariadb`, `mysqladmin drop`,
   `dropdb`, `pgcli`, `mongosh`.
 - Redis commands other than `FLUSHALL`/`FLUSHDB`, and Redis commands arriving on stdin,
