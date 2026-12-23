@@ -26,13 +26,17 @@ redirects and separators.
 
 The tokenizer keeps its token list and additionally records the source text and
 the start position of each token (`tokenSource`). Only the git guard reads it,
-and only to count the positional arguments of `git checkout`.
+and only to read the arguments of `git checkout`: the positional count, `--`,
+`.` and `--pathspec-from-file`, also where a redirect stands among them. The
+last three are still checked on the tokens too, so the words only add blocks to
+that check; redirect descriptors and comments are removed from those tokens.
 
 `CommentScanner` in `src/comments.ts` follows the same syntax but reports
 comment and quote spans, not words, and stays unchanged. So do the other guards.
 
 When the words cannot be told apart, the positional rule does not apply and the
-earlier checks decide: `-- <path>`, `.`, `-f` and `--pathspec-from-file`.
+tokens alone decide `--`, `.` and `--pathspec-from-file`, unfiltered, up to the
+first operator.
 
 ## Consequences
 
@@ -45,11 +49,13 @@ earlier checks decide: `-- <path>`, `.`, `-f` and `--pathspec-from-file`.
 
 ## Known limits
 
-- The positional rule is skipped when a quote or an expansion is left open, or
-  when an argument spans lines.
+- When a quote or an expansion is left open, or an argument spans lines, the
+  positional rule is skipped and a path after a redirect is not seen
+  (`git checkout -- 2>/dev/null "a<newline>b"` stays allowed).
 - One reading of a command keeps the quote characters of a removed comment
   (ADR 0033). A final word made only of quote characters and backslashes is
-  therefore not counted, so `git checkout main '`'` stays allowed.
+  therefore not counted, so `git checkout main '`'` stays allowed. After `--`
+  only an empty word or an empty backtick pair is left out.
 - Where the `git` word itself sits inside a substitution, the rule applies only
   to the separate analysis of that substitution (ADR 0032).
 
@@ -58,4 +64,6 @@ earlier checks decide: `-- <path>`, `.`, `-f` and `--pathspec-from-file`.
 `npm test` covers the forms in `test/smoke-test.ts`. A throw-away comparison
 with real bash over 4000 generated argument lists found no command blocked where
 bash passes one path, and 15 allowed where bash passes several, all ending in a
-quoted or escaped backtick.
+quoted or escaped backtick. A second one over 6000 commands with redirects
+around `--` found no command with a path that `main` blocks and this rule
+allows.

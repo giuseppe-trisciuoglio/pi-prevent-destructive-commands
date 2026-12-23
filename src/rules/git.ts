@@ -169,6 +169,7 @@ function ownArguments(rest: string[]): string[] {
 }
 
 const ONLY_QUOTE_CHARACTERS = /^[\\'"`]+$/;
+const EMPTY_REMNANT_VALUES: ReadonlySet<string> = new Set(["", "``"]);
 const BLANK_REST_OF_LINE = /[ \t\r]*(?:\n|$)/y;
 
 interface CheckoutArguments {
@@ -200,12 +201,13 @@ function checkoutArguments(tokens: string[], subIndex: number): CheckoutArgument
 		const token = tokens[k]!;
 		const raw = source.text.slice(scan.words[id]!.start, scan.words[id]!.end).replaceAll("\\\n", "");
 		if (SHELL_OPERATORS.has(token) && raw.length <= token.length + 2) break;
-		if (isCommentRemnant(source.text, scan.words[id]!)) continue;
+		const afterDashes = [...words.values()].includes("--");
+		if (isCommentRemnant(source.text, scan.words[id]!) && (!afterDashes || EMPTY_REMNANT_VALUES.has(token))) continue;
 		if (raw.includes("\n")) decided = false;
 		words.set(id, (words.get(id) ?? "") + token);
 	}
 	return {
-		tokens: own.filter((_, k) => scan.wordIndexByCharacter[source.starts[subIndex + 1 + k]!] !== -1),
+		tokens: decided ? own.filter((_, k) => scan.wordIndexByCharacter[source.starts[subIndex + 1 + k]!] !== -1) : own,
 		words: decided ? [...words.values()] : null,
 	};
 }
@@ -283,16 +285,20 @@ function takesNextAsValue(arg: string): boolean {
 	return arg.startsWith("-") && branch !== -1 && branch === arg.length - 1;
 }
 
+function namesPathsToRestore(args: string[]): boolean {
+	if (args.some((a) => longOptionMatches(a, "--pathspec-from-file"))) return true;
+	const dashes = args.indexOf("--");
+	return dashes === -1 ? args.includes(".") : dashes < args.length - 1;
+}
+
 function checkoutRestoresPaths({ tokens, words }: CheckoutArguments): boolean {
-	if (tokens.some((a) => longOptionMatches(a, "--pathspec-from-file"))) return true;
-	const dashes = tokens.indexOf("--");
-	if (dashes !== -1) return dashes < tokens.length - 1;
-	if (tokens.includes(".")) return true;
+	if (namesPathsToRestore(tokens)) return true;
 	if (words === null) return false;
+	if (namesPathsToRestore(words)) return true;
+	if (words.includes("--")) return false;
 	let positionals = 0;
 	for (let k = 0; k < words.length; k++) {
 		const arg = words[k]!;
-		if (arg === "--") return k < words.length - 1;
 		if (!arg.startsWith("-")) {
 			positionals++;
 			continue;
@@ -319,7 +325,9 @@ function checkLocalDataLoss(sub: string, args: string[], checkout: () => Checkou
 		return block("git reflog delete removes recovery references");
 	}
 	if (sub === "prune") {
-		if (args.includes("-n") || args.includes("--dry-run")) return SAFE;
+		const dashes = args.indexOf("--");
+		const options = dashes === -1 ? args : args.slice(0, dashes);
+		if (options.includes("-n") || options.includes("--dry-run")) return SAFE;
 		return block("git prune permanently deletes unreachable objects");
 	}
 	if (sub === "remote") {
