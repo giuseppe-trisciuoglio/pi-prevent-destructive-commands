@@ -184,13 +184,25 @@ not from the working directory (#161). When the written file is the script that
 runs on the same line, the literal scan now also reports the string literals of
 relative module specifiers in a JavaScript body: static `import … from`, a bare
 `import`, dynamic `import()`, `export … from` and a bare `require()` call whose
-specifier starts with `./` or `../`. The scan walks the program skipping
-strings, comments, template text and regular expressions, so specifier-shaped
-text inside them is not reported; `require` reached through another name
-(`myrequire`) or as a property (`obj.require`) is not a specifier either. A
-specifier is accepted only as a plain single- or double-quoted string without
-escapes; backtick or runtime-built specifiers keep the previous verdict, and an
-`import`/`require` shape that cannot be read with certainty relaxes nothing.
+specifier starts with `./` or `../`, and so do a spread `...require(…)` or
+`[...require(…)]`, `export default require(…)` and `export default await
+import(…)`. The scan walks the program skipping strings, comments, template
+text and regular expressions, so specifier-shaped text inside them is not
+reported; `require` reached through another name (`myrequire`), as a property
+(`obj.require`) or as a private method (`this.#import`) is not a specifier
+either. A specifier is accepted only as a plain single- or double-quoted string
+without escapes; backtick or runtime-built specifiers keep the previous
+verdict, and an `import`/`require` shape that cannot be read with certainty
+relaxes nothing. When the body gives the name `require` a meaning of its own —
+declared (`const`, `let`, `var`, `function`, `class`), assigned (`require =`,
+also as a property such as `globalThis.require = …`), a parameter
+(`(require) =>`), or bound by `import { x as require }` — the `require()`
+specifiers keep the present rule while `import` and `export` specifiers are
+unaffected. The one exception is `require = createRequire(import.meta.url)` or
+`createRequire(__filename)` with that exact single argument (spaces and a
+trailing comma allowed), also as `module.createRequire(…)`, which keeps the
+resolution; a body holding both that form and another meaning keeps the present
+rule, and in doubt the present rule stays.
 The specifiers stop being ordinary literals and are resolved from the folder of
 the written file, the resolved path still being checked against the working
 directory as a read, so `cat > tmp/work/probe.mjs <<'EOF'\nimport { launch }
@@ -260,6 +272,8 @@ Known limits:
 - A script name built at runtime (`'r' + '.sh'`) is not matched with the
   command that runs it.
 - A written file run indirectly (`Makefile`, `package.json`) is not recognised.
+- The symbolic-link rule reads the folders that exist when the command is analysed, so a written path that crosses a link with `..` (`cat > link/../real/p.mjs`) normalises the link away before the walk.
+- A link created on the same line, for example by unpacking an archive, does not exist on disk yet when the folders are examined.
 - `env '-Sbash -s' python3 <<EOF`, `alias python3=bash` and
   `x=$(node <<EOF ...); $x` run the body or its output unnoticed. Main already
   allows all three with `-`.
@@ -328,7 +342,15 @@ a written file that already is a link, a folder that does not exist yet, and
 the matching real-folder controls, each against a specifier that resolves
 outside the working directory under the present rule. They cover the literal
 checks of the specifier scan on its uncertain path and the postfix `++`/`--`
-before an import. They cover captured subshell output, written scripts run later,
+before an import. They cover the `require`-meaning rule: `const`, `let`,
+`function`, `class` and renamed-import declarations, plain and property
+assignments, a parameter arrow, `import { x as require }`, and a body holding
+both the exact `createRequire` form and another meaning, with the exact
+`import.meta.url`/`__filename` forms (spaces, trailing comma,
+`module.createRequire`) keeping the resolution, a shadowed require with a bare
+specifier and with an import specifier, a private `#import` method, and the
+spread, array-spread, `export default require` and `export default await
+import` forms. They cover captured subshell output, written scripts run later,
 descriptor duplication, `exec`, quoted operators and literals starting with a
 file command. They cover every interpreter heredoc form with options and
 wrappers, blocked literal bodies, unrelated and receiving executors, multiple

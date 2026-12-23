@@ -2400,6 +2400,43 @@ case_(writtenScriptTo("probe.mjs", "import { x } from '../outside.mjs';", "node 
 case_(heredocWrittenProbe("import { x } from './sib.mjs';\nimport helper from '../helpers/h.mjs';", "node tmp/work/probe.mjs"), false, "specifiers inside the project folder stay allowed");
 case_(`cat > tmp/work/probe.py <<'EOF'\nimport os\nos.system('rm -rf /etc')\nEOF\npython3 tmp/work/probe.py`, true, "a Python heredoc keeps the shell analysis");
 case_(`node --input-type=module <<'EOF'\nimport x from '../../../outside/s.mjs';\nconsole.log(x)\nEOF`, true, "a stdin program keeps resolving specifiers from the working directory");
+const requireBody = (head: string, specifier: string) => writtenScriptTo("tmp/work/probe.mjs", `${head}\nrequire('${specifier}');`, "node tmp/work/probe.mjs");
+for (const head of [
+	"const require = createRequire(path.resolve('package.json'));",
+	"const require = createRequire(base);",
+	"import module from 'node:module';\nconst require = module.createRequire(base);",
+	"import { createRequire as make } from 'node:module';\nconst require = make(base);",
+	"const load = (require) => {\n  return null;\n};",
+	"globalThis.require = makeRequire();",
+	"let require;\nrequire = makeRequire();",
+	"function require(p) {\n  return p;\n}",
+	"const require = createRequire(import.meta.url);\n{\nconst require = createRequire(base);",
+	"import { x as require } from './local.mjs';",
+	"class require {}",
+]) {
+	case_(requireBody(head, "../sibling/index.js"), true, `a require given its own meaning keeps the present rule: ${head.split("\n")[0]}`);
+}
+for (const head of [
+	"const require = createRequire(import.meta.url);",
+	"const require = createRequire( import.meta.url );",
+	"const require = createRequire(__filename);",
+	"const require = createRequire(__filename,);",
+	"const require = module.createRequire(import.meta.url);",
+]) {
+	case_(requireBody(head, "../tools/play.mjs"), false, `a require bound to the script itself keeps the specifier resolution: ${head}`);
+}
+case_(writtenScriptTo("tmp/work/probe.mjs", "const { a } = require('../tools/play.mjs');", "node tmp/work/probe.mjs"), false, "a plain global require call keeps the specifier resolution");
+case_(writtenScriptTo("tmp/work/probe.mjs", "const require = createRequire(path.resolve('package.json'));\nrequire('zod');", "node tmp/work/probe.mjs"), false, "a shadowed require with a bare specifier stays allowed");
+case_(writtenScriptTo("tmp/work/probe.mjs", "const require = createRequire(base);\nimport { x } from '../tools/play.mjs';", "node tmp/work/probe.mjs"), false, "a shadowed require does not affect import specifiers");
+case_(writtenScriptTo("tmp/work/probe.mjs", "this.#import('../../data.csv');", "node tmp/work/probe.mjs"), true, "a private method named like import keeps the present rule");
+for (const body of [
+	"const c = { ...require('../tools/play.mjs') };",
+	"const c = [...require('../tools/play.mjs')];",
+	"export default require('../tools/play.mjs');",
+	"export default await import('../tools/play.mjs');",
+]) {
+	case_(writtenScriptTo("tmp/work/probe.mjs", body, "node tmp/work/probe.mjs"), false, `a spread or default-export specifier resolves from the written folder: ${body.split("=").pop()!.trim()}`);
+}
 case_(writtenScriptTo("tmp/work/probe.mjs", "const p = i++ / 2;\nimport { launch } from '../../tools/play.mjs';", "node tmp/work/probe.mjs"), false, "a postfix increment before the import keeps the specifier resolution");
 case_(writtenScriptTo("tmp/work/probe.mjs", "const p = i-- / 2;\nimport { launch } from '../../tools/play.mjs';", "node tmp/work/probe.mjs"), false, "a postfix decrement before the import keeps the specifier resolution");
 case_(writtenScriptTo("tmp/work/probe.mjs", "const re = /re;\nrequire('../../../outside/u.mjs');", "node tmp/work/probe.mjs"), true, "an unreadable import shape keeps every literal checked");
