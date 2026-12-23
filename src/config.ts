@@ -351,6 +351,30 @@ export const HTTP_CLIENT_COMMANDS: ReadonlySet<string> = new Set([
 	"xhs",
 ]);
 
+export const NETWORK_GUARD_CLIENTS: ReadonlySet<string> = new Set([
+	"curl",
+	"wget",
+	"http",
+	"https",
+	"xh",
+	"xhs",
+	"ssh",
+	"scp",
+	"sftp",
+	"rsync",
+]);
+
+export interface CommandStringOptionSpec {
+	long: ReadonlySet<string>;
+	short: string;
+	shortValueLetters: string;
+}
+
+export const COMMAND_STRING_OPTIONS: ReadonlyMap<string, CommandStringOptionSpec> = new Map([
+	["flock", { long: new Set(["--command"]), short: "c", shortValueLetters: "wE" }],
+	["env", { long: new Set(["--split-string"]), short: "S", shortValueLetters: "auCP" }],
+]);
+
 /**
  * GraphQL mutation name prefixes treated as destructive when sent to the
  * GitHub GraphQL API (`deleteRef`, `deleteRepository`, `removeOutsideCollaborator`,

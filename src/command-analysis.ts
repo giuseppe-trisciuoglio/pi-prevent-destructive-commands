@@ -9,7 +9,7 @@ import { COMMAND_SEPARATORS } from "./token-segments";
 import { type CheckResult, SAFE } from "./rules/types";
 import { hasShellVariable, hasUncertainOperators, isAttachedValue, isEscapedOrQuotedOperator, isExpandableToken, isGluedToPrevious, isShellOperator, joinedWord, readStaticWord, type StaticWord, tokenize, tokenSource } from "./tokenizer";
 import { SHELL_COMMAND_KEYWORDS, isControlOperator, isRunAsCommand } from "./cwd-tracking";
-import { normalizeSystemCommandWords } from "./rules/workdir-guard";
+import { normalizeSystemCommandWords } from "./rules/command-words";
 
 export interface ProgramLiteralScan {
 	literals: readonly string[];

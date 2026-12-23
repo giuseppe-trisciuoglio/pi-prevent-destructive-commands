@@ -43,8 +43,9 @@ import {
 	SQL_CLIENT_COMMANDS,
 	VCS_DESTRUCTIVE_SUBCOMMANDS,
 	WRAPPER_COMMANDS,
+	COMMAND_STRING_OPTIONS,
 } from "./config";
-import { wordExpansionsEnd } from "./rules/args";
+import { redirectionEndAt, wordExpansionsEnd } from "./rules/args";
 import { checkAws } from "./rules/aws";
 import { checkRedisCli, checkSqlClient, checkSqlHeredocBody } from "./rules/data-store";
 import { checkDocker, checkDockerCompose } from "./rules/docker";
@@ -72,6 +73,7 @@ import { COMMAND_SEPARATORS } from "./token-segments";
 import { isExpandableToken, isShellOperator, joinedWord, sliceTokens } from "./tokenizer";
 import { classifyProgramOperands, interpreterLanguage } from "./rules/program-operands";
 import { programCalls } from "./rules/program-calls";
+import { isCommandWordBehindPrefixes } from "./rules/command-words";
 
 export type { CheckResult };
 
@@ -186,6 +188,81 @@ const nestedVerdicts = new NestedVerdicts();
 function isJsOrPython(command: string): boolean {
 	const language = interpreterLanguage(command);
 	return language === "js" || language === "python";
+}
+
+function commandStringOperands(tokens: readonly string[], index: number): string[] {
+	const spec = COMMAND_STRING_OPTIONS.get(tokens[index]!);
+	if (spec === undefined) return [];
+	const strings: string[] = [];
+	const consume = (word: string, end: number, cursor: number): number => {
+		if (word === "") return cursor;
+		strings.push(word);
+		return Math.max(end, cursor + 1);
+	};
+	const nextWord = (cursor: number): { word: string; end: number } => {
+		if (isShellOperator(tokens, cursor)) return { word: "", end: cursor };
+		const operand = joinedWord(tokens, cursor);
+		return { word: operand.word, end: operand.end };
+	};
+	let optionsEnded = false;
+	for (let j = index + 1; j < tokens.length && !isShellOperator(tokens, j);) {
+		const afterRedirect = redirectionEndAt(tokens, j);
+		if (afterRedirect !== j) {
+			j = afterRedirect;
+			continue;
+		}
+		const token = tokens[j]!;
+		if (!optionsEnded && token === "--") {
+			optionsEnded = true;
+			j++;
+			continue;
+		}
+		if (!optionsEnded && token.startsWith("--")) {
+			const equals = token.indexOf("=");
+			const option = equals > 0 ? token.slice(0, equals) : token;
+			if (spec.long.has(option)) {
+				if (equals > 0) {
+					const { word } = joinedWord(tokens, j);
+					const value = word.slice(equals + 1);
+					if (value !== "") strings.push(value);
+					j++;
+					continue;
+				}
+				const operand = nextWord(j + 1);
+				j = consume(operand.word, operand.end, j + 1);
+				continue;
+			}
+			j++;
+			continue;
+		}
+		if (!optionsEnded && token.startsWith("-") && token !== "-") {
+			const letters = token.slice(1);
+			let cursor = j + 1;
+			for (let k = 0; k < letters.length; k++) {
+				const letter = letters[k]!;
+				if (letter === spec.short) {
+					const attached = letters.slice(k + 1);
+					if (attached !== "") {
+						strings.push(attached);
+						cursor = j + 1;
+					} else {
+						const operand = nextWord(j + 1);
+						cursor = consume(operand.word, operand.end, j + 1);
+					}
+					break;
+				}
+				if (spec.shortValueLetters.includes(letter)) {
+					const attached = letters.slice(k + 1);
+					cursor = attached !== "" ? j + 1 : nextWord(j + 1).end;
+					break;
+				}
+			}
+			j = cursor;
+			continue;
+		}
+		j++;
+	}
+	return strings;
 }
 
 let suppressProgramShellRules = false;
@@ -395,7 +472,7 @@ export function checkTokens(
 			return SAFE;
 		};
 
-		if ((startsCommand || (followsShellKeyword(tokens, i) && isJsOrPython(token))) && !suppressProgramShellRules) {
+		if ((startsCommand || (followsShellKeyword(tokens, i) && isJsOrPython(token)) || (isJsOrPython(token) && isCommandWordBehindPrefixes(tokens, i))) && !suppressProgramShellRules) {
 			const operands = classifyProgramOperands(tokens, i);
 			if (operands !== null) {
 				for (const [index, language] of operands.programIndices) {
@@ -444,6 +521,13 @@ export function checkTokens(
 			);
 			if (result.dangerous) return result;
 			continue;
+		}
+
+		if (COMMAND_STRING_OPTIONS.has(token)) {
+			for (const script of commandStringOperands(tokens, i)) {
+				const result = forEachCwd((candidate) => checkCommand(script, candidate, depth + 1, boundaryCwd, options));
+				if (result.dangerous) return result;
+			}
 		}
 
 		// Wrapper commands: sudo rm, env -i rm, timeout 10 rm, …
