@@ -2008,6 +2008,7 @@ case_("sudo docker exec db psql -c '/* x */ SELECT 1'", false, "SQL block commen
 case_("docker exec db psql -c '/* x */ SELECT 1' > /tmp/out.txt", false, "SQL block comment behind docker exec with a redirect is not a glob");
 case_("for db in a b; do docker exec $db psql -c '/* x */ SELECT 1'; done", false, "SQL block comment behind docker exec in a loop is not a glob");
 case_("docker exec db psql -c \"/* x */ COPY t FROM '/etc/passwd'\"", true, "absolute path behind docker exec after a block comment stays blocked");
+case_("docker compose exec db psql -c \"COPY t FROM '/etc/passwd'\"", true, "absolute path behind docker compose exec stays blocked");
 case_("kubectl exec db -- psql -c \"/* c */ COPY t TO '/etc/x'\"", true, "absolute path behind kubectl exec after a block comment stays blocked");
 case_("docker exec db psql -c \"COPY t FROM/* c */'/etc/passwd'\"", true, "quoted absolute path glued to a block comment behind docker exec stays blocked");
 case_("podman exec db psql -c \"SELECT/* c */'/etc/passwd'\"", true, "quoted absolute path glued to a block comment behind podman exec stays blocked");
@@ -2015,6 +2016,13 @@ case_("docker exec db mysql -e \"SELECT 1 INTO OUTFILE/* c */'/etc/x'\"", true, 
 case_("docker exec db psql -c \"/* unterminated SELECT '/etc/passwd'\"", true, "unterminated block comment behind docker exec is not stripped");
 case_("docker exec db sqlite3 app.db '/* c */ .read /etc/x.sql'", true, "sqlite3 dot directive behind docker exec keeps the markers");
 case_("docker exec db psql -c \"/* $(cat /etc/passwd) */ SELECT 1\"", true, "expansion in SQL behind docker exec keeps the generic analysis");
+case_("ssh localhost psql -c '/* x */ SELECT 1'", true, "ssh hands the client a string, so the block comment keeps the generic analysis");
+case_("ssh localhost psql -c 'SELECT 1; rm -rf /* x */'", true, "ssh keeps the shell structure of the SQL string visible");
+case_("ssh -p 2222 localhost psql -c '/* x */ SELECT 1'", true, "ssh with its own options keeps the generic analysis");
+case_("ssh host docker exec db psql -c '/* x */ SELECT 1'", true, "docker exec after ssh keeps the generic analysis");
+case_("sudo ssh localhost docker exec db psql -c '/* x */ SELECT 1'", false, "verdict of main kept behind sudo and ssh");
+case_("timeout 10 ssh localhost psql -c '/* x */ SELECT 1'", false, "verdict of main kept behind timeout and ssh");
+case_("docker exec db ssh host psql -c '/* x */ SELECT 1'", true, "ssh between docker exec and the client keeps the generic analysis");
 
 case_("echo \"done / see notes\"", false, "prose operand of echo is data");
 case_("printf \"%s\\n\" \"done / see notes\"", false, "prose operand of printf is data");

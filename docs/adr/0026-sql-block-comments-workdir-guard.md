@@ -73,8 +73,9 @@ a `/*` differently from the guard, which hid executed SQL from the scan.
   `psql -c "/* c */ COPY t TO '/etc/x'"`,
   `psql -c "COPY t FROM/* c */'/etc/passwd'"` and
   `sqlite3 app.db ".read /etc/x.sql"`, also behind the container commands
-  (`docker exec db psql -c "COPY t FROM/* c */'/etc/passwd'" is blocked).
-- `psql -c "/* x */ DROP TABLE t"` stays blocked by the data-store guard.
+  (`docker exec db psql -c "COPY t FROM/* c */'/etc/passwd'"` is blocked).
+- `psql -c "/* x */ DROP TABLE t"` stays blocked by the data-store guard, also
+  behind these commands.
 - SQL files and heredocs are unchanged: their content is not path-scanned.
 
 ### Accepted cost
@@ -88,6 +89,10 @@ SQL that runs a shell on the server with a closed `/* */` in the command is
 allowed: `sys_exec`, untrusted procedural languages, or `PROGRAM` supplied by a
 psql variable. It can only be written on purpose and needs high privileges, and
 equivalent forms that build the path are allowed without this change.
+
+`ssh` joins its arguments into one string that the remote shell reads again, so
+a client behind `ssh` — directly, behind `sudo` or `timeout`, or with
+`docker exec` after it — keeps the generic analysis, like on `main`.
 
 Clients started through a nested shell string (`docker exec db sh -c "psql …"`)
 keep the generic analysis, and so does a client started by a launcher outside

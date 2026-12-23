@@ -394,43 +394,63 @@ function recordLaunchedCommand(
 	tokens: readonly string[],
 	command: number,
 	launcher: number,
+	parent: number,
 	launched: Map<number, number>,
+	parents: Map<number, number>,
 	depth: number,
 ): void {
 	launched.set(command, launcher);
+	parents.set(command, parent);
 	if (depth >= MAX_LAUNCHER_DEPTH) return;
 	const specs = launcherSpecs(tokens[command]!);
 	if (specs.length === 0) return;
 	const words = launcherWords(tokens, command + 1);
 	for (const spec of specs) {
 		for (const nested of startedCommands(words, spec)) {
-			recordLaunchedCommand(tokens, nested, launcher, launched, depth + 1);
+			recordLaunchedCommand(tokens, nested, launcher, command, launched, parents, depth + 1);
 		}
 	}
 }
 
 const launchedCommands = new WeakMap<readonly string[], ReadonlyMap<number, number>>();
+const launcherParents = new WeakMap<readonly string[], ReadonlyMap<number, number>>();
 
-function findLaunchedCommands(tokens: readonly string[]): ReadonlyMap<number, number> {
-	const cached = launchedCommands.get(tokens);
-	if (cached !== undefined) return cached;
+function collectLaunchers(tokens: readonly string[]): { launched: ReadonlyMap<number, number>; parents: ReadonlyMap<number, number> } {
+	const cachedLaunched = launchedCommands.get(tokens);
+	if (cachedLaunched !== undefined) return { launched: cachedLaunched, parents: launcherParents.get(tokens)! };
 	const launched = new Map<number, number>();
+	const parents = new Map<number, number>();
 	for (let k = 0; k < tokens.length; k++) {
 		const specs = SQL_CLIENT_LAUNCHERS.get(tokens[k]!);
 		if (specs === undefined || !isCommandPosition(tokens, k)) continue;
 		const words = launcherWords(tokens, k + 1);
 		for (const spec of specs) {
 			for (const command of startedCommands(words, spec)) {
-				recordLaunchedCommand(tokens, command, k, launched, 0);
+				recordLaunchedCommand(tokens, command, k, k, launched, parents, 0);
 			}
 		}
 	}
 	launchedCommands.set(tokens, launched);
-	return launched;
+	launcherParents.set(tokens, parents);
+	return { launched, parents };
 }
 
+function findLaunchedCommands(tokens: readonly string[]): ReadonlyMap<number, number> {
+	return collectLaunchers(tokens).launched;
+}
+
+const STRING_SHELL_LAUNCHERS: ReadonlySet<string> = new Set(["ssh"]);
+
 export function isLaunchedSqlClient(tokens: readonly string[], i: number): boolean {
-	return findLaunchedCommands(tokens).has(i);
+	const { launched, parents } = collectLaunchers(tokens);
+	if (!launched.has(i)) return false;
+	let j = i;
+	for (;;) {
+		const p = parents.get(j);
+		if (p === undefined) return true;
+		if (STRING_SHELL_LAUNCHERS.has(tokens[p]!)) return false;
+		j = p;
+	}
 }
 
 export interface SqlInlineInput {
