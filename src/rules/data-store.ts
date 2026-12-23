@@ -15,7 +15,7 @@ import {
 	type SqlClientSpec,
 } from "../config";
 import { isCommandPosition, isRunAsCommand } from "../cwd-tracking";
-import { isGluedToPrevious, isShellOperator } from "../tokenizer";
+import { isAttachedToParenthesis, isGluedToPrevious, isShellOperator } from "../tokenizer";
 import { isUnresolvable, readPayloadFile, segmentEnd } from "./remote-api";
 import { type CheckResult, SAFE, block } from "./types";
 
@@ -265,6 +265,7 @@ function launcherWords(tokens: readonly string[], start: number): LauncherWord[]
 			if (word.text.endsWith("$") && tokens[j] === "(") {
 				j = closingParenthesis(tokens, j) + 1;
 				word.text += "()";
+				if (j < tokens.length && isAttachedToParenthesis(tokens, j) && !isShellOperator(tokens, j)) word.text += tokens[j++];
 			} else if (hasOpenBacktick(word.text) || isGluedToPrevious(tokens, j)) {
 				word.text += tokens[j++];
 			} else {

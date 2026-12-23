@@ -726,7 +726,7 @@ const COMPOSE_GLOBAL_FLAGS = "--compatibility --dry-run --all-resources";
 const EXEC_VALUES = "-u --user -e --env -w --workdir --env-file --detach-keys";
 const EXEC_FLAGS = "-i --interactive -t --tty -d --detach --privileged";
 const RUN_VALUES =
-	"-a --attach -c --cpu-shares -e --env -h --hostname -l --label -m --memory -p --publish -u --user -v --volume -w --workdir --name --network --net --network-alias --env-file --label-file --entrypoint --mount --tmpfs --platform --pull --restart --cpus --shm-size --ulimit --add-host --dns --ip --expose --link --device --gpus --ipc --pid --uts --userns --cgroupns --group-add --cap-add --cap-drop --security-opt --sysctl --log-driver --log-opt --runtime --isolation --volumes-from --cidfile --stop-signal --stop-timeout --health-cmd --detach-keys";
+	"-a --attach -c --cpu-shares -e --env -h --hostname -l --label -m --memory --memory-swap --pids-limit --cpuset-cpus --health-interval --dns-search --annotation -p --publish -u --user -v --volume -w --workdir --name --network --net --network-alias --env-file --label-file --entrypoint --mount --tmpfs --platform --pull --restart --cpus --shm-size --ulimit --add-host --dns --ip --expose --link --device --gpus --ipc --pid --uts --userns --cgroupns --group-add --cap-add --cap-drop --security-opt --sysctl --log-driver --log-opt --runtime --isolation --volumes-from --cidfile --stop-signal --stop-timeout --health-cmd --detach-keys";
 const RUN_FLAGS =
 	"-i --interactive -t --tty -d --detach --rm -P --publish-all -q --quiet --init --privileged --read-only --sig-proxy --no-healthcheck --oom-kill-disable";
 const COMPOSE_EXEC_VALUES = "-e --env -u --user -w --workdir --index";
@@ -781,7 +781,7 @@ export const SQL_CLIENT_LAUNCHERS: ReadonlyMap<string, readonly SqlClientLaunche
 		"podman",
 		[
 			containerLauncher(["exec"], [PODMAN_GLOBAL_VALUES, EXEC_VALUES], [PODMAN_GLOBAL_FLAGS, EXEC_FLAGS]),
-			containerLauncher(["run"], [PODMAN_GLOBAL_VALUES, RUN_VALUES], [PODMAN_GLOBAL_FLAGS, RUN_FLAGS]),
+			containerLauncher(["run"], [PODMAN_GLOBAL_VALUES, RUN_VALUES, "--pod"], [PODMAN_GLOBAL_FLAGS, RUN_FLAGS]),
 		],
 	],
 	[

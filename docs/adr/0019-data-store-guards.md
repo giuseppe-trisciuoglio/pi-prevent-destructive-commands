@@ -98,8 +98,8 @@ and on word boundaries, the statement classes:
   known launcher that is itself the command of the segment (`docker exec` / `run`,
   `docker compose exec` / `run`, `docker-compose exec` / `run`, `podman exec` / `run`,
   `kubectl exec`, `ssh <host>`): the launcher's own options, operands and `--` are skipped
-  to find the started command (quoted option values and command substitutions count as one
-  word), so `cat x.sql | docker exec -i db psql`,
+  to find the started command (a quoted option value or a command substitution, with the text
+  attached to it, counts as one word: `-u $(id -u):$(id -g)`, `$(basename $PWD)_db_1`), so `cat x.sql | docker exec -i db psql`,
   `... | kubectl exec -i pod -- psql` and `... | ssh host psql` are blocked. A client that
   is only an argument of the started command (`docker exec -i db grep psql`), a client inside
   a nested shell string (`docker exec db sh -c "psql"`) and launchers outside the list are

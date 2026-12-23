@@ -206,6 +206,12 @@ EOF`,
 	"cat dump.sql | docker exec -iu postgres db psql",
 	"cat dump.sql | docker exec -i -- db psql",
 	"cat dump.sql | docker exec --unknown-option value db psql",
+	"cat d | docker exec -i -u $(id -u):$(id -g) db psql",
+	"cat d | docker run -i --rm -u $(id -u):$(id -g) postgres psql",
+	"cat d | docker run -i --rm -v $(pwd):/w postgres psql",
+	"cat d | docker exec -i $(basename $PWD)_db_1 psql",
+	'cat d | docker exec -i $(basename $PWD)"_db_1" psql',
+	"cat d | docker exec -i $(docker compose ps -q db) \\\n  psql",
 ];
 for (const command of sqlBlocked) check(`blocks: ${JSON.stringify(command)}`, blocked(command), true);
 
@@ -264,6 +270,17 @@ const sqlAllowed = [
 	"cat my.cnf | docker run -i --rm --name tmp mysql cat",
 	"cat my.cnf | kubectl exec -i -n prod mysql -- cat",
 	"cat my.cnf | kubectl exec -i mysql-0 -c mysql -- cat",
+	"cat f | docker run -i --rm -u $(id -u):$(id -g) mysql cat",
+	"cat f | docker exec -i -u $(id -u):$(id -g) mysql cat",
+	"cat f | docker compose exec -T -u $(id -u):$(id -g) mysql cat",
+	"cat f | docker run -i --rm -v $(pwd):/w mysql cat",
+	"cat f | docker run --rm -i --memory-swap 1g mysql cat",
+	"cat f | podman run --rm -i --pod web mysql cat",
+	"cat f | docker run --rm -i --pids-limit 100 mysql cat",
+	"cat f | docker run --rm -i --cpuset-cpus 0 mysql cat",
+	"cat f | docker run --rm -i --health-interval 5s mysql cat",
+	"cat f | docker run --rm -i --dns-search corp mysql cat",
+	"cat f | docker run --rm -i --annotation a mysql cat",
 	`psql <<EOF
 SELECT 1;
 EOF`,
