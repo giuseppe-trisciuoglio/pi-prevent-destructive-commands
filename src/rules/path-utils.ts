@@ -47,7 +47,7 @@ const SYSTEM_TEMP_ROOTS: readonly string[] = [...SYSTEM_TEMP_ROOT_SET];
 
 const NULL_DEVICE_PATH = "/dev/null";
 
-function isNullDevice(resolvedPath: string): boolean {
+export function isNullDevice(resolvedPath: string): boolean {
 	return resolvedPath === NULL_DEVICE_PATH;
 }
 

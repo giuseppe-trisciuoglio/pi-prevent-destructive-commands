@@ -16,6 +16,7 @@ import {
 	FIND_EXEC_FLAGS,
 	HEREDOC_EXECUTOR_COMMANDS,
 	MAX_NESTING_DEPTH,
+	NULL_DEVICE_READ_COMMANDS,
 	PATH_SENSITIVE_COMMANDS,
 	POWER_COMMANDS,
 	SQL_CLIENT_COMMANDS,
@@ -46,6 +47,7 @@ import { isAbsolute } from "node:path";
 import { COMMAND_SEPARATORS } from "../token-segments";
 import {
 	checkBraceExpansions,
+	isNullDevice,
 	isOutsideCwd,
 	isSkillPath,
 	isSystemTempRoot,
@@ -1672,6 +1674,17 @@ function checkCommandTokens(
 			forEachCwd((candidate) =>
 				checkCommandPath(expandLiteralAssignments(p, literalAssignments), candidate, boundaryCwd, access),
 			);
+		const checkOperandPath = (p: string, access: WorkdirAccess, index: number): CheckResult => {
+			const resolvesToNull = access === "read" && cwds.every((candidate) => {
+				const resolved = resolvePath(p, candidate);
+				return resolved !== null && isNullDevice(resolved);
+			});
+			if (resolvesToNull) {
+				const head = commandHeadAt(tokens, index, xargsDelegate);
+				if (head !== null && NULL_DEVICE_READ_COMMANDS.has(head.word)) return SAFE;
+			}
+			return checkPath(p, access);
+		};
 		const checkNested = (command: string, runsSubstitutions = true): CheckResult =>
 			forEachCwd((candidate) => checkCommandWorkdir(command, candidate, depth + 1, runsSubstitutions));
 
@@ -1798,7 +1811,8 @@ function checkCommandTokens(
 			// `VAR="/etc/x"` is left to the fragment checks: its value is a path of its own.
 			const isAssignment = /^[A-Za-z_][A-Za-z0-9_]*\+?=/.test(word);
 			if (!skipped && !isAssignment && !/\s/.test(word) && !word.includes("://") && looksLikePath(word)) {
-				const r = checkPath(word, redirectTargets.has(i) ? "redirect" : written ? "write" : "read");
+				const access = redirectTargets.has(i) ? "redirect" : written ? "write" : "read";
+				const r = checkOperandPath(word, access, i);
 				if (r.dangerous) return r;
 				// The fragments are not paths of their own: `sr'c'/a.ts` does not name `/a.ts`.
 				for (let k = i; k < end; k++) checkedAsWord.add(k);
@@ -2100,7 +2114,7 @@ function checkCommandTokens(
 				: writeTargets.has(i)
 					? "write"
 					: "read";
-			const r = checkPath(pathToken, access);
+			const r = checkOperandPath(pathToken, access, i);
 			if (r.dangerous) return r;
 			continue;
 		}

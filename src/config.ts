@@ -55,6 +55,18 @@ export const FILE_READING_COMMANDS: ReadonlySet<string> = new Set([
 	"rev",
 ]);
 
+export const NULL_DEVICE_READ_COMMANDS: ReadonlySet<string> = new Set([
+	"grep",
+	"egrep",
+	"fgrep",
+	"cat",
+	"diff",
+	"cmp",
+	"wc",
+	"head",
+	"tail",
+]);
+
 /**
  * File name patterns considered sensitive. Matching is case-insensitive
  * and checks both `includes` and `endsWith`, as in the original Claude plugin.
