@@ -49,28 +49,31 @@ A body is simple when all of these hold:
   not disable it.
 - A command in the same pipeline after the interpreter that cannot run its
   stdin as code does not disable the scan (#147):
-  `python3 -m json.tool` with its own options (`--sort-keys`, `--compact`,
-  `--json-lines`, `--no-ensure-ascii`, `--no-infer-ascii`, `--tab`, `--indent`;
-  interpreter flags such as `-B` and `-u`, attached `-mjson.tool`), and no
-  other interpreter form: any other `-m` module (`python3 -m pdb`,
-  `python3 -m timeit`), `-c` (`python3 -c 'exec(input())'`), `node -e`, a
-  script operand (`python3 run.py`, `node run.js`, `python3 /dev/stdin`) and
-  `-i` keep the previous verdict, because a program in the arguments does not
-  mean the input is not run. A `sed` filter keeps the scan when its statically
-  known script parses and touches no file (`sed -n 1,5p`, `sed 's/1/2/'`); the
-  `e` command, the `s///e` flag, `-f` and a script with `w`, `r` or a write
-  target keep the previous verdict. An `awk` filter keeps the scan only with a
-  static inline program that has no `system`, no `getline`, no pipes, no
-  output redirections and no `@` directives (a `>` is read as a redirection
-  without parsing, so comparisons keep the previous verdict too;
-  `awk '{system($0)}'`,
-  `awk '{print | "sh"}'`, `awk '{while (getline) print}'` and `awk -f
-  prog.awk` keep the previous verdict). `jq` keeps the scan with its filter
-  operand, or when the filter cannot be told statically, whenever none of its
-  operands names an executor command. A shell, an interpreter reading the pipe
-  as a program (`python3`, `python3 -`, `node -`), `xargs` and `tee` followed
-  by an execution keep the previous verdict, as do `sed`, `awk` or `jq` stages
-  whose other operands name an executor (`jq --args .`, `sed 's/1/2/' bash`).
+  - `python3 -m json.tool` with its own options (`--sort-keys`, `--compact`,
+    `--json-lines`, `--no-ensure-ascii`, `--no-infer-ascii`, `--tab`,
+    `--indent N`, `--indent=N`, `--no-indent`; interpreter flags such as `-B`
+    and `-u`, attached `-mjson.tool`). Any other `-m` module (`python3 -m pdb`),
+    `-c`, `node -e`, a script operand (`python3 run.py`,
+    `python3 /dev/stdin`) and `-i` keep the previous verdict, because a program
+    in the arguments does not mean the input is not run.
+  - `sed` whose script touches no file, with the script as operand or with
+    `-e`, `--expression` and the valueless options (`-n`, `-E`, `-r`, `-s`,
+    `-u`, `-z`, `--quiet`, ...). The `e` command, the `s///e` flag, `-f`, `-i`,
+    `w`, `r` and any other option keep the previous verdict.
+  - `awk` with an inline program and only the options `-F`, `-v`,
+    `--field-separator` and `--assign`. Every other option keeps the previous
+    verdict, because `-f`, `-E`, `-i`, `-l`, `-D` and the like load or run other
+    code. The program must have no `system`, no `getline`, no pipes, no output
+    redirections and no `@` directives.
+  - `jq` with its filter operand, or, when the filter cannot be told
+    statically, when none of its operands names an executor command.
+- A `sed` script and an `awk` program are read as the whole shell word, joined
+  quoted parts included (`sed 's/a/b/'e` is `s/a/b/e`). A word that depends on
+  an expansion, a glob or ANSI-C quoting keeps the previous verdict, as does an
+  unquoted expansion anywhere else among the arguments, which could add
+  options.
+- An `awk` program is not taken as a file name by the next condition, so
+  `awk '{ print $1 }'` is allowed with `print(...)` in the body.
 - No later shell, interpreter or path command names a file that the program
   text mentions (`bash r.sh`, `./r.sh`, `source r.sh`, `bash < r.sh`), and no
   later shell runs a variable or glob path.
@@ -191,6 +194,21 @@ Known limits:
 - Another shell script can read the data file as code. Main already allows an
   equivalent form for every limit in this list.
 
+Data filters that keep the previous verdict although they are harmless (#147):
+
+- `awk` programs holding `>` or `|`, also as a comparison, an OR or a regular
+  expression (`NR>1`, `$1=="a" || $2=="b"`, `/foo|bar/`).
+- `awk -e`, `awk -F"$sep"` with the separator attached to a variable, and `awk`
+  or `sed` run by path (`/usr/bin/awk`).
+- The value of `awk -v` or `--assign` is still matched as a file name, so
+  `awk -v x=1` is blocked when the body holds `x` or `1`.
+- `sed --regexp-extended` and other long options not listed above, and the `a`,
+  `i` and `c` commands (`sed '1i header'`).
+- `jq` options that take two values (`--arg name value`, `--argjson`,
+  `--slurpfile`, `--rawfile`) before the filter `.`.
+- An unquoted expansion among the arguments (`sed -n 1p $FILE`).
+- `|& jq .` and `<<-'EOF' | jq .`.
+
 A Python or Node body with `-c`, `-e`, `-m` or a script operand keeps the shell
 analysis for its stdin data. The existing `python3 <<'PY'` body
 `rm /etc/passwd` is now allowed because it is not valid Python and runs
@@ -218,5 +236,6 @@ script that writes a file, the `s///e` flag, `awk` programs with `system`,
 pipes, `getline`, redirections and `@` directives, `-c`, `node -e`, interpreter
 script operands, `python3 -m pdb` and other `-m` modules, `-i`,
 `python3 /dev/stdin`, `node /dev/stdin`, unknown and value-taking `json.tool`
-options, while `jq -f prog.jq` keeps its already allowed verdict. The full `npm test` and `npm run typecheck` verify that existing
+options, `awk` options that load code, scripts made of joined or dynamic parts,
+and the ordinary `sed`, `awk`, `jq` and `json.tool` spellings, while `jq -f prog.jq` keeps its already allowed verdict. The full `npm test` and `npm run typecheck` verify that existing
 allowed commands retain their verdict.

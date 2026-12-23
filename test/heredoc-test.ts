@@ -940,6 +940,91 @@ for (const [guard, run] of guards) {
 		check(`${guard}: division after a ${filter} pipe is not an outside path`, result.dangerous, false);
 	}
 }
+const loadingAwkStages = [
+	"awk -i lib.awk '{print}'",
+	"awk -ilib.awk '{print}'",
+	"awk --include lib.awk '{print}'",
+	"awk --include=lib.awk '{print}'",
+	"sudo awk -i lib.awk '{print}'",
+	"awk -l ext '{print}'",
+	"awk -lext '{print}'",
+	"awk --load ext '{print}'",
+	"awk --load=ext '{print}'",
+	"awk -e '{print}' -i lib.awk",
+	"awk -e '{print}' -f prog.awk",
+	"awk -D '{print}'",
+	"awk --debug '{print}'",
+	"awk -f prog.awk",
+	"awk -E prog.awk",
+	"awk '{print}' -i lib.awk",
+	"awk -F, -i lib.awk '{print}'",
+	"awk -'i' lib.awk '{print}'",
+	"awk $OPTS '{print}'",
+	"awk -v n=$N '{print n}'",
+	"awk -F'|' -i lib.awk '{print}'",
+	"awk -F'|' '{system($0)}'",
+	"awk -F'|' '{print}' | sh",
+];
+const joinedScriptStages = [
+	"sed 's/a/b/'e",
+	"sed 's/a/b/'\"e\"",
+	'sed "s/a/b/"e',
+	"sed p';e'",
+	"sed -ne 's/a/b/'e",
+	"sed --expression 's/a/b/'e",
+	"sed --expression='s/a/b/'e",
+	"awk '{sys'tem'($0)}'",
+	"awk '{sys''tem($0)}'",
+	"awk '{print}'\"$X\"",
+	"awk '{print $'\"$N\"'}'",
+	'sed -n 1,5p"$X"',
+	"sed $'s/a/b/\\x65'",
+	"sed -n 1p $X",
+];
+const dataFilterStages = [
+	"sed -e 's/a/b/'",
+	"sed -n -e 1,5p",
+	"sed -E -e 's/a/b/'",
+	"sed -e 1d -e 3d",
+	"sed -ne 1,5p",
+	"sed -es/a/b/",
+	"sed --quiet 1,5p",
+	"sed --expression='s/a/b/'",
+	"sed 's/a/'\"b\"'/'",
+	'sed -n 1,5p "$F"',
+	"awk '{ print $1 }'",
+	"awk '{ print }'",
+	"awk 'END { print NR }'",
+	"awk '{ sum += $1 } END { print sum }'",
+	"awk '{print $2; print $3}'",
+	"awk '{print $1}'",
+	"awk 'NR==1'",
+	"awk -F, '{ print $1 }'",
+	"awk -F'|' '{print $2}'",
+	"awk -F '|' '{ print $2 }'",
+	"awk -vx=1 '{ print x }'",
+	"awk --field-separator=, '{ print $1 }'",
+	"jq -cr .",
+	"jq -Sc .",
+	"jq -c .",
+	"jq -cr .a",
+	"jq -R .",
+	"python3 -m json.tool --indent=2",
+	"python3 -m json.tool --no-indent",
+];
+const stageVerdicts = [
+	{ stages: loadingAwkStages, blocked: true },
+	{ stages: joinedScriptStages, blocked: true },
+	{ stages: dataFilterStages, blocked: false },
+];
+for (const { stages, blocked } of stageVerdicts) {
+	for (const stage of stages) {
+		for (const body of ["print(1 / 2)", "rm -rf /etc"]) {
+			const command = `python3 <<'EOF' | ${stage}\n${body}\nEOF`;
+			check(`${body} into ${stage} ${blocked ? "stays blocked" : "is allowed"}`, guards.some(([, run]) => run(command).dangerous), blocked);
+		}
+	}
+}
 const hintCases: { note: string; command: string; plain: string }[] = [
 	{ note: "$(...)", command: "cat > a.md <<EOF\n$(rm -rf /etc)\nEOF", plain: "rm -rf /etc" },
 	{ note: "Markdown backtick", command: "cat > a.md <<EOF\nRun `rm -rf /etc` to reset.\nEOF", plain: "rm -rf /etc" },
