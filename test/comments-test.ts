@@ -2,7 +2,7 @@ import { checkCommand } from "../src/checker";
 import { neutralizeQuotedTexts, removeCertainComments, removeComments } from "../src/comments";
 import { checkCommandWorkdir } from "../src/rules/workdir-guard";
 import type { CheckResult } from "../src/rules/types";
-import { type CheckCase, check, finishTest, isBlocked, runCheckCases } from "./helpers";
+import { type CheckCase, check, finishTest, hasLinearScaling, isBlocked, runCheckCases } from "./helpers";
 
 const CWD = "/home/user/projects/demo";
 
@@ -220,11 +220,29 @@ for (const [name, open, close] of [
 	["quoted substitutions", 'echo "$( # c\n', ')"'],
 	["unquoted substitutions", "echo $( # c\n", ")"],
 ] as const) {
-	const nested = `${open.repeat(9)}ls${close.repeat(9)}`;
-	const started = Date.now();
-	either(nested);
-	check(`nested ${name} are analysed quickly`, Date.now() - started < 5000, true);
+	const analysedDepths = new Set<number>();
+	let dangerous = false;
+	const linear = hasLinearScaling((depth) => {
+		for (let repetition = 0; repetition < 20; repetition++) {
+			analysedDepths.add(depth);
+			dangerous ||= either(`${open.repeat(depth)}ls${close.repeat(depth)}`).dangerous;
+		}
+	}, 2, 5);
+	check(`nested ${name} at depths 2 and 5 are analysed and allowed`, analysedDepths.size === 2 && !dangerous, true);
+	check(`nested ${name} scale linearly`, linear, true);
 }
+
+check(
+	"timing helper rejects quadratic work",
+	hasLinearScaling((size) => {
+		let total = 0;
+		for (let i = 0; i < size; i++) {
+			for (let j = 0; j < size; j++) total += i * j;
+		}
+		if (total === -1) throw new Error("unreachable");
+	}, 500, 4_000),
+	false,
+);
 
 const certain: [string, string, string][] = [
 	["a heredoc redirect of a comment is kept", "# see <<EOF here\nls", "<<EOF\nls"],
