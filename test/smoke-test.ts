@@ -28,6 +28,22 @@ const cases: CheckCase[] = [
 	{ command: "git tag -d v1.0", expectBlocked: true },
 	{ command: "git checkout -f .", expectBlocked: true },
 	{ command: "git checkout -qf main", expectBlocked: true },
+	{ command: "git checkout main; rm -f ./tmp.txt", expectBlocked: false },
+	{ command: "git checkout main && rm -f a.txt", expectBlocked: false },
+	{ command: "git checkout main && npm test -- -f", expectBlocked: false },
+	{ command: "git checkout main\nrm -f a.txt", expectBlocked: false },
+	{ command: "git checkout main && git checkout -f", expectBlocked: true },
+	{ command: "git checkout 2>/dev/null -f", expectBlocked: true },
+	{ command: "git checkout ./", expectBlocked: true },
+	{ command: "git checkout ./src", expectBlocked: true },
+	{ command: "git checkout ../src", expectBlocked: true },
+	{ command: "git checkout src/", expectBlocked: true },
+	{ command: "git checkout feature/x", expectBlocked: false },
+	{ command: "git checkout -b feature/x", expectBlocked: false },
+	{ command: "git branch --color -df x", expectBlocked: true },
+	{ command: "git push origin main -f", expectBlocked: true },
+	{ command: "git diff --name-only | xargs -P $(nproc) git checkout --", expectBlocked: true },
+	{ command: "git checkout main -- # it's a note\necho 'done'", expectBlocked: false },
 	{ command: "git diff --name-only | xargs git checkout --", expectBlocked: true },
 	{ command: "git diff --name-only | xargs git checkout -- && npm test", expectBlocked: true },
 	{ command: "git rebase main", expectBlocked: true },
@@ -1159,6 +1175,7 @@ check("guards off → git push --dele blocked", isBlocked("git push --dele origi
 check("guards off → git push --dry-run origin main allowed", isBlocked("git push --dry-run origin main", CWD, false), false);
 check("guards off → git push origin main && npm version --f allowed", isBlocked("git push origin main && npm version --f", CWD, false), false);
 check("guards off → git push origin main; rg --de foo allowed", isBlocked("git push origin main; rg --de foo", CWD, false), false);
+check("guards off → git push origin main && rm -f a.txt allowed", isBlocked("git push origin main && rm -f a.txt", CWD, false), false);
 check("backtick substitution restoring a path blocked", checkCommand("x=`git checkout HEAD a.ts`", CWD).dangerous, true);
 check("checkCommand allows git checkout main -- # it's a note", checkCommand("git checkout main -- # it's a note", CWD).dangerous, false);
 runCheckCases(
