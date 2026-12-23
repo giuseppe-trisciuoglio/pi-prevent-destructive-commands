@@ -51,7 +51,7 @@ import { checkGh } from "./rules/gh";
 import { checkGit } from "./rules/git";
 import { checkHttpClient } from "./rules/http-client";
 import { NETWORK_GUARD_CLIENTS, checkNetworkAccess } from "./rules/network-guard";
-import { checkDeleteRepositoryRoot, checkPathSensitive, countDeleteExpansions } from "./rules/path-sensitive";
+import { checkPathSensitive, scanDeleteExpansions } from "./rules/path-sensitive";
 import { checkCloud } from "./rules/cloud";
 import { checkRegistry } from "./rules/registry";
 import { checkVcs } from "./rules/vcs";
@@ -276,21 +276,12 @@ function checkFindDelete(
 	// option value and the real start path the implicit `.`.
 	const roots = startPaths.length === 0 || skippedLeadingDash ? [...startPaths, "."] : startPaths;
 	const namePathRestricted = hasFindNamePathTest(tokens, from);
-	const globBudget = createGlobBudget();
-	let remainingExpansions = countDeleteExpansions(roots);
 	for (const root of roots) {
-		let examined = 0;
-		const r = forEachCwd((candidate) => {
-			examined = countDeleteExpansions([root]);
-			const base = checkPathSensitive(["find", root], 0, "find -delete", candidate, boundaryCwd, false, false);
-			if (base.dangerous) return base;
-			if (namePathRestricted) return SAFE;
-			return checkDeleteRepositoryRoot("find -delete", root, candidate, boundaryCwd, globBudget, Math.max(1, remainingExpansions));
-		});
-		remainingExpansions = Math.max(0, remainingExpansions - examined);
-		if (r.dangerous) return r;
+		const base = forEachCwd((candidate) => checkPathSensitive(["find", root], 0, "find -delete", candidate, boundaryCwd, false, false));
+		if (base.dangerous) return base;
 	}
-	return SAFE;
+	if (namePathRestricted) return SAFE;
+	return forEachCwd((candidate) => scanDeleteExpansions("find -delete", roots, candidate, boundaryCwd, createGlobBudget()).result);
 }
 
 /**

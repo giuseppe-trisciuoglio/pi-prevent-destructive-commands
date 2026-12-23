@@ -253,6 +253,29 @@ export function globBudgetShare(pool: GlobBudget, remaining: number): { budget: 
 	};
 }
 
+export interface GlobScanState {
+	offset: number;
+	done: boolean;
+}
+
+export function createGlobScanState(): GlobScanState {
+	return { offset: 0, done: false };
+}
+
+export function isGlobBudgetExhausted(budget: GlobBudget): boolean {
+	return budget.directories <= 0 || budget.entries <= 0;
+}
+
+export interface GlobTargetScan {
+	target: string;
+	state: GlobScanState;
+}
+
+export interface GlobScanResult {
+	result: CheckResult;
+	remaining: GlobTargetScan[];
+}
+
 function isDirectoryEntry(path: string, followSymlink: boolean): boolean {
 	try {
 		return (followSymlink ? statSync(path) : lstatSync(path)).isDirectory();
@@ -261,35 +284,79 @@ function isDirectoryEntry(path: string, followSymlink: boolean): boolean {
 	}
 }
 
-function* matchingDirectories(
+interface GlobWalk {
+	found: string | null;
+	cutShort: boolean;
+}
+
+function matchingDirectories(
 	base: string,
 	segment: string,
 	followSymlinks: boolean,
 	budget: GlobBudget,
-): Generator<string> {
+): { paths: string[]; exhausted: boolean } {
 	if (!hasGlobMagic(segment)) {
 		const path = join(base, segment);
-		if (isDirectoryEntry(path, followSymlinks)) yield path;
-		return;
+		return { paths: isDirectoryEntry(path, followSymlinks) ? [path] : [], exhausted: false };
 	}
 	let directory: Dir;
 	try {
 		directory = opendirSync(base);
 	} catch {
-		return;
+		return { paths: [], exhausted: false };
 	}
+	const paths: string[] = [];
 	try {
 		while (budget.entries > 0) {
 			const entry = directory.readSync();
-			if (entry === null) return;
+			if (entry === null) return { paths, exhausted: false };
 			budget.entries--;
 			if (!globSegmentMatchesEntry(segment, entry.name)) continue;
 			const path = join(base, entry.name);
-			if (entry.isDirectory() || (followSymlinks && entry.isSymbolicLink() && isDirectoryEntry(path, true))) yield path;
+			if (entry.isDirectory() || (followSymlinks && entry.isSymbolicLink() && isDirectoryEntry(path, true))) paths.push(path);
 		}
+		return { paths, exhausted: directory.readSync() !== null };
 	} finally {
 		directory.closeSync();
 	}
+}
+
+function walkGlobDirectory(
+	base: string,
+	segments: readonly string[],
+	depth: number,
+	trailingSlash: boolean,
+	canContain: (directory: string) => boolean,
+	matches: (directory: string) => boolean,
+	budget: GlobBudget,
+	offset: number,
+): GlobWalk & { examined: number } {
+	const last = depth === segments.length - 1;
+	let seen = 0;
+	let examined = 0;
+	const fail = (): GlobWalk & { examined: number } => ({ found: null, cutShort: true, examined });
+	const listing = matchingDirectories(base, segments[depth]!, !last || trailingSlash, budget);
+	for (const path of listing.paths) {
+		if (!canContain(path)) continue;
+		if (budget.directories <= 0) return fail();
+		if (seen < offset) {
+			seen++;
+			continue;
+		}
+		seen++;
+		examined++;
+		budget.directories--;
+		if (last) {
+			if (matches(path)) return { found: path, cutShort: false, examined };
+			continue;
+		}
+		const inner = walkGlobDirectory(path, segments, depth + 1, trailingSlash, canContain, matches, budget, 0);
+		if (inner.found !== null) return { found: inner.found, cutShort: false, examined };
+		if (inner.cutShort) return fail();
+	}
+	if (listing.exhausted && budget.directories <= 0) return fail();
+	const exhausted = isGlobBudgetExhausted(budget) && (listing.exhausted || budget.entries <= 0);
+	return { found: null, cutShort: exhausted, examined };
 }
 
 export function findGlobDirectory(
@@ -298,6 +365,7 @@ export function findGlobDirectory(
 	canContain: (directory: string) => boolean,
 	matches: (directory: string) => boolean,
 	budget: GlobBudget,
+	state?: GlobScanState,
 ): string | null {
 	const { prefix, rest } = splitGlobPattern(expandTilde(p));
 	const resolvedPrefix = resolvePath(prefix, resolveCwd);
@@ -305,22 +373,37 @@ export function findGlobDirectory(
 	const segments = rest.split("/").filter((segment) => segment !== "" && segment !== ".");
 	if (segments.length === 0) return matches(resolvedPrefix) ? resolvedPrefix : null;
 	const trailingSlash = rest.endsWith("/");
-	const visit = (base: string, depth: number): string | null => {
-		const last = depth === segments.length - 1;
-		for (const path of matchingDirectories(base, segments[depth]!, !last || trailingSlash, budget)) {
-			if (!canContain(path)) continue;
-			if (budget.directories <= 0) return null;
-			budget.directories--;
-			if (last) {
-				if (matches(path)) return path;
-				continue;
-			}
-			const found = visit(path, depth + 1);
-			if (found !== null) return found;
-		}
+	const offset = state?.offset ?? 0;
+	if (state !== undefined && state.done) return null;
+	const first = walkGlobDirectory(resolvedPrefix, segments, 0, trailingSlash, canContain, matches, budget, offset);
+	if (first.found !== null) return first.found;
+	if (state === undefined) return null;
+	if (!first.cutShort) {
+		state.done = true;
 		return null;
-	};
-	return visit(resolvedPrefix, 0);
+	}
+	state.offset = offset + first.examined;
+	if (segments.length >= 2) {
+		for (;;) {
+			const spent = { directories: budget.directories, entries: budget.entries };
+			const from = state.offset;
+			const again = walkGlobDirectory(resolvedPrefix, segments, 0, trailingSlash, canContain, matches, budget, from);
+			if (again.found !== null) return again.found;
+			state.offset = from + again.examined;
+			if (!again.cutShort) {
+				state.done = true;
+				break;
+			}
+			if (budget.directories <= 0 || budget.entries <= 0) {
+				budget.directories = spent.directories;
+				budget.entries = spent.entries;
+				break;
+			}
+			if (budget.directories >= spent.directories && budget.entries >= spent.entries) continue;
+			break;
+		}
+	}
+	return null;
 }
 
 function checkGlobBoundary(

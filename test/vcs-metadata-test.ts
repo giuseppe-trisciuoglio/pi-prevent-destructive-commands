@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, opendirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { checkCommand } from "../src/checker";
 import { checkCommandWorkdir, checkToolInputWorkdir } from "../src/rules/workdir-guard";
@@ -326,6 +326,43 @@ for (let i = 0; i < 3000; i++) mkdirSync(join(PROJECT, "wide", `d${i}`, "x"), { 
 populateDirectories(join(LINKED, "outside"), 2);
 mkdirSync(join(LINKED, "outside", "d0", ".git"), { recursive: true });
 
+const nodeModulesCases: Array<[string, boolean]> = [];
+{
+	const makeNodeModules = (folders: number): string => {
+		const dir = makeProject();
+		mkdirSync(join(dir, ".git"), { recursive: true });
+		for (const name of ["dist", "build", "coverage", "packages/app"]) mkdirSync(join(dir, name), { recursive: true });
+		for (let i = 0; i < folders; i++) mkdirSync(join(dir, "node_modules", `pkg-${i}`), { recursive: true });
+		let last = "";
+		const handle = opendirSync(join(dir, "node_modules"));
+		for (let entry = handle.readSync(); entry !== null; entry = handle.readSync()) last = entry.name;
+		handle.closeSync();
+		mkdirSync(join(dir, "node_modules", last, ".git"), { recursive: true });
+		return dir;
+	};
+	const commands = [
+		"rm -rf node_modules/* {dist,build,coverage,.cache}",
+		"rm -rf node_modules/* {dist,build,coverage,.cache,.next,.turbo,out,tmp}",
+		"rm -rf node_modules/* dist/* packages/*",
+		"rm -rf node_modules/* dist/*",
+		"rm -rf dist/* node_modules/*",
+		"rm -rf {node_modules,dist,build}/*",
+		"find node_modules/* dist/* -delete",
+		"rm -rf node_modules/*",
+	];
+	for (const folders of [1000, 2500, 3900]) {
+		const dir = makeNodeModules(folders);
+		for (const command of commands) nodeModulesCases.push([command, checkCommand(command, dir, 0, dir).dangerous]);
+		rmSync(dir, { recursive: true, force: true });
+	}
+	const extra = makeProject();
+	mkdirSync(join(extra, ".git"), { recursive: true });
+	mkdirSync(join(extra, "dist"), { recursive: true });
+	mkdirSync(join(extra, "build"), { recursive: true });
+	check("empty brace alternative is not the current directory", checkCommand("rm -rf {dist,build,}", extra, 0, extra).dangerous, false);
+	check("{dist,build,} with ./ prefix is blocked as the current directory", checkCommand("rm -rf ./{dist,build,}", extra, 0, extra).dangerous, true);
+	rmSync(extra, { recursive: true, force: true });
+}
 const linkedCases: Array<[string, boolean]> = [
 	["rm -rf dist/*", false],
 	["rm -rf dist/*.js", false],
@@ -358,6 +395,10 @@ const linkedCases: Array<[string, boolean]> = [
 for (const [command, expected] of linkedCases) {
 	check(`linked fixture: ${command}`, checkCommand(command, PROJECT, 0, PROJECT).dangerous, expected);
 }
+for (const [index, [command, blocked]] of nodeModulesCases.entries()) {
+	check(`node_modules last repository ${index}: ${command}`, blocked, true);
+}
+check("{node_modules,dist,build}/* reaches node_modules", checkCommand("rm -rf {node_modules,dist,build}/*", PROJECT, 0, PROJECT).dangerous, false);
 check("glob reaching the working directory from above", checkCommand(`rm -rf ${LINKED}/a*`, join(LINKED, "app"), 0, join(LINKED, "app")).dangerous, false);
 check("glob matching the repository working directory", checkCommand(`rm -rf ${LINKED.slice(0, -1)}*`, LINKED, 0, LINKED).dangerous, true);
 {

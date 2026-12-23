@@ -2,16 +2,20 @@
 
 import { SHELL_OPERATORS } from "../config";
 import {
-	checkBraceExpansions,
 	createGlobBudget,
+	createGlobScanState,
 	findGlobDirectory,
 	globBudgetShare,
+	isGlobBudgetExhausted,
 	isOutsideCwd,
 	isRepositoryRoot,
 	isSystemTempRoot,
 	isVcsMetadataBlock,
 	resolvePath,
 	type GlobBudget,
+	type GlobScanResult,
+	type GlobScanState,
+	type GlobTargetScan,
 } from "./path-utils";
 import { type CheckResult, SAFE, block } from "./types";
 import { argumentsAroundRedirections } from "./args";
@@ -40,40 +44,13 @@ export function checkRepositoryRootDeletion(
 	return block(`${JSON.stringify(token)} targets ${repositoryRootReason(target)}`);
 }
 
-function checkGlobRepositoryRootDeletion(
-	token: string,
-	operand: string,
-	resolveCwd: string,
-	boundaryCwd: string,
-	globBudget: GlobBudget,
-	remainingExpansions: number,
-): { result: CheckResult; remainingExpansions: number } {
-	let remaining = remainingExpansions;
-	const result = checkBraceExpansions(operand, (expansion) => {
-		remaining--;
-		const share = globBudgetShare(globBudget, remaining + 1);
-		const match = findGlobDirectory(
-			expansion,
-			resolveCwd,
-			(directory) => isWithinBoundary(directory, boundaryCwd) || isWithinBoundary(boundaryCwd, directory),
-			(directory) => isWithinBoundary(directory, boundaryCwd) && isRepositoryRoot(directory),
-			share.budget,
-		);
-		share.refund(share.budget);
-		if (match === null) return SAFE;
-		return block(
-			`${JSON.stringify(token)} targets ${repositoryRootReason(expansion)} — it expands to ${JSON.stringify(match)}`,
-		);
-	});
-	return { result, remainingExpansions: remaining };
-}
 
 function countExpansions(args: readonly string[]): number {
 	let expansions = 0;
 	for (const arg of args) {
 		if (hasGlobMagic(arg) || hasBraceList(arg)) {
 			const braces = expandBraces(arg);
-			expansions += braces === null ? 1 : braces.length;
+			expansions += braces === null ? 1 : braces.filter((expansion) => hasGlobMagic(expansion)).length;
 		}
 	}
 	return expansions;
@@ -83,18 +60,108 @@ export function countDeleteExpansions(targets: readonly string[]): number {
 	return countExpansions(targets);
 }
 
+function globMatchesRepositoryRoot(
+	token: string,
+	expansion: string,
+	resolveCwd: string,
+	boundaryCwd: string,
+	budget: GlobBudget,
+	state: GlobScanState,
+): CheckResult {
+	const match = findGlobDirectory(
+		expansion,
+		resolveCwd,
+		(directory) => isWithinBoundary(directory, boundaryCwd) || isWithinBoundary(boundaryCwd, directory),
+		(directory) => isWithinBoundary(directory, boundaryCwd) && isRepositoryRoot(directory),
+		budget,
+		state,
+	);
+	if (match === null) return SAFE;
+	return block(
+		`${JSON.stringify(token)} targets ${repositoryRootReason(expansion)} — it expands to ${JSON.stringify(match)}`,
+	);
+}
+
+export function collectDeleteExpansions(operands: readonly string[], includeBareBraces: boolean): string[] {
+	const targets: string[] = [];
+	for (const operand of operands) {
+		if (operand === "") continue;
+		if (!hasGlobMagic(operand) && !hasBraceList(operand)) {
+			if (includeBareBraces) targets.push(operand);
+			continue;
+		}
+		const braces = expandBraces(operand);
+		if (braces === null) {
+			targets.push(operand);
+			continue;
+		}
+		for (const expansion of braces) {
+			if (expansion === "") continue;
+			if (hasGlobMagic(expansion) || includeBareBraces) targets.push(expansion);
+		}
+	}
+	return targets;
+}
+
+export function scanDeleteTargets(
+	token: string,
+	operands: readonly string[],
+	resolveCwd: string,
+	boundaryCwd: string,
+	budget: GlobBudget,
+): CheckResult {
+	return scanDeleteExpansions(token, operands, resolveCwd, boundaryCwd, budget).result;
+}
+
+export function scanDeleteExpansions(
+	token: string,
+	operands: readonly string[],
+	resolveCwd: string,
+	boundaryCwd: string,
+	budget: GlobBudget,
+): GlobScanResult {
+	for (const target of collectDeleteExpansions(operands, true)) {
+		if (hasGlobMagic(target)) continue;
+		const literal = checkRepositoryRootDeletion(token, target, resolveCwd, boundaryCwd);
+		if (literal.dangerous) return { result: literal, remaining: [] };
+	}
+	const pending: GlobTargetScan[] = collectDeleteExpansions(operands, true)
+		.filter((target) => hasGlobMagic(target))
+		.map((target) => ({ target, state: createGlobScanState() }));
+	let remaining = pending.length;
+	for (const scan of pending) {
+		const share = globBudgetShare(budget, remaining);
+		const r = globMatchesRepositoryRoot(token, scan.target, resolveCwd, boundaryCwd, share.budget, scan.state);
+		share.refund(share.budget);
+		if (r.dangerous) return { result: r, remaining: [] };
+		remaining--;
+	}
+	let cutShort = pending.filter((scan) => scan.state.offset > 0 && !scan.state.done);
+	while (cutShort.length > 0 && !isGlobBudgetExhausted(budget)) {
+		const stillCut: GlobTargetScan[] = [];
+		for (const scan of cutShort) {
+			const before = scan.state.offset;
+			const r = globMatchesRepositoryRoot(token, scan.target, resolveCwd, boundaryCwd, budget, scan.state);
+			if (r.dangerous) return { result: r, remaining: [] };
+			if (scan.state.offset > before) stillCut.push(scan);
+			if (isGlobBudgetExhausted(budget)) break;
+		}
+		cutShort = stillCut;
+	}
+	return { result: SAFE, remaining: pending.filter((scan) => scan.state.offset > 0 && !scan.state.done) };
+}
+
 export function checkDeleteRepositoryRoot(
 	token: string,
 	target: string,
 	resolveCwd: string,
 	boundaryCwd: string,
 	globBudget: GlobBudget,
-	remainingExpansions: number,
 ): CheckResult {
 	const literal = checkRepositoryRootDeletion(token, target, resolveCwd, boundaryCwd);
 	if (literal.dangerous) return literal;
 	if (!hasGlobMagic(target) && !hasBraceList(target)) return SAFE;
-	return checkGlobRepositoryRootDeletion(token, target, resolveCwd, boundaryCwd, globBudget, remainingExpansions).result;
+	return scanDeleteTargets(token, [target], resolveCwd, boundaryCwd, globBudget);
 }
 
 /**
@@ -125,7 +192,34 @@ export function checkPathSensitive(
 	let hasExplicitTarget = false;
 	const globBudget = createGlobBudget();
 	const commandArgs = argumentsAroundRedirections(tokens, i + 1);
-	let remainingExpansions = protectRepositoryRoot ? countExpansions(commandArgs.filter((arg) => arg && arg !== "--" && !arg.startsWith("-"))) : 0;
+	const repositoryTargets = protectRepositoryRoot ? collectDeleteExpansions(commandArgs.filter((arg) => arg && arg !== "--" && !arg.startsWith("-")), true) : [];
+	const globScans: GlobTargetScan[] = repositoryTargets.filter((target) => hasGlobMagic(target)).map((target) => ({ target, state: createGlobScanState() }));
+	let globBlock: CheckResult | null = null;
+	if (protectRepositoryRoot && globScans.length > 0) {
+		let remaining = globScans.length;
+		for (const scan of globScans) {
+			const share = globBudgetShare(globBudget, remaining);
+			const r = globMatchesRepositoryRoot(token, scan.target, resolveCwd, boundaryCwd, share.budget, scan.state);
+			share.refund(share.budget);
+			if (r.dangerous) { globBlock = r; break; }
+			remaining--;
+		}
+		if (globBlock === null) {
+			let cutShort = globScans.filter((scan) => scan.state.offset > 0 && !scan.state.done);
+			while (cutShort.length > 0 && !isGlobBudgetExhausted(globBudget)) {
+				const stillCut: GlobTargetScan[] = [];
+				for (const scan of cutShort) {
+					const before = scan.state.offset;
+					const r = globMatchesRepositoryRoot(token, scan.target, resolveCwd, boundaryCwd, globBudget, scan.state);
+					if (r.dangerous) { globBlock = r; break; }
+					if (scan.state.offset > before) stillCut.push(scan);
+					if (isGlobBudgetExhausted(globBudget)) break;
+				}
+				cutShort = stillCut;
+			}
+		}
+	}
+	if (globBlock !== null) return globBlock;
 	for (const arg of commandArgs) {
 		if (!arg) break;
 		if (arg === "--") continue;
@@ -139,13 +233,16 @@ export function checkPathSensitive(
 		}
 		const r = isOutsideCwd(arg, resolveCwd, boundaryCwd, "write");
 		if (isVcsMetadataBlock(r)) return block(`${JSON.stringify(token)} targets ${r.reason}`);
-		if (!r.dangerous && protectRepositoryRoot && resolvedTarget !== null && isWithinBoundary(resolvedTarget, boundaryCwd) && isRepositoryRoot(resolvedTarget)) {
+		if (!r.dangerous && protectRepositoryRoot && resolvedTarget !== null && isWithinBoundary(resolvedTarget, boundaryCwd) && isRepositoryRoot(resolvedTarget) && arg !== "") {
 			return block(`${JSON.stringify(token)} targets ${repositoryRootReason(arg)}`);
 		}
-		if (!r.dangerous && protectRepositoryRoot && (hasGlobMagic(arg) || hasBraceList(arg))) {
-			const checked = checkGlobRepositoryRootDeletion(token, arg, resolveCwd, boundaryCwd, globBudget, Math.max(1, remainingExpansions));
-			remainingExpansions = checked.remainingExpansions;
-			if (checked.result.dangerous) return checked.result;
+		if (!r.dangerous && protectRepositoryRoot && hasBraceList(arg)) {
+			for (const expansion of collectDeleteExpansions([arg], true)) {
+				const resolvedExpansion = resolvePath(expansion, resolveCwd);
+				if (resolvedExpansion !== null && isWithinBoundary(resolvedExpansion, boundaryCwd) && isRepositoryRoot(resolvedExpansion)) {
+					return block(`${JSON.stringify(token)} targets ${repositoryRootReason(expansion)}`);
+				}
+			}
 		}
 		if (r.dangerous) {
 			return block(
