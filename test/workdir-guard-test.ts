@@ -1920,6 +1920,22 @@ case_(`> f.mjs cat <<'EOF'
 const a = 7 / 2;
 EOF
 node f.mjs`, false, "an output redirect before the writer keeps the literal scan");
+const math = "cat > f.mjs <<'EOF'\nconst a = 7 / 2;\nEOF\n";
+const prose = "cat > README.md <<'EOF'\nUse rows / cols\nEOF\n";
+for (const command of [
+	`> app.log\n${math}node f.mjs`, "cat > notes.md <<'EOF'\nhello\nEOF\n> app.log", `${math}node f.mjs\n>> app.log`,
+	"cat > notes.md <<'EOF'\nhello\nEOF\n> a.txt 2>&1", "cat > notes.md <<'EOF'\nhello\nEOF\n2>/dev/null",
+	`${math}node f.mjs; grep -c '>' seqs.fasta`, `${math}grep \\> a.html; node f.mjs`, `${math}node f.mjs; echo '>'`, `${math}node f.mjs 2>&1; grep '>' a.html`,
+	`${prose}echo 'console.log(1)' > run.js\nnode run.js`, `${prose}echo 'echo hi' > run.sh; bash run.sh`, `${prose}cat a.js b.js > bundle.js && node bundle.js`,
+	`${prose}node index.js; ls > dist/index.js`, `echo 'export const x = 1' > a.mjs\n${math}node a.mjs; node f.mjs`,
+	`${math}echo x > 'app/[slug]/page.tsx'; node f.mjs`, `${math}echo x > a.txt~; node f.mjs`,
+	`${math}node f.mjs > out.txt; grep -c 2 out.txt`, `${math}node f.mjs >> out.txt; node f.mjs >> out.txt`,
+]) case_(command, false, `an unrelated redirect or a text reading keeps the command allowed: ${command}`);
+for (const later of [
+	"f.sh; time ./f.sh", "f.sh; sudo ./f.sh", "f.sh; nohup ./f.sh", "f.sh; env X=1 ./f.sh", "f.sh; X=1 ./f.sh", "f.sh; timeout 60 ./f.sh", "f.sh; time ./*.sh",
+	"f.ts; npx tsx f.ts", "f.mk; make -f f.mk", "f.mk; make -ff.mk", "f.patch; git apply f.patch", "m.js; npx m", "f.txt; cat f.txt > g.sh; bash g.sh",
+	"f.sh2>/dev/null; bash f.sh2", "Makefile; make", "package.json; npm test", "m.js; node m",
+]) case_(`${math}node f.mjs > ${later}`, true, `output that may be run later keeps the previous verdict: ${later}`);
 case_(`while read l; do eval "$l"; done <<'EOF'
 cat /etc/passwd
 EOF`, true, "control flow keeps the shell analysis");
