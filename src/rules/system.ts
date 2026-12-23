@@ -10,7 +10,7 @@ import {
 import { isRunAsCommand } from "../cwd-tracking";
 import { findSubcommandIndex, isOption } from "./args";
 import { isAttachedValue, joinedWord } from "../tokenizer";
-import { isWrappedCommandWord } from "./workdir-guard";
+import { hasUnverifiableWrapperWords, isWrappedCommandWord } from "./workdir-guard";
 import { type CheckResult, SAFE, block } from "./types";
 
 const CRONTAB_REMOVE_REASON = "crontab -r removes every cron job of the user without confirmation";
@@ -143,7 +143,9 @@ function firstInitOperand(tokens: string[], start: number): string | undefined {
 }
 
 export function checkInitPowerCommand(tokens: string[], i: number): CheckResult {
-	if (!isRunAsCommand(tokens, i) || !isWrappedCommandWord(tokens, i)) return SAFE;
-	const runlevel = firstInitOperand(tokens, i + 1);
+	if (!isRunAsCommand(tokens, i)) return SAFE;
+	const runlevel = isWrappedCommandWord(tokens, i)
+		? firstInitOperand(tokens, i + 1)
+		: hasUnverifiableWrapperWords(tokens, i) ? tokens[i + 1] : undefined;
 	return runlevel === "0" || runlevel === "6" ? block(POWER_REASON) : SAFE;
 }

@@ -39,7 +39,7 @@ import {
 } from "../cwd-tracking";
 import { NestedVerdicts, checkReadings } from "../comments";
 import { hasBraceList, hasGlobMagic, hasShellVariable } from "./glob";
-import { hasUncertainOperators, isExpandableToken, isGluedToPrevious, isShellOperator, joinedWord, resetExpandableTokens, sliceTokens } from "../tokenizer";
+import { hasUncertainOperators, hasShellVariable as hasTokenShellVariable, isAttachedValue, isExpandableToken, isGluedToPrevious, isShellOperator, joinedWord, resetExpandableTokens, sliceTokens } from "../tokenizer";
 import { classifyProgramOperands, extractProgramLiterals, isClassifiedToolCommand, interpreterLanguage, RUNS_CD, type ProgramLanguage } from "./program-operands";
 import { collectSqlInlineInputs } from "./data-store";
 import { collectWrittenOperands } from "./write-operands";
@@ -1225,16 +1225,20 @@ function commandHeadAt(tokens: readonly string[], target: number, xargsDelegate 
 	return null;
 }
 
-function closesSubstitution(tokens: readonly string[], close: number): boolean {
+function substitutionStart(tokens: readonly string[], close: number): number | null {
 	let depth = 0;
 	for (let k = close; k >= 0; k--) {
 		if (tokens[k] === ")") depth++;
 		else if (tokens[k] === "(" && --depth === 0) {
 			const previous = tokens[k - 1] ?? "";
-			return previous.endsWith("$") || previous === "<" || previous === ">";
+			return previous.endsWith("$") || previous === "<" || previous === ">" ? k - 1 : null;
 		}
 	}
-	return false;
+	return null;
+}
+
+function closesSubstitution(tokens: readonly string[], close: number): boolean {
+	return substitutionStart(tokens, close) !== null;
 }
 
 export function isWrappedCommandWord(tokens: readonly string[], index: number): boolean {
@@ -1242,6 +1246,38 @@ export function isWrappedCommandWord(tokens: readonly string[], index: number): 
 	const previous = tokens[start - 1];
 	if (previous === ">" || previous === ">>" || (previous === ")" && closesSubstitution(tokens, start - 1))) return false;
 	return commandHeadAt(tokens, index)?.index === index;
+}
+
+export function hasUnverifiableWrapperWords(tokens: readonly string[], index: number): boolean {
+	let start = simpleCommandStart(tokens, index);
+	let target = index;
+	let afterSubstitution = false;
+	if (tokens[start - 1] === ")") {
+		const substitution = substitutionStart(tokens, start - 1);
+		if (substitution !== null) {
+			target = substitution;
+			start = simpleCommandStart(tokens, target);
+			afterSubstitution = true;
+		}
+	}
+	const head = commandHeadAt(tokens, target);
+	if (head === null) return true;
+	if (head.index === target) return afterSubstitution;
+	const end = joinedWord(tokens, head.index).end;
+	let scanStart = start;
+	while (scanStart < head.index && ASSIGNMENT_PREFIX.test(tokens[scanStart]!)) scanStart = joinedWord(tokens, scanStart).end;
+	for (let k = scanStart; k < end && k < target; k++) {
+		const token = tokens[k]!;
+		if (
+			token === "" ||
+			isAttachedValue(tokens, k) ||
+			isGluedToPrevious(tokens, k) ||
+			isExpandableToken(token) ||
+			hasTokenShellVariable(token) ||
+			(token.endsWith("$") && tokens[k + 1] === "(")
+		) return true;
+	}
+	return afterSubstitution && WRAPPER_ARGUMENT_SPECS.has(head.word);
 }
 
 const DD_READ_DEVICES: ReadonlySet<string> = new Set([
