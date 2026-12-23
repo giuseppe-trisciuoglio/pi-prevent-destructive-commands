@@ -7,7 +7,7 @@
 
 import { isEscapedOrQuotedOperator, isShellOperator, sliceTokens, tokenize } from "../src/tokenizer";
 import { checkCommand, checkTokens } from "../src/checker";
-import { type CheckCase, check, finishTest, runCheckCases } from "./helpers";
+import { type CheckCase, check, finishTest, isBlocked, runCheckCases } from "./helpers";
 
 const CWD = "/home/user/projects/demo";
 
@@ -50,6 +50,17 @@ const cases: CheckCase[] = [
 	{ command: "git reflog delete HEAD@{1}", expectBlocked: true },
 	{ command: "git prune", expectBlocked: true },
 	{ command: "sudo git prune", expectBlocked: true },
+	{ command: "git prune -n", expectBlocked: false },
+	{ command: "git prune --dry-run", expectBlocked: false },
+	{ command: "git prune --expire now", expectBlocked: true },
+	{ command: "git checkout HEAD~1 src/a.ts", expectBlocked: true },
+	{ command: "git checkout main src/a.ts src/b.ts", expectBlocked: true },
+	{ command: "git checkout --pathspec-from-file=list.txt", expectBlocked: true },
+	{ command: "git checkout --pathspec-from-file list.txt", expectBlocked: true },
+	{ command: "git checkout --pathspec-from list.txt", expectBlocked: true, note: "prefix of --pathspec-from-file" },
+	{ command: "git reset --har", expectBlocked: true, note: "prefix of --hard" },
+	{ command: "git tag --dele v1.0", expectBlocked: true, note: "prefix of --delete" },
+	{ command: "git update-ref --dele refs/heads/x", expectBlocked: true, note: "prefix of --delete" },
 	{ command: "bash -c \"git stash clear\"", expectBlocked: true },
 	{ command: "bash -lc \"git reset --hard\"", expectBlocked: true },
 	{ command: "bash -lc \"npm test\"", expectBlocked: false },
@@ -67,7 +78,117 @@ const cases: CheckCase[] = [
 	{ command: "git restore -S file.ts", expectBlocked: false },
 	{ command: "git restore --source=HEAD --staged .", expectBlocked: false },
 	{ command: "git checkout main", expectBlocked: false },
+	{ command: "git checkout -", expectBlocked: false },
+	{ command: "git checkout -- 1>/dev/null '`'", expectBlocked: true },
+	{ command: "git checkout -- 0</dev/null \\`", expectBlocked: true },
+	{ command: "git checkout main --", expectBlocked: false },
+	{ command: "git checkout main -- 1>/dev/null", expectBlocked: false },
+	{ command: "git checkout main -- 2>/dev/null", expectBlocked: false },
+	{ command: "git checkout -- 1>/dev/null a.ts", expectBlocked: true },
+	{ command: "git checkout main -- 1>/dev/null a.ts", expectBlocked: true },
+	{ command: "git checkout HEAD -- 1>log a.ts b.ts", expectBlocked: true },
+	{ command: "git checkout HEAD -- 3>&1 a.ts", expectBlocked: true },
+	{ command: "git checkout -- 0</dev/null a.ts", expectBlocked: true },
+	{ command: "git checkout -- 1>/dev/null .", expectBlocked: true },
+	{ command: "sudo git checkout -- 1>/dev/null a.ts", expectBlocked: true },
+	{ command: "bash -c \"git checkout -- 1>/dev/null a.ts\"", expectBlocked: true },
+	{ command: "git checkout -- 2>/dev/null a.ts", expectBlocked: true },
+	{ command: "git checkout HEAD -- >/dev/null a.ts", expectBlocked: true },
+	{ command: "git checkout -- 2>/dev/null .", expectBlocked: true },
+	{ command: "git checkout 2>/dev/null .", expectBlocked: true },
+	{ command: "git checkout 2>/dev/null --pathspec-from-file=list.txt", expectBlocked: true },
+	{ command: "git prune -- -n", expectBlocked: true },
+	{ command: "git prune -- --dry-run", expectBlocked: true },
+	{ command: "git checkout main # it's a note", expectBlocked: false },
+	{ command: "git checkout main # don't stop", expectBlocked: false },
+	{ command: "git checkout main # say \"hi\" now", expectBlocked: false },
+	{ command: "git checkout main # use `x` here", expectBlocked: false },
+	{ command: "git checkout -b f origin/main # it's new", expectBlocked: false },
+	{ command: "git checkout main # it's a note\ngit pull", expectBlocked: false },
+	{ command: "git checkout origin/\"$B\" # note", expectBlocked: false },
+	{ command: "git checkout `git rev-parse HEAD` # it's a note", expectBlocked: false },
+	{ command: "git checkout main # it's\ngit pull # don't", expectBlocked: false },
+	{ command: "git checkout `git rev-parse HEAD` # it's\necho 'a' b c", expectBlocked: false },
+	{ command: "git checkout -b \"$U\"-`date +%F` origin/main", expectBlocked: false },
+	{ command: "git checkout \"$R\"/`git branch --show-current`", expectBlocked: false },
+	{ command: "git checkout -b \"$U\"/${ID:-no id} origin/main", expectBlocked: false },
+	{ command: "git checkout `git log -1 --format=\"%H\"`", expectBlocked: false },
+	{ command: "git checkout `git describe --match=\"v*\"`", expectBlocked: false },
+	{ command: "git checkout `cat \"$F\"`", expectBlocked: false },
+	{ command: "git checkout `basename \"$F\"`", expectBlocked: false },
+	{ command: "git checkout HEAD a.ts # it's a note", expectBlocked: true },
+	{ command: "git checkout . # it's", expectBlocked: true },
+	{ command: "git checkout `git log -1 --format=\"%H\"` a.ts", expectBlocked: true },
+	{ command: "git checkout HEAD a.ts # say \"hi\"", expectBlocked: true },
+	{ command: "git checkout origin/\"$BRANCH\"", expectBlocked: false },
+	{ command: "git checkout feature/\"$ID\"", expectBlocked: false },
+	{ command: "git checkout origin/\"$BRANCH\" 2>/dev/null", expectBlocked: false },
+	{ command: "git checkout -b feature/\"$NAME\" origin/main", expectBlocked: false },
+	{ command: "git checkout -b f origin/\"$BASE\"", expectBlocked: false },
+	{ command: "git checkout --track=direct -b f origin/\"$B\"", expectBlocked: false },
+	{ command: "git checkout release/'1.0'", expectBlocked: false },
+	{ command: "git checkout \"feature/\"x", expectBlocked: false },
+	{ command: "git checkout HEAD@{\"1 day ago\"}", expectBlocked: false },
+	{ command: "git checkout `git rev-parse HEAD`", expectBlocked: false },
+	{ command: "git checkout -b f `git merge-base a b`", expectBlocked: false },
+	{ command: "git checkout -b f-`date +%F` origin/main", expectBlocked: false },
+	{ command: "git checkout \"origin/$BRANCH\"", expectBlocked: false },
+	{ command: "git checkout \"$P\"/x", expectBlocked: false },
+	{ command: "git checkout \"$A\"-\"$B\"", expectBlocked: false },
+	{ command: "git checkout $(git rev-parse HEAD)", expectBlocked: false },
+	{ command: "git checkout \"`git rev-parse HEAD`\"", expectBlocked: false },
+	{ command: "git checkout feature/$'x'", expectBlocked: false },
+	{ command: "git checkout $\"main\"", expectBlocked: false },
+	{ command: "git checkout feature/\\ x", expectBlocked: false },
+	{ command: "git checkout ${BRANCH:-my main}", expectBlocked: false },
+	{ command: "git checkout origin/${BRANCH:-`git branch --show-current`}", expectBlocked: false },
+	{ command: "git checkout `git branch --list | head -1`", expectBlocked: false },
+	{ command: "git checkout -b f-`date +%F`-\"$ID\" origin/main", expectBlocked: false },
+	{ command: "git checkout `cat \"my file\"`", expectBlocked: false },
+	{ command: "git checkout feature/\"a\"/'b'", expectBlocked: false },
+	{ command: "git checkout --conflict=\"diff3\" main", expectBlocked: false },
+	{ command: "git checkout -b f `git merge-base a b` 1>/dev/null", expectBlocked: false },
+	{ command: "bash -c 'git checkout origin/\"$B\"'", expectBlocked: false },
+	{ command: "sudo git checkout `git rev-parse HEAD`", expectBlocked: false },
+	{ command: "git checkout HEAD src/\"$F\"", expectBlocked: true },
+	{ command: "git checkout HEAD \"a\"b", expectBlocked: true },
+	{ command: "git checkout `git rev-parse HEAD` a.ts", expectBlocked: true },
+	{ command: "git checkout ${REF:-HEAD} a.ts", expectBlocked: true },
+	{ command: "git checkout HEAD a.ts `date`", expectBlocked: true },
+	{ command: "git checkout '`' a.ts", expectBlocked: true },
+	{ command: "git checkout \\` a.ts", expectBlocked: true },
+	{ command: "git checkout .\"/\"", expectBlocked: true },
+	{ command: "echo `true`; git checkout HEAD a.ts", expectBlocked: true },
+	{ command: "git checkout main 1>/dev/null", expectBlocked: false },
+	{ command: "git checkout main 1> /dev/null", expectBlocked: false },
+	{ command: "git checkout main 1>/dev/null 2>/dev/null", expectBlocked: false },
+	{ command: "git checkout main 1>/dev/null && npm ci", expectBlocked: false },
+	{ command: "git checkout main 1>> log.txt", expectBlocked: false },
+	{ command: "git checkout main 1>&2", expectBlocked: false },
+	{ command: "git checkout main 3>&1", expectBlocked: false },
+	{ command: "git checkout main 0</dev/null", expectBlocked: false },
+	{ command: "git checkout -b feature origin/main 1>/dev/null", expectBlocked: false },
+	{ command: "git checkout main {fd}>log", expectBlocked: false },
+	{ command: "git checkout -qb feature origin/main", expectBlocked: false },
+	{ command: "git checkout -qB feature origin/main", expectBlocked: false },
+	{ command: "git checkout -tb feature origin/main", expectBlocked: false },
+	{ command: "git checkout -mb feature origin/main", expectBlocked: false },
+	{ command: "git checkout -lb feature origin/main", expectBlocked: false },
+	{ command: "git checkout -qtb feature origin/main", expectBlocked: false },
+	{ command: "git checkout -qb feature origin/main && npm ci", expectBlocked: false },
+	{ command: "git checkout --conflict diff3 main", expectBlocked: false },
+	{ command: "git checkout HEAD a.ts 1>/dev/null", expectBlocked: true },
+	{ command: "git checkout HEAD 1 >log", expectBlocked: true },
+	{ command: "git checkout --pathspec-from-file=list.txt --", expectBlocked: true },
+	{ command: "git checkout HEAD --pathspec-from-file=list.txt --", expectBlocked: true },
+	{ command: "git checkout --conflict=diff3 HEAD a.ts", expectBlocked: true },
+	{ command: "git reset 2>/dev/null --har", expectBlocked: true },
 	{ command: "git checkout -b feature", expectBlocked: false },
+	{ command: "git checkout -b feature origin/main", expectBlocked: false },
+	{ command: "git checkout -B feature origin/main", expectBlocked: false },
+	{ command: "git checkout --track origin/x", expectBlocked: false },
+	{ command: "git checkout --orphan feature", expectBlocked: false },
+	{ command: "git reset --soft HEAD~1", expectBlocked: false },
 	{ command: "git checkout feature --", expectBlocked: false },
 	{ command: "git switch x", expectBlocked: false },
 	{ command: "git reflog", expectBlocked: false },
@@ -705,6 +826,39 @@ check(
 	checkCommand('echo `git reset --hard`', CWD).reason.includes('in a command substitution'),
 	true,
 );
+
+check("guards off → git push --mirr origin blocked", isBlocked("git push --mirr origin", CWD, false), true);
+check("guards off → git push --prun origin blocked", isBlocked("git push --prun origin", CWD, false), true);
+check("guards off → git push --force-with-leas blocked", isBlocked("git push --force-with-leas origin", CWD, false), true);
+check("guards off → git push --dele blocked", isBlocked("git push --dele origin/x", CWD, false), true);
+check("guards off → git push --dry-run origin main allowed", isBlocked("git push --dry-run origin main", CWD, false), false);
+check("guards off → git push origin main && npm version --f allowed", isBlocked("git push origin main && npm version --f", CWD, false), false);
+check("guards off → git push origin main; rg --de foo allowed", isBlocked("git push origin main; rg --de foo", CWD, false), false);
+check("backtick substitution restoring a path blocked", checkCommand("x=`git checkout HEAD a.ts`", CWD).dangerous, true);
+check("checkCommand allows git checkout main # it's a note", checkCommand("git checkout main # it's a note", CWD).dangerous, false);
+check("checkCommand allows git checkout main # don't stop", checkCommand("git checkout main # don't stop", CWD).dangerous, false);
+check("checkCommand allows git checkout main # say \"hi\" now", checkCommand("git checkout main # say \"hi\" now", CWD).dangerous, false);
+check("checkCommand allows git checkout main # use `x` here", checkCommand("git checkout main # use `x` here", CWD).dangerous, false);
+check("checkCommand allows git checkout -b f origin/main # it's new", checkCommand("git checkout -b f origin/main # it's new", CWD).dangerous, false);
+check("checkCommand allows git checkout main # it's a note\ngit pull", checkCommand("git checkout main # it's a note\ngit pull", CWD).dangerous, false);
+check("checkCommand allows git checkout origin/\"$B\" # note", checkCommand("git checkout origin/\"$B\" # note", CWD).dangerous, false);
+check("checkCommand allows git checkout `git rev-parse HEAD` # it's a note", checkCommand("git checkout `git rev-parse HEAD` # it's a note", CWD).dangerous, false);
+check("checkCommand allows git checkout main # it's\ngit pull # don't", checkCommand("git checkout main # it's\ngit pull # don't", CWD).dangerous, false);
+check("checkCommand allows git checkout `git rev-parse HEAD` # it's\necho 'a' b c", checkCommand("git checkout `git rev-parse HEAD` # it's\necho 'a' b c", CWD).dangerous, false);
+check("checkCommand allows git checkout -b \"$U\"-`date +%F` origin/main", checkCommand("git checkout -b \"$U\"-`date +%F` origin/main", CWD).dangerous, false);
+check("checkCommand allows git checkout \"$R\"/`git branch --show-current`", checkCommand("git checkout \"$R\"/`git branch --show-current`", CWD).dangerous, false);
+check("checkCommand allows git checkout -b \"$U\"/${ID:-no id} origin/main", checkCommand("git checkout -b \"$U\"/${ID:-no id} origin/main", CWD).dangerous, false);
+check("checkCommand allows git checkout `git log -1 --format=\"%H\"`", checkCommand("git checkout `git log -1 --format=\"%H\"`", CWD).dangerous, false);
+check("checkCommand allows git checkout `git describe --match=\"v*\"`", checkCommand("git checkout `git describe --match=\"v*\"`", CWD).dangerous, false);
+check("checkCommand allows git checkout `cat \"$F\"`", checkCommand("git checkout `cat \"$F\"`", CWD).dangerous, false);
+check("checkCommand allows git checkout `basename \"$F\"`", checkCommand("git checkout `basename \"$F\"`", CWD).dangerous, false);
+check("checkCommand blocks git checkout HEAD a.ts # it's a note", checkCommand("git checkout HEAD a.ts # it's a note", CWD).dangerous, true);
+check("checkCommand blocks git checkout . # it's", checkCommand("git checkout . # it's", CWD).dangerous, true);
+check("checkCommand blocks git checkout main # it's\ngit reset --hard", checkCommand("git checkout main # it's\ngit reset --hard", CWD).dangerous, true);
+check("checkCommand blocks git checkout `git log -1 --format=\"%H\"` a.ts", checkCommand("git checkout `git log -1 --format=\"%H\"` a.ts", CWD).dangerous, true);
+check("checkCommand blocks git checkout HEAD a.ts # say \"hi\"", checkCommand("git checkout HEAD a.ts # say \"hi\"", CWD).dangerous, true);
+check("guards off → git reset --har blocked", isBlocked("git reset --har", CWD, false), true);
+check("guards off → git reset --soft HEAD~1 allowed", isBlocked("git reset --soft HEAD~1", CWD, false), false);
 
 check('double-quoted backslash before slash is kept', tokenize('echo "a\\/b"'), ["echo", "a\\/b"]);
 check('double-quoted backslash before dot is kept', tokenize('echo "a\\.b"'), ["echo", "a\\.b"]);
