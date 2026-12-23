@@ -15,6 +15,7 @@ import {
 	FIND_EXEC_FLAGS,
 	HEREDOC_EXECUTOR_COMMANDS,
 	MAX_NESTING_DEPTH,
+	NULL_DEVICE_READ_COMMANDS,
 	PATH_SENSITIVE_COMMANDS,
 	POWER_COMMANDS,
 	SQL_CLIENT_COMMANDS,
@@ -45,6 +46,7 @@ import { isAbsolute } from "node:path";
 import { COMMAND_SEPARATORS } from "../token-segments";
 import {
 	checkBraceExpansions,
+	isNullDevice,
 	isOutsideCwd,
 	isSkillPath,
 	isSystemTempRoot,
@@ -1671,6 +1673,21 @@ function checkCommandTokens(
 			forEachCwd((candidate) =>
 				checkCommandPath(expandLiteralAssignments(p, literalAssignments), candidate, boundaryCwd, access),
 			);
+		const checkOperandPath = (p: string, access: WorkdirAccess, index: number): CheckResult => {
+			const resolvesToNull = access === "read" && cwds.every((candidate) => {
+				const resolved = resolvePath(p, candidate);
+				return resolved !== null && isNullDevice(resolved);
+			});
+			if (resolvesToNull) {
+				const head = commandHeadAt(tokens, index, xargsDelegate);
+				if (
+					head !== null &&
+					NULL_DEVICE_READ_COMMANDS.has(head.word) &&
+					followsNullDeviceOperandOption(head.word, tokens[index - 1])
+				) return SAFE;
+			}
+			return checkPath(p, access);
+		};
 		const checkNested = (command: string, runsSubstitutions = true): CheckResult =>
 			forEachCwd((candidate) => checkCommandWorkdir(command, candidate, depth + 1, runsSubstitutions));
 
@@ -1799,7 +1816,8 @@ function checkCommandTokens(
 			// `VAR="/etc/x"` is left to the fragment checks: its value is a path of its own.
 			const isAssignment = /^[A-Za-z_][A-Za-z0-9_]*\+?=/.test(word);
 			if (!skipped && !isAssignment && !/\s/.test(word) && !word.includes("://") && looksLikePath(word)) {
-				const r = checkPath(word, redirectTargets.has(i) ? "redirect" : written ? "write" : "read");
+				const access = redirectTargets.has(i) ? "redirect" : written ? "write" : "read";
+				const r = checkOperandPath(word, access, i);
 				if (r.dangerous) return r;
 				// The fragments are not paths of their own: `sr'c'/a.ts` does not name `/a.ts`.
 				for (let k = i; k < end; k++) checkedAsWord.add(k);
@@ -2101,13 +2119,128 @@ function checkCommandTokens(
 				: writeTargets.has(i)
 					? "write"
 					: "read";
-			const r = checkPath(pathToken, access);
+			const r = checkOperandPath(pathToken, access, i);
 			if (r.dangerous) return r;
 			continue;
 		}
 	}
 
 	return SAFE;
+}
+
+interface NullDeviceOptionSpec {
+	shortFlags: string;
+	shortValues: string;
+	longFlags: ReadonlySet<string>;
+	longValues: ReadonlySet<string>;
+	longOptionalValues?: ReadonlySet<string>;
+}
+
+const GREP_NULL_DEVICE_OPTIONS: NullDeviceOptionSpec = {
+	shortFlags: "0123456789EFGIPvwxzsnHhoqIarRLlcTZbUVu",
+	shortValues: "ABCdDefm",
+	longFlags: new Set([
+		"--extended-regexp", "--fixed-strings", "--basic-regexp", "--perl-regexp", "--ignore-case", "--no-ignore-case",
+		"--invert-match", "--word-regexp", "--line-regexp", "--null-data", "--no-messages", "--version", "--help",
+		"--line-number", "--line-buffered", "--with-filename", "--no-filename", "--only-matching", "--quiet", "--silent",
+		"--text", "--recursive", "--dereference-recursive", "--files-without-match", "--files-with-matches", "--count",
+		"--initial-tab", "--null", "--byte-offset", "--no-group-separator", "--binary", "--unix-byte-offsets",
+	]),
+	longValues: new Set([
+		"--regexp", "--file", "--max-count", "--after-context", "--before-context", "--context", "--binary-files",
+		"--directories", "--devices", "--include", "--exclude", "--exclude-from", "--exclude-dir", "--label", "--group-separator",
+	]),
+	longOptionalValues: new Set(["--color", "--colour"]),
+};
+
+const CAT_NULL_DEVICE_OPTIONS: NullDeviceOptionSpec = {
+	shortFlags: "AbeEnstTuv",
+	shortValues: "",
+	longFlags: new Set([
+		"--show-all", "--number-nonblank", "--show-ends", "--number", "--squeeze-blank", "--show-tabs",
+		"--show-nonprinting", "--help", "--version",
+	]),
+	longValues: new Set(),
+};
+
+const DIFF_NULL_DEVICE_OPTIONS: NullDeviceOptionSpec = {
+	shortFlags: "abcdeEilnNpPqrstTuvwyYzZ",
+	shortValues: "CDFILSUWXx",
+	longFlags: new Set([
+		"--text", "--ignore-space-change", "--ignore-all-space", "--ignore-blank-lines", "--ignore-space-at-eol", "--minimal", "--ed",
+		"--ignore-case", "--ignore-tab-expansion", "--rcs", "--brief", "--report-identical-files", "--normal", "--new-file", "--unidirectional-new-file",
+		"--show-c-function", "--paginate", "--recursive", "--no-dereference", "--expand-tabs",
+		"--initial-tab", "--side-by-side", "--left-column", "--suppress-common-lines", "--ignore-trailing-space",
+		"--strip-trailing-cr", "--speed-large-files", "--help", "--version",
+	]),
+	longValues: new Set([
+		"--ifdef", "--show-function-line", "--ignore-matching-lines", "--label", "--starting-file", "--unified", "--context",
+		"--width", "--tabsize", "--from-file", "--to-file", "--exclude", "--exclude-from", "--horizon-lines", "--GTYPE-group-format", "--line-format", "--old-group-format",
+		"--new-group-format", "--unchanged-group-format", "--old-line-format", "--new-line-format", "--unchanged-line-format",
+	]),
+	longOptionalValues: new Set(["--color", "--context", "--unified"]),
+};
+
+const CMP_NULL_DEVICE_OPTIONS: NullDeviceOptionSpec = {
+	shortFlags: "blsv",
+	shortValues: "in",
+	longFlags: new Set(["--print-bytes", "--verbose", "--silent", "--quiet", "--help", "--version"]),
+	longValues: new Set(["--ignore-initial", "--bytes"]),
+};
+
+const WC_NULL_DEVICE_OPTIONS: NullDeviceOptionSpec = {
+	shortFlags: "cmlLw",
+	shortValues: "",
+	longFlags: new Set(["--bytes", "--chars", "--lines", "--max-line-length", "--words", "--help", "--version"]),
+	longValues: new Set(["--files0-from"]),
+};
+
+const HEAD_NULL_DEVICE_OPTIONS: NullDeviceOptionSpec = {
+	shortFlags: "qvz",
+	shortValues: "cn",
+	longFlags: new Set(["--quiet", "--silent", "--verbose", "--zero-terminated", "--help", "--version"]),
+	longValues: new Set(["--bytes", "--lines"]),
+};
+
+const TAIL_NULL_DEVICE_OPTIONS: NullDeviceOptionSpec = {
+	shortFlags: "fFqrvz",
+	shortValues: "cn",
+	longFlags: new Set([
+		"--quiet", "--silent", "--verbose", "--zero-terminated", "--retry", "--disable-inotify", "--help", "--version",
+	]),
+	longValues: new Set(["--bytes", "--lines", "--pid", "--sleep-interval", "--max-unchanged-stats"]),
+	longOptionalValues: new Set(["--follow"]),
+};
+
+const NULL_DEVICE_OPTION_SPECS: ReadonlyMap<string, NullDeviceOptionSpec> = new Map([
+	["grep", GREP_NULL_DEVICE_OPTIONS],
+	["egrep", GREP_NULL_DEVICE_OPTIONS],
+	["fgrep", GREP_NULL_DEVICE_OPTIONS],
+	["cat", CAT_NULL_DEVICE_OPTIONS],
+	["diff", DIFF_NULL_DEVICE_OPTIONS],
+	["cmp", CMP_NULL_DEVICE_OPTIONS],
+	["wc", WC_NULL_DEVICE_OPTIONS],
+	["head", HEAD_NULL_DEVICE_OPTIONS],
+	["tail", TAIL_NULL_DEVICE_OPTIONS],
+]);
+
+function followsNullDeviceOperandOption(command: string, option: string | undefined): boolean {
+	if (option === undefined || option === "--" || option === "-") return true;
+	const spec = NULL_DEVICE_OPTION_SPECS.get(command)!;
+	if (option.startsWith("--")) {
+		const equals = option.indexOf("=");
+		const name = equals < 0 ? option : option.slice(0, equals);
+		if (spec.longFlags.has(name) || spec.longOptionalValues?.has(name)) return true;
+		return equals >= 0 && spec.longValues.has(name);
+	}
+	if (!option.startsWith("-")) return true;
+	for (let index = 1; index < option.length; index++) {
+		const letter = option[index]!;
+		if (spec.shortFlags.includes(letter)) continue;
+		if (spec.shortValues.includes(letter)) return index + 1 < option.length;
+		return false;
+	}
+	return true;
 }
 
 const nestedVerdicts = new NestedVerdicts();
