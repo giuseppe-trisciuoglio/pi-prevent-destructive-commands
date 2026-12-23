@@ -13,6 +13,7 @@ import {
 import {
 	DELEGATION_COMMANDS,
 	FILE_READING_COMMANDS,
+	COMMAND_LAUNCHERS,
 	FIND_EXEC_FLAGS,
 	HEREDOC_EXECUTOR_COMMANDS,
 	MAX_NESTING_DEPTH,
@@ -39,7 +40,7 @@ import {
 } from "../cwd-tracking";
 import { NestedVerdicts, checkReadings } from "../comments";
 import { hasBraceList, hasGlobMagic, hasShellVariable } from "./glob";
-import { hasUncertainOperators, isExpandableToken, isGluedToPrevious, isShellOperator, joinedWord, resetExpandableTokens, sliceTokens } from "../tokenizer";
+import { hasUncertainOperators, hasShellVariable as hasTokenShellVariable, isAttachedValue, isExpandableToken, isGluedToPrevious, isShellOperator, joinedWord, resetExpandableTokens, sliceTokens } from "../tokenizer";
 import { classifyProgramOperands, extractProgramLiterals, isClassifiedToolCommand, interpreterLanguage, RUNS_CD, type ProgramLanguage } from "./program-operands";
 import { collectSqlInlineInputs } from "./data-store";
 import { collectWrittenOperands } from "./write-operands";
@@ -1061,16 +1062,16 @@ interface WrapperArgumentSpec {
 	durationBeforeCommand: boolean;
 }
 
-const WRAPPER_DURATION = /^[0-9]*\.?[0-9]+[smhd]?$/;
+const WRAPPER_DURATION = /^(?:[0-9]*\.?[0-9]+[smhd]?|infinity|inf)$/;
 
 const SUDO_LONG_VALUE_OPTIONS: ReadonlySet<string> = new Set([
 	"--user", "--group", "--host", "--prompt", "--close-from", "--role", "--type",
-	"--command-timeout", "--other-user", "--chdir", "--chroot", "--auth-type",
+	"--command-timeout", "--other-user", "--chdir", "--chroot", "--auth-type", "--login-class",
 ]);
 
 const WRAPPER_ARGUMENT_SPECS: ReadonlyMap<string, WrapperArgumentSpec> = new Map([
-	["sudo", { shortValueLetters: "augChDpRrtTU", longValueOptions: SUDO_LONG_VALUE_OPTIONS, durationBeforeCommand: false }],
-	["env", { shortValueLetters: "uCP", longValueOptions: new Set(["--unset", "--chdir"]), durationBeforeCommand: false }],
+	["sudo", { shortValueLetters: "acugChDpRrtTU", longValueOptions: SUDO_LONG_VALUE_OPTIONS, durationBeforeCommand: false }],
+	["env", { shortValueLetters: "auCP", longValueOptions: new Set(["--argv0", "--unset", "--chdir"]), durationBeforeCommand: false }],
 	["timeout", { shortValueLetters: "sk", longValueOptions: new Set(["--signal", "--kill-after"]), durationBeforeCommand: true }],
 	["nice", { shortValueLetters: "n", longValueOptions: new Set(["--adjustment"]), durationBeforeCommand: false }],
 	["nohup", { shortValueLetters: "", longValueOptions: new Set<string>(), durationBeforeCommand: false }],
@@ -1225,16 +1226,20 @@ function commandHeadAt(tokens: readonly string[], target: number, xargsDelegate 
 	return null;
 }
 
-function closesSubstitution(tokens: readonly string[], close: number): boolean {
+function substitutionStart(tokens: readonly string[], close: number): number | null {
 	let depth = 0;
 	for (let k = close; k >= 0; k--) {
 		if (tokens[k] === ")") depth++;
 		else if (tokens[k] === "(" && --depth === 0) {
 			const previous = tokens[k - 1] ?? "";
-			return previous.endsWith("$") || previous === "<" || previous === ">";
+			return previous.endsWith("$") || previous === "<" || previous === ">" ? k - 1 : null;
 		}
 	}
-	return false;
+	return null;
+}
+
+function closesSubstitution(tokens: readonly string[], close: number): boolean {
+	return substitutionStart(tokens, close) !== null;
 }
 
 export function isWrappedCommandWord(tokens: readonly string[], index: number): boolean {
@@ -1242,6 +1247,60 @@ export function isWrappedCommandWord(tokens: readonly string[], index: number): 
 	const previous = tokens[start - 1];
 	if (previous === ">" || previous === ">>" || (previous === ")" && closesSubstitution(tokens, start - 1))) return false;
 	return commandHeadAt(tokens, index)?.index === index;
+}
+
+const PLAIN_WORD = /^[A-Za-z0-9_./][A-Za-z0-9_./-]*$/;
+
+function commandName(token: string): string {
+	return token.slice(token.lastIndexOf("/") + 1);
+}
+
+function launchesAnotherCommand(tokens: readonly string[], head: number, target: number): boolean {
+	const name = commandName(tokens[head]!);
+	if (name === "find") return tokens.slice(head + 1, target).some((token) => FIND_EXEC_FLAGS.has(token));
+	if (name !== "chroot") return COMMAND_LAUNCHERS.has(name);
+	const root = tokens[head + 1] ?? "";
+	const command = tokens[head + 2] ?? "";
+	return (
+		head + 2 >= target ||
+		!PLAIN_WORD.test(root) ||
+		!PLAIN_WORD.test(command) ||
+		joinedWord(tokens, head + 1).end !== head + 2 ||
+		COMMAND_LAUNCHERS.has(commandName(command))
+	);
+}
+
+export function hasUnverifiableWrapperWords(tokens: readonly string[], index: number): boolean {
+	let start = simpleCommandStart(tokens, index);
+	let target = index;
+	let afterSubstitution = false;
+	if (tokens[start - 1] === ")") {
+		const substitution = substitutionStart(tokens, start - 1);
+		if (substitution !== null) {
+			target = substitution;
+			start = simpleCommandStart(tokens, target);
+			afterSubstitution = true;
+		}
+	}
+	const head = commandHeadAt(tokens, target);
+	if (head === null) return true;
+	if (head.index === target) return afterSubstitution;
+	if (launchesAnotherCommand(tokens, head.index, target)) return true;
+	const end = joinedWord(tokens, head.index).end;
+	let scanStart = start;
+	while (scanStart < head.index && ASSIGNMENT_PREFIX.test(tokens[scanStart]!)) scanStart = joinedWord(tokens, scanStart).end;
+	for (let k = scanStart; k < end && k < target; k++) {
+		const token = tokens[k]!;
+		if (
+			token === "" ||
+			isAttachedValue(tokens, k) ||
+			isGluedToPrevious(tokens, k) ||
+			isExpandableToken(token) ||
+			hasTokenShellVariable(token) ||
+			(token.endsWith("$") && tokens[k + 1] === "(")
+		) return true;
+	}
+	return afterSubstitution && WRAPPER_ARGUMENT_SPECS.has(head.word);
 }
 
 const DD_READ_DEVICES: ReadonlySet<string> = new Set([
