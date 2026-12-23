@@ -154,6 +154,65 @@ Known limits L1 to L5 and changed verdicts M3:
   are now checked; their verdicts can change from allowed on 1.7.0 to blocked
   when the attached value names an outside path.
 
+## Amendment: shell variable sed file targets (2026-12)
+
+An inline `sed` script containing a shell expansion is still not exempted,
+but the script parser now also checks the file names it writes or reads. A
+`w`, `W`, `r` or `R` command, or the `w` flag of `s`, whose target names a
+shell variable (`$NAME`, `$1`, `${…}`) is blocked as not verifiable, also
+when the script follows a redirect or runs behind wrappers.
+
+To find the target, the script word is read again from the command text, and
+each shell expansion is replaced by one opaque character before parsing. A
+literal `$` (single quotes, `$'…'` or escaped) stays the last-line address. A
+variable can stand where sed expects a line number or an `s` flag, so
+`sed "${LINE}r $FILE" f` is blocked and `sed -n "${row},${end}p" f` stays
+allowed, whatever the variables are called. An expansion that could be a whole
+command (`sed "$RULE" f`) keeps its previous verdict, as does a target made
+only by a command substitution. A variable used
+elsewhere in the script keeps its previous verdict, so `sed -n "/$X/p" f`,
+`sed "/$X/d" f` and `sed "s|$X|y|;w out" f` stay allowed while
+`sed "s/a/$B/" f` stays blocked. A literal dollar from single quotes
+(`sed 'w $X' f`) or escaped inside double quotes (`sed "w \$X" f`) is not a
+shell variable and keeps its previous verdict. Scripts that follow a
+redirect still receive no new exemption, so their existing verdicts do not
+change. See issue #128.
+
+The extra reading that replaces quoted texts with a placeholder would join a
+`sed` file name to the next command across `$'\n'`
+(`sed '1r in.txt'$'\n'"s|a|$X|" f`). When that reading reports an unverifiable
+`sed` script, it is repeated with those newlines kept. Only `\n` is recognized:
+the same command written with `$'\x0a'` or `$'\012'` is blocked although its
+target is literal.
+
+Known limits around `$'\n'`, tracked in
+[#192](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/192).
+The text taken out of a substitution loses the `$` of `$'\n'`:
+
+- A literal `w` or `r` file, then `$'\n'` and a later variable, is blocked
+  inside `$(...)`, backticks and `<(...)`
+  (`v=$(sed '1r a'$'\n'"s|a|$X|" f)`). Two `-e` options or a real newline
+  inside the quotes stay allowed.
+- The same `sed` line outside a substitution can be blocked when a heredoc
+  follows on the same line
+  (`sed '1r a'$'\n'"s|a|$X|" f; python3 <<'PY'` with `print(10 / 4)` in the
+  body).
+- In a double-quoted substitution, a variable target after `$'\n'` is still not
+  checked (`echo "$(sed "s|a|$X|"$'\n'"1w $X" f)"` is allowed).
+
+Known limits, where a variable target stays allowed:
+
+- Scripts the parser does not read completely: `sed "s/a/b/e;w $X" f`,
+  `sed "l 5;w $X" f`, `sed "F;w $X" f`, `a`/`i`/`c` text followed by a line
+  with `w $X`, a variable right after a command (`sed "p${SEP}w $X" f`) or as
+  the delimiter of `s`.
+- Options with a separate value: `sed -l 5 "w $X" f`,
+  `sed --line-length 5 "w $X" f`.
+- A variable expanded by an outer shell: `bash -c "sed 'w $X' f"`.
+- A command substitution as the target: `sed "r $(cat name)" f`.
+- Redirects other than `>`, `>>`, `<`, `2>` and `2>>` after `sed`, or any
+  redirect before it: `sed 2>&1 "w $X" f`, `>out sed "w $X" f`.
+
 ## Consequences
 
 - Common commands that search an HTML or source file with a slash-delimited

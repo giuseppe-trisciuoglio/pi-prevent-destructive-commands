@@ -8,6 +8,7 @@ import {
 	scriptWordReadings,
 	shellCommandScripts,
 	stringExecutorScripts,
+	UNVERIFIABLE_SED_SCRIPT,
 } from "../command-analysis";
 import {
 	DELEGATION_COMMANDS,
@@ -1753,9 +1754,7 @@ function checkCommandTokens(
 		if (commandHead !== null && commandHead.index === i) {
 			const operands = classifySedOperands(tokens, i, commandHead.end, commandHead.implicitFiles);
 			if (operands.unsafeInlineScript) {
-				return block(
-					"sed script contains operations that cannot be verified against the working directory",
-				);
+				return block(UNVERIFIABLE_SED_SCRIPT);
 			}
 			for (const index of operands.nonFileScriptIndices) {
 				nonFileScriptIndices.add(index);
