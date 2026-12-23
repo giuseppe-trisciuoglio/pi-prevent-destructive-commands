@@ -3,8 +3,8 @@
 - Status: accepted
 - Date: 2026-12-22
 - Author: Giuseppe Trisciuoglio
-- Issue: [#110](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/110), [#135](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/135)
-- Updated: 2026-12-22
+- Issue: [#110](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/110), [#135](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/135), [#122](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/122)
+- Updated: 2026-12-23
 
 ## Context
 
@@ -97,6 +97,31 @@ allow a command. A quoted argument that reaches exemptions through a path
 allowed by main stay allowed through the previous-decision fallback. The branch
 predicate is unchanged, and the rules only skip checks inside the whitespace
 branch.
+
+## Quoted leading tilde
+
+A word whose leading `~` is written inside quotes (`'~/x'`, `"~4 px"`, `"~4px"`)
+never expands to the home directory: the shell leaves the tilde literal and the
+word names a path under a folder called `~`. The tokenizer records per token
+array which tokens start with a quoted `~`; the operand check prefixes such
+tokens with `./` before the path is resolved, so the word is checked as a
+relative path against the working directory. The prefix is withheld, and the
+home-expansion reading of the token text kept, when the simple command contains
+a string executor (`eval cat "~/x"`, `xargs cat "~/x"` — `eval` re-parses the
+line after the shell has removed the quotes, so the tilde expands then), when
+the token is an operand of the destructive file commands (`rm`, `rmdir`,
+`unlink`, `shred`), and in the paths of the `read`, `write` and `edit` tools.
+An unquoted leading `~` (`cat ~/x`, `cat ~4`, `echo ~4px`) keeps the home
+expansion, and so does a `~` quoted after the first character of the word
+(`cat ~"x"`).
+
+- `echo "~4px"`, `echo "~4 px"`, `echo '~/x'`, `cat "~/x"`, `echo a~4` and
+  `ls "~"` are allowed.
+- `cat "~/../../x"` is blocked: it leaves the project through a folder named `~`.
+- `cat ~/x`, `cat ~/.ssh/x`, `cat ~4`, `bash -c "cat ~/x"`,
+  `eval "cat ~/.ssh/x"`, `eval cat "~/x"`, `ssh host "cat ~/x"`,
+  `rm -rf "~/x"` and
+  `python3 -c 'open(os.path.expanduser("~/.ssh/x"))'` stay blocked.
 
 ## Consequences
 

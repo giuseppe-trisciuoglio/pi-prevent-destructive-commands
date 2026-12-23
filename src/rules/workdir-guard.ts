@@ -42,7 +42,7 @@ import {
 } from "../cwd-tracking";
 import { NestedVerdicts, checkReadings } from "../comments";
 import { hasBraceList, hasGlobMagic, hasShellVariable } from "./glob";
-import { hasUncertainOperators, hasShellVariable as hasTokenShellVariable, isAttachedValue, isEscapedOrQuotedOperator, isExpandableToken, isGluedToPrevious, isShellOperator, joinedWord, resetExpandableTokens, sliceTokens } from "../tokenizer";
+import { hasUncertainOperators, hasShellVariable as hasTokenShellVariable, isAttachedValue, isEscapedOrQuotedOperator, isExpandableToken, isGluedToPrevious, isShellOperator, joinedWord, resetExpandableTokens, sliceTokens, startsWithQuotedTilde } from "../tokenizer";
 import { classifyProgramOperands, extractProgramLiterals, isClassifiedToolCommand, interpreterLanguage, RUNS_CD, type ProgramLanguage } from "./program-operands";
 import { collectSqlInlineInputs } from "./data-store";
 import { NETWORK_GUARD_CLIENTS } from "./network-guard";
@@ -2257,7 +2257,15 @@ function checkCommandTokens(
 		// VCS metadata protection must see it. `of=` is dd's operand prefix, not part of the path.
 		const expandedToken = expandLiteralAssignments(token, literalAssignments);
 		const writeOperand = writeTargets.has(i) && (!hasShellVariable(token) || expandedToken !== token);
-		const pathToken = writeOperand && expandedToken.startsWith("of=") ? expandedToken.slice("of=".length) : expandedToken;
+		const head = commandHeadAt(tokens, i, xargsDelegate);
+		const relativeQuotedTilde = startsWithQuotedTilde(tokens, i)
+			&& !simpleCommandHasExecutor(tokens, simpleCommandStart(tokens, i), simpleCommandEnd(tokens, i))
+			&& (head === null || !PATH_SENSITIVE_COMMANDS.has(head.word));
+		const pathToken = writeOperand && expandedToken.startsWith("of=")
+			? expandedToken.slice("of=".length)
+			: relativeQuotedTilde
+				? `./${expandedToken}`
+				: expandedToken;
 		if ((looksLikePath(expandedToken) || writeOperand) && !checkedAsWord.has(i)) {
 			// `dd of=/dev/null` is a discard sink like `> /dev/null`.
 			const isDiscardSink =
