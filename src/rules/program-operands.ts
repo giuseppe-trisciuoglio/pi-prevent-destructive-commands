@@ -1039,22 +1039,12 @@ function templateEnd(program: string, index: number, scan: SpecifierScan): numbe
 	return null;
 }
 
-const FROM_PASS_CHARACTERS = new Set([" ", "\t", "\n", "\r", "{", "}", ",", "*", "."]);
-
 function fromScan(program: string, start: number, scan: SpecifierScan): number | null {
 	let i = start;
 	while (i < program.length) {
 		const character = program[i]!;
-		if (character === "'" || character === '"') {
-			const end = quotedStringEnd(program, i);
-			if (end === null) return null;
-			i = end;
-			continue;
-		}
-		if (character === "`") {
-			const end = templateEnd(program, i, scan);
-			if (end === null) return null;
-			i = end;
+		if (character === " " || character === "\t" || character === "\n" || character === "\r") {
+			i++;
 			continue;
 		}
 		if (character === "/" && (program[i + 1] === "/" || program[i + 1] === "*")) {
@@ -1063,21 +1053,17 @@ function fromScan(program: string, start: number, scan: SpecifierScan): number |
 			i = skipped;
 			continue;
 		}
+		if (character === "'" || character === '"') {
+			const end = quotedStringEnd(program, i);
+			if (end === null) return null;
+			i = end;
+			continue;
+		}
 		if (JS_WORD_CHARACTER.test(character)) {
 			let j = i + 1;
 			while (j < program.length && JS_WORD_CHARACTER.test(program[j]!)) j++;
 			const word = program.slice(i, j);
-			if (word === "require" || word === "import") {
-				const open = skipSpacesAndComments(program, j);
-				if (open === null) return null;
-				if (program[open] === "(") {
-					const after = specifierArgument(program, open + 1, scan, word === "require" ? "require" : "import");
-					if (after === null) return null;
-					i = after;
-					continue;
-				}
-				if (word === "require") scan.shadowed = true;
-			}
+			if (word === "require") scan.shadowed = true;
 			if (word === "from") {
 				const quoteAt = skipSpacesAndComments(program, j);
 				if (quoteAt === null) return null;
@@ -1088,11 +1074,13 @@ function fromScan(program: string, start: number, scan: SpecifierScan): number |
 					recordIfRelative(value.value, quoteAt, value.end, scan, "import");
 					return value.end;
 				}
+				return i;
 			}
+			if (word === "default" || word === "await") return i;
 			i = j;
 			continue;
 		}
-		if (!FROM_PASS_CHARACTERS.has(character)) return i;
+		if (character !== "{" && character !== "}" && character !== "," && character !== "*") return i;
 		i++;
 	}
 	return program.length;
@@ -1101,8 +1089,8 @@ function fromScan(program: string, start: number, scan: SpecifierScan): number |
 function createRequireScriptBaseFollows(program: string, index: number): boolean {
 	let i = skipSpacesAndComments(program, index);
 	if (i === null) return false;
-	if (program.startsWith("module", i)) {
-		i = skipSpacesAndComments(program, i + "module".length);
+	if (program.startsWith("module", i) || program.startsWith("Module", i)) {
+		i = skipSpacesAndComments(program, i + 6);
 		if (i === null || program[i] !== ".") return false;
 		i = skipSpacesAndComments(program, i + 1);
 	}
@@ -1129,7 +1117,19 @@ function createRequireScriptBaseFollows(program: string, index: number): boolean
 	i = skipSpacesAndComments(program, i);
 	if (i === null) return false;
 	if (program[i] === ",") i = skipSpacesAndComments(program, i + 1);
-	return i !== null && program[i] === ")";
+	if (i === null || program[i] !== ")") return false;
+	i = skipSpacesAndComments(program, i + 1);
+	if (i === null) return true;
+	return program[i] !== "(" && program[i] !== ".";
+}
+
+function propertyAssignmentFollows(program: string, index: number): boolean {
+	const at = skipSpacesAndComments(program, index);
+	if (at === null) return false;
+	const character = program[at]!;
+	if (character === "=" && program[at + 1] !== "=" && program[at + 1] !== ">") return true;
+	return (character === "?" || character === "|" || character === "&" || character === "+" || character === "-" || character === "*" || character === "/" || character === "^")
+		&& (program[at + 1] === character || program[at + 1] === "=");
 }
 
 function scanWord(
@@ -1141,39 +1141,24 @@ function scanWord(
 	scan: SpecifierScan,
 ): number | null {
 	if (previous === "." || previous === "#") {
-		const after = skipSpacesAndComments(program, end);
-		if (after === null) return null;
-		if (program[after] === "=" && program[after + 1] !== "=") scan.shadowed = true;
+		if (word === "require" && propertyAssignmentFollows(program, end)) scan.shadowed = true;
 		return end;
 	}
 	if (word === "require") {
 		const open = skipSpacesAndComments(program, end);
 		if (open === null) return null;
-		const character = program[open];
+		const character = program[open]!;
 		if (DECLARING_REQUIRE.has(lastWord)) {
 			if (character === "=" && program[open + 1] !== "=" && program[open + 1] !== ">" && createRequireScriptBaseFollows(program, open + 1)) return end;
 			scan.shadowed = true;
 			return end;
 		}
-		if (character === "=") {
-			if (program[open + 1] === "=") return end;
-			if (program[open + 1] === ">" ) {
-				scan.shadowed = true;
-				return end;
-			}
-			if (!createRequireScriptBaseFollows(program, open + 1)) scan.shadowed = true;
-			return end;
-		}
-		if ((character === "+" || character === "-") && program[open + 1] === "=") {
-			scan.shadowed = true;
-			return end;
-		}
-		if (character === ")" || (character === "," && (previous === "(" || previous === ","))) {
-			scan.shadowed = true;
-			return end;
-		}
-		if (character !== "(") return end;
-		return specifierArgument(program, open + 1, scan, "require");
+		if (lastWord === "typeof") return end;
+		if (character === "(") return specifierArgument(program, open + 1, scan, "require");
+		if (character === "." || (character === "?" && program[open + 1] === ".")) return end;
+		if (character === "=" && program[open + 1] === "=") return end;
+		scan.shadowed = true;
+		return end;
 	}
 	if (word === "import") {
 		const open = skipSpacesAndComments(program, end);

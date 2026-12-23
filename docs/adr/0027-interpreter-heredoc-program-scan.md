@@ -190,19 +190,34 @@ import(…)`. The scan walks the program skipping strings, comments, template
 text and regular expressions, so specifier-shaped text inside them is not
 reported; `require` reached through another name (`myrequire`), as a property
 (`obj.require`) or as a private method (`this.#import`) is not a specifier
-either. A specifier is accepted only as a plain single- or double-quoted string
-without escapes; backtick or runtime-built specifiers keep the previous
-verdict, and an `import`/`require` shape that cannot be read with certainty
-relaxes nothing. When the body gives the name `require` a meaning of its own —
-declared (`const`, `let`, `var`, `function`, `class`), assigned (`require =`,
-also as a property such as `globalThis.require = …`), a parameter
-(`(require) =>`), or bound by `import { x as require }` — the `require()`
-specifiers keep the present rule while `import` and `export` specifiers are
-unaffected. The one exception is `require = createRequire(import.meta.url)` or
-`createRequire(__filename)` with that exact single argument (spaces and a
-trailing comma allowed), also as `module.createRequire(…)`, which keeps the
-resolution; a body holding both that form and another meaning keeps the present
-rule, and in doubt the present rule stays.
+either, and a word after `.`, `?.` or `#` is never `import`, `require` or a
+clause `from`, in every scan. A specifier is accepted only as a plain single- or
+double-quoted string without escapes; backtick or runtime-built specifiers keep
+the previous verdict, and an `import`/`require` shape that cannot be read with
+certainty relaxes nothing. The clause scan of `import`/`export` stops at the
+first word or character that cannot belong to a clause (`default`, `await`, a
+`.`, …), so only one place recognises a `require()` or `import()` call and a
+call through an object (`db.import('…')`, `loader.require('…')`) is never read
+as a specifier. The word `require` is harmless — the `require()` specifiers are
+resolved from the written folder — only as a call `require(` not preceded by
+`function` (also `function*`, `async function`), a member access
+`require.something`, after `typeof`, a property read `obj.require` not followed
+by an assignment, or the declaration `const/let/var require =` with the exact
+single-argument form `[module.|Module.]createRequire(import.meta.url)` or
+`createRequire(__filename)` whose closing parenthesis is not followed by `(` or
+`.`. Every other use — an assignment (`=`, `??=`, `||=`, `&&=`, `+=`, …), a
+parameter (`(require) =>`, `function f(require)`, `catch (require)`), a
+destructuring binding (`const { require } = …`, `[require] = …`), an object key
+(`{ require: make() }`), a renamed import (`import { x as require }`, `import
+require from`, `import * as require`), passing require to a function
+(`register(require)`) and a chained `createRequire(import.meta.url)(…)` — gives
+the name its own meaning: the `require()` specifiers then keep the present rule
+while `import` and `export` specifiers are unaffected. A declaration with a type
+annotation (`const require: NodeRequire = createRequire(import.meta.url)`) and
+a split declaration (`let require; require = createRequire(import.meta.url)`)
+are known strict cases that keep the present rule, and so is
+`globalThis['require'] = …`, which the scan cannot read. In doubt the present
+rule stays.
 The specifiers stop being ordinary literals and are resolved from the folder of
 the written file, the resolved path still being checked against the working
 directory as a read, so `cat > tmp/work/probe.mjs <<'EOF'\nimport { launch }
@@ -343,14 +358,27 @@ the matching real-folder controls, each against a specifier that resolves
 outside the working directory under the present rule. They cover the literal
 checks of the specifier scan on its uncertain path and the postfix `++`/`--`
 before an import. They cover the `require`-meaning rule: `const`, `let`,
-`function`, `class` and renamed-import declarations, plain and property
-assignments, a parameter arrow, `import { x as require }`, and a body holding
-both the exact `createRequire` form and another meaning, with the exact
-`import.meta.url`/`__filename` forms (spaces, trailing comma,
-`module.createRequire`) keeping the resolution, a shadowed require with a bare
-specifier and with an import specifier, a private `#import` method, and the
-spread, array-spread, `export default require` and `export default await
-import` forms. They cover captured subshell output, written scripts run later,
+`function`, `class`, `async function` and `function*` declarations, destructurings
+(`const { require }`, `const { rootRequire: require }`, `const { a, require }`,
+`[require] =`), parameters and catch clauses (`(require) =>`, `(a, require) =>`,
+`function run({ require })`, `function f(require: NodeRequire)`, `for (const
+require of`, `try {} catch (require)`), assignments and object keys
+(`globalThis.require ??=`, `globalThis.require ||=`, `require ??=`,
+`global.require =`, `Object.assign(globalThis, { require: make() })`), renamed
+imports (`import { x as require }`, `import require from`, `import * as
+require`), a chained `createRequire(import.meta.url)(…)`, passing require to
+`register(require)`, the strict typed and split declarations, and a body
+holding both the exact `createRequire` form and another meaning, with the exact
+`import.meta.url`/`__filename` forms (`Module.createRequire`, spaces, trailing
+comma, multi-declaration) keeping the resolution, everyday CommonJS uses
+(`require.main`, `require.resolve`, `typeof require`, `delete require.cache`,
+`module.exports = require(…)`, property assignments of other names), a shadowed
+require with a bare specifier and with an import specifier, a private `#import`
+method, and the spread, array-spread, `export default require` and
+`export default await import` forms. They cover the methods named like the
+keywords (`db.import`, `loader.require`, `db?.import`, `import.meta.require`,
+`export default await jiti.import`, an object literal `{ from: … }`). They
+cover captured subshell output, written scripts run later,
 descriptor duplication, `exec`, quoted operators and literals starting with a
 file command. They cover every interpreter heredoc form with options and
 wrappers, blocked literal bodies, unrelated and receiving executors, multiple

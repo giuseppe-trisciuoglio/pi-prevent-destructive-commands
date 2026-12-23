@@ -2430,6 +2430,62 @@ case_(writtenScriptTo("tmp/work/probe.mjs", "const require = createRequire(path.
 case_(writtenScriptTo("tmp/work/probe.mjs", "const require = createRequire(base);\nimport { x } from '../tools/play.mjs';", "node tmp/work/probe.mjs"), false, "a shadowed require does not affect import specifiers");
 case_(writtenScriptTo("tmp/work/probe.mjs", "this.#import('../../data.csv');", "node tmp/work/probe.mjs"), true, "a private method named like import keeps the present rule");
 for (const body of [
+	"import { db } from './db.mjs'\nconst here = import.meta.dirname\nawait db.import('../../data.csv')",
+	"export {}\nawait db.import('../../data.csv')",
+	"export default loader.require('../../data.csv');",
+	"export default db?.import('../../data.csv');",
+	"import.meta.require('../sibling/x')",
+	"export { a }\nthis.#import('../../data.csv')",
+	"export default { from: '../../data.csv' }",
+]) {
+	case_(writtenScriptTo("tmp/work/probe.mjs", body, "node tmp/work/probe.mjs"), true, `a method named like import or require keeps the present rule: ${body.split("\n").pop()}`);
+}
+const requireUse = (head: string, specifier: string) => writtenScriptTo("tmp/work/probe.mjs", `${head}\nrequire('${specifier}')`, "node tmp/work/probe.mjs");
+for (const head of [
+	"process.exitCode = 1",
+	"module.exports = { p }",
+	"this.count = 0",
+	"p.a.b = c",
+	"if (require.main === module) p.run()",
+	"console.log(require.resolve('zod'))",
+	"if (typeof require === 'undefined') p.run()",
+	"delete require.cache[k]",
+	"exports.a = require('../tools/play.mjs').a",
+	"import Module from 'node:module'\nconst require = Module.createRequire(import.meta.url)",
+	"const require = createRequire(import.meta.url), b = 1",
+]) {
+	case_(requireUse(head, "../tools/play.mjs"), false, `an everyday require use keeps the specifier resolution: ${head.split("\n")[0]}`);
+}
+case_(writtenScriptTo("tmp/work/probe.mjs", "module.exports = require('../tools/play.mjs')", "node tmp/work/probe.mjs"), false, "a require call as a module export value keeps the specifier resolution");
+for (const head of [
+	"const { a, require } = makeEnv(process.cwd())",
+	"const { rootRequire: require } = makeEnv()",
+	"const { require } = makeEnv()",
+	"function run({ require }) { require('../sibling/index.js') }",
+	"const f = ({ require, log }) => 1",
+	"const f = (a, require) => 1",
+	"function f(require: NodeRequire) {}",
+	"globalThis.require ??= createRequire(path.resolve('package.json'))",
+	"globalThis.require ||= make()",
+	"require ??= make()",
+	"Object.assign(globalThis, { require: make() })",
+	"const require = createRequire(import.meta.url)('./make.cjs')(process.cwd())",
+	"const require = createRequire(import.meta.url), b = 1\n{ let require = make() }",
+	"[require] = [make()]",
+	"for (const require of all) {}",
+	"try {} catch (require) {}",
+	"global.require = make()",
+	"import require from './make.mjs'",
+	"import * as require from './make.mjs'",
+	"async function require(p) {}",
+	"function* require(p) {}",
+	"const require: NodeRequire = createRequire(import.meta.url)",
+	"let require\nrequire = createRequire(import.meta.url)",
+	"register(require)",
+]) {
+	case_(requireUse(head, "../sibling/index.js"), true, `a require with a meaning of its own keeps the present rule: ${head.split("\n")[0]}`);
+}
+for (const body of [
 	"const c = { ...require('../tools/play.mjs') };",
 	"const c = [...require('../tools/play.mjs')];",
 	"export default require('../tools/play.mjs');",
