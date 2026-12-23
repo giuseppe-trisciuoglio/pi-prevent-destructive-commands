@@ -14,6 +14,7 @@ const NO_NETWORK_GUARD = { gitGuardsEnabled: true, networkGuardEnabled: false };
 const project = makeProject();
 writeFileSync(join(project, "schema.sql"), "CREATE TABLE t (id int);\nSELECT 1;\n");
 writeFileSync(join(project, "wipe.sql"), "SELECT 1;\nTRUNCATE t;\n");
+writeFileSync(join(project, "drop.sql"), "DROP TABLE t;\n");
 writeFileSync(join(project, "nested.sql"), "\\i wipe.sql\n");
 writeFileSync(join(project, "include.sql"), ".read wipe.sql\n");
 
@@ -143,6 +144,21 @@ const sqlBlocked = [
 	'mysql -e "$SQL"',
 	"mysql db < wipe.sql",
 	'mysql --init-command="DROP TABLE t"',
+	'mariadb -e "DROP TABLE t"',
+	'mariadb app -e "TRUNCATE t"',
+	'mariadb -e "DELETE FROM t"',
+	'docker exec db mariadb -e "DROP TABLE t"',
+	'mariadb app < drop.sql',
+	"echo 'DROP TABLE t' | mariadb app",
+	'mariadb -e "DROP DATABASE d"',
+	'mariadb -uroot -psecret db -e "TRUNCATE t"',
+	'mariadb --execute="DROP TABLE t"',
+	'mariadb --execute "DROP TABLE t"',
+	'mariadb -eDROP\\ TABLE\\ t',
+	'mariadb -e "SELECT 1" -e "DELETE FROM t"',
+	'mariadb -e "$SQL"',
+	"mariadb db < wipe.sql",
+	'mariadb --init-command="DROP TABLE t"',
 	'sqlite3 app.db "DROP TABLE t"',
 	'sqlite3 app.db "SELECT 1" "DELETE FROM t"',
 	'sqlite3 -cmd "DROP TABLE t" app.db',
@@ -154,6 +170,7 @@ const sqlBlocked = [
 	"sqlite3 app.db < include.sql",
 	'echo "DROP TABLE t" | psql',
 	"cat dump.sql | mysql db",
+	"cat dump.sql | mariadb db",
 	"cat x.sql | psql",
 	"pg_dump a | psql b",
 	"cat x.sql | sudo -u postgres psql",
@@ -178,6 +195,12 @@ SQL`,
 	`mysql db <<'SQL'
 DELETE FROM t;
 SQL`,
+	`mariadb db <<'SQL'
+DELETE FROM t;
+SQL`,
+	`mariadb app <<'SQL'
+DROP TABLE t;
+SQL`,
 	`sqlite3 app.db <<EOF
 DROP TABLE t;
 EOF`,
@@ -196,6 +219,7 @@ EOF`,
 	"cat dump.sql | kubectl exec -i pod -- psql",
 	"cat dump.sql | ssh localhost psql",
 	'echo "DROP TABLE t" | docker exec -i db mysql',
+	'echo "DROP TABLE t" | docker exec -i db mariadb',
 	'cat dump.sql | docker exec -i -e PGPASSWORD="$PW" db psql',
 	"cat dump.sql | docker exec -i -e PGPASSWORD='x' db psql",
 	'cat dump.sql | docker exec -i --user="postgres" db psql',
@@ -269,6 +293,19 @@ const sqlAllowed = [
 	"mysql --version",
 	"mysql -uroot -psecret db",
 	"mysql db < schema.sql",
+	'mariadb -e "SHOW TABLES"',
+	"mariadb -e \"SELECT * FROM t WHERE name = 'drop'\"",
+	"mariadb --help",
+	"mariadb --version",
+	"mariadb -uroot -psecret db",
+	"mariadb db < schema.sql",
+	'mariadb -e "/* x */ SELECT 1"',
+	'mariadb -e "SELECT 1"',
+	"mariadb-dump mydb > dump.sql",
+	"mariadb-admin drop mydb",
+	"docker exec mariadb ls",
+	"docker run mariadb",
+	"docker compose up mariadb",
 	'sqlite3 app.db ".tables"',
 	'sqlite3 app.db ".schema users"',
 	'sqlite3 app.db "SELECT count(*) FROM t"',
@@ -342,6 +379,14 @@ SELECT 'drop';
 EOF`,
 ];
 for (const command of sqlAllowed) check(`allows: ${JSON.stringify(command)}`, blocked(command), false);
+
+for (const [command, expected] of [
+	...sqlBlocked.filter((command) => /\bmysql\b/.test(command)).map((command) => [command, true] as const),
+	...sqlAllowed.filter((command) => /\bmysql\b/.test(command)).map((command) => [command, false] as const),
+]) {
+	const replaced = command.replace(/\bmysql\b/g, "mariadb");
+	check(`mariadb parity: ${JSON.stringify(replaced)}`, blocked(replaced), expected);
+}
 
 // ─── Reasons ─────────────────────────────────────────────────────────────────
 

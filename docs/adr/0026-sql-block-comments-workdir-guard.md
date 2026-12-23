@@ -104,8 +104,7 @@ Harmless forms keep the verdict they already had on `main` and stay blocked:
   list (`nerdctl exec`, `oc exec`), a client behind a wrapper the guard does not
   follow (`watch -n 5 docker exec …`, `find . -exec docker exec …`), or a client
   written with a path (`docker exec db /usr/bin/psql -c …`);
-- a client the guard does not know as a SQL client
-  (`docker exec db mariadb -e …`, blocked like `mariadb -e …` run directly);
+- a client not listed in `SQL_CLIENTS` (kept blocked like the same command run directly);
 - an operand that is not statically known (`kubectl exec pod/$POD -- psql -c …`);
 - SQL holding the word `program`, which keeps the comment markers even inside a
   comment.

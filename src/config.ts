@@ -579,6 +579,7 @@ export const HEREDOC_EXECUTOR_COMMANDS: ReadonlySet<string> = new Set([
 	"sqlite3",
 	"psql",
 	"mysql",
+	"mariadb",
 ]);
 
 /** `find` flags that delegate execution. */
@@ -767,6 +768,19 @@ export interface SqlClientSpec {
 	positionalSql: boolean;
 }
 
+const MYSQL_CLIENT_SPEC: SqlClientSpec = {
+	inlineShort: "e",
+	inlineLong: ["execute", "init-command"],
+	fileShort: "",
+	fileLong: [],
+	valueShort: "uhPDSO",
+	attachedOnlyShort: "p",
+	valueLong: new Set(["user", "host", "port", "database", "socket", "default-character-set", "protocol"]),
+	infoFlags: new Set(["-V", "--version", "-?", "--help", "-I"]),
+	singleDashLong: false,
+	positionalSql: false,
+};
+
 /** SQL clients inspected for destructive statements, keyed by command name. */
 export const SQL_CLIENTS: Readonly<Record<string, SqlClientSpec>> = {
 	psql: {
@@ -794,18 +808,8 @@ export const SQL_CLIENTS: Readonly<Record<string, SqlClientSpec>> = {
 		singleDashLong: false,
 		positionalSql: false,
 	},
-	mysql: {
-		inlineShort: "e",
-		inlineLong: ["execute", "init-command"],
-		fileShort: "",
-		fileLong: [],
-		valueShort: "uhPDSO",
-		attachedOnlyShort: "p",
-		valueLong: new Set(["user", "host", "port", "database", "socket", "default-character-set", "protocol"]),
-		infoFlags: new Set(["-V", "--version", "-?", "--help", "-I"]),
-		singleDashLong: false,
-		positionalSql: false,
-	},
+	mysql: MYSQL_CLIENT_SPEC,
+	mariadb: MYSQL_CLIENT_SPEC,
 	sqlite3: {
 		inlineShort: "",
 		inlineLong: ["cmd"],
@@ -819,6 +823,10 @@ export const SQL_CLIENTS: Readonly<Record<string, SqlClientSpec>> = {
 		positionalSql: true,
 	},
 };
+
+export function isMysqlClient(command: string): boolean {
+	return SQL_CLIENTS[command] === MYSQL_CLIENT_SPEC;
+}
 
 /** Command names of the SQL clients in `SQL_CLIENTS`. */
 export const SQL_CLIENT_COMMANDS: ReadonlySet<string> = new Set(Object.keys(SQL_CLIENTS));

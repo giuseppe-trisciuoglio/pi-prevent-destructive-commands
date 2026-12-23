@@ -7,10 +7,10 @@
 
 ## Context
 
-`redis-cli`, `psql`, `mysql` and `sqlite3` were known only as heredoc executors
+`redis-cli`, `psql`, `mysql`/`mariadb` and `sqlite3` were known only as heredoc executors
 (`HEREDOC_EXECUTOR_COMMANDS`): their arguments were never inspected. An agent could
 wipe a Redis instance (`redis-cli FLUSHALL`) or drop and truncate database objects
-(`psql -c "DROP TABLE t"`, `mysql -e "TRUNCATE t"`, `sqlite3 app.db "DROP TABLE t"`)
+(`psql -c "DROP TABLE t"`, `mysql -e "TRUNCATE t"`, `mariadb -e "TRUNCATE t"`, `sqlite3 app.db "DROP TABLE t"`)
 without being blocked. These effects are as irreversible as the remote deletions
 covered by [ADR 0009](0009-effect-based-remote-deletion.md), so the same effect-based
 approach applies: inspect what can be inspected, read payload files, and block what
@@ -19,11 +19,16 @@ cannot be inspected statically.
 ## Decision
 
 A new handler, `src/rules/data-store.ts`, is wired into `src/checker.ts` for the
-command tokens `redis-cli`, `psql`, `mysql` and `sqlite3`, so it also applies behind
+command tokens `redis-cli`, `psql`, `mysql`/`mariadb` and `sqlite3`, so it also applies behind
 wrappers (`sudo -u postgres psql`), nested shells and `&&` chains. Only the client's
 own arguments count (up to the first shell operator, except the `&` of `2>&1`).
 Command and statement tables live in `src/config.ts` (`SQL_CLIENTS`,
-`SQL_STATEMENT_CLASSES`, `REDIS_DESTRUCTIVE_COMMANDS`).
+`SQL_STATEMENT_CLASSES`, `REDIS_DESTRUCTIVE_COMMANDS`). The `mysql` and `mariadb`
+names share one entry in `SQL_CLIENTS`, so they follow the same rules; names that
+only start with `mariadb` (`mariadb-dump`, `mariadb-admin`) are not entries and
+keep their previous verdict, and a container, image or service named `mariadb`
+(`docker exec mariadb ls`, `docker run mariadb`, `docker compose up mariadb`) is
+not taken for the client.
 
 ### redis-cli
 
@@ -38,7 +43,7 @@ is blocked.
 
 ### SQL clients: the five SQL sources
 
-1. **Inline** (`psql -c/--command`, `mysql -e/--execute/--init-command`, `sqlite3 db SQL...`,
+1. **Inline** (`psql -c/--command`, `mysql`/`mariadb` `-e/--execute/--init-command`, `sqlite3 db SQL...`,
    `sqlite3 -cmd`, here-strings `<<<`): the text is classified. Variables and
    substitutions (`isUnresolvable`) cannot be inspected and block. Short clusters
    (`-Atc SQL`, `-cSQL`), `--opt=value`, the tokenizer's `--opt=` + quoted value split
@@ -80,7 +85,7 @@ and on word boundaries, the statement classes:
 ## Consequences
 
 - `redis-cli FLUSHALL`/`FLUSHDB` and `DROP`/`TRUNCATE`/unrestricted `DELETE` through the
-  three SQL clients are blocked; read-only statements (`SELECT`, `SHOW`, `\dt`, `.tables`)
+  SQL clients (`psql`, `mysql`/`mariadb` and `sqlite3`) are blocked; read-only statements (`SELECT`, `SHOW`, `\dt`, `.tables`)
   stay allowed.
 - Agents must pass SQL with `-c`/`-e`/`-f` or on the command line instead of piping it.
 - Conservative false positives: `$tag$` dollar quotes and `$VAR` in inline SQL, the
@@ -116,8 +121,8 @@ and on word boundaries, the statement classes:
   block a command whose client name is only an argument. For `kubectl exec` with `--` only
   the word after it is the command. Wrapper traversal uses the known wrapper option arities
   and stops at an unknown option instead of guessing whether its next word is a value.
-- Other clients and helper binaries are not covered: `mariadb`, `mysqladmin drop`,
-  `dropdb`, `pgcli`, `mongosh`.
+- Other clients and helper binaries are not covered: `mysqladmin drop`, `mariadb-admin`,
+  `mariadb-dump`, `dropdb`, `pgcli`, `mongosh`.
 - Redis commands other than `FLUSHALL`/`FLUSHDB`, and Redis commands arriving on stdin,
   are not inspected.
 - Always-true predicates (`DELETE FROM t WHERE 1=1`) count as restricted, and
