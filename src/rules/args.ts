@@ -4,7 +4,7 @@
  */
 
 import { SHELL_OPERATORS } from "../config";
-import { isAttachedValue, isEscapedOrQuotedOperator, isGluedToPrevious, isShellOperator, tokenSource } from "../tokenizer";
+import { isAttachedValue, isEscapedOrQuotedOperator, isGluedToPrevious, isShellOperator, joinedWord, tokenSource } from "../tokenizer";
 import { scanShellWords, type ShellScan } from "./shell-words";
 
 const REDIRECTIONS: ReadonlySet<string> = new Set([">", "<", ">>", "<<", "2>", "2>>"]);
@@ -61,16 +61,11 @@ function skipBalancedParentheses(tokens: readonly string[], openIndex: number): 
 }
 
 function scannedRedirectionTargetEnd(tokens: readonly string[], index: number): number | null {
-	const source = tokenSource(tokens);
-	if (source === undefined) return null;
+	const scanned = shellWordsScan(tokens);
+	if (scanned === null) return null;
+	const { source, scan } = scanned;
 	const start = source.starts[index];
 	if (start === undefined) return null;
-	let scan = scannedShellWords.get(source);
-	if (scan === undefined) {
-		scan = scanShellWords(source.text);
-		scannedShellWords.set(source, scan);
-	}
-	if (scan === null) return null;
 	if (scan.wordIndexByCharacter[start] !== -1) return null;
 	const command = scan.commandNumberByCharacter[start];
 	let end = index;
@@ -172,6 +167,193 @@ export function matchLongestSubcommand(parts: string[], table: ReadonlySet<strin
 		if (table.has(sub)) return sub;
 	}
 	return null;
+}
+
+function shellWordsScan(tokens: readonly string[]) {
+	const source = tokenSource(tokens);
+	if (source === undefined) return null;
+	let scan = scannedShellWords.get(source);
+	if (scan === undefined) {
+		scan = scanShellWords(source.text);
+		scannedShellWords.set(source, scan);
+	}
+	return scan === null ? null : { source, scan };
+}
+
+function shellWordEnd(tokens: readonly string[], index: number, end: number): number {
+	const scanned = shellWordsScan(tokens);
+	const start = scanned?.source.starts[index];
+	if (scanned !== null && start !== undefined) {
+		const wordIndex = scanned.scan.wordIndexByCharacter[start];
+		if (wordIndex !== -1) {
+			const wordEnd = scanned.scan.words[wordIndex]!.end;
+			let next = index + 1;
+			while (next < end && scanned.source.starts[next] !== undefined && scanned.source.starts[next]! < wordEnd) next++;
+			return next;
+		}
+	}
+	return Math.min(joinedWord(tokens, index).end, end);
+}
+
+export function subcommandSegmentEnd(tokens: readonly string[], start: number): number {
+	const scanned = shellWordsScan(tokens);
+	if (scanned === null) return tokens.length;
+	const startCharacter = scanned.source.starts[start];
+	if (startCharacter === undefined) return tokens.length;
+	const command = scanned.scan.commandNumberByCharacter[startCharacter];
+	for (let j = start; j < tokens.length; j++) {
+		const character = scanned.source.starts[j];
+		if (character !== undefined && scanned.scan.commandNumberByCharacter[character] !== command) return j;
+	}
+	return tokens.length;
+}
+
+function isBoundaryToken(tokens: readonly string[], index: number, end: number): boolean {
+	if (index >= end) return true;
+	const token = tokens[index]!;
+	return SHELL_OPERATORS.has(token) && !isEscapedOrQuotedOperator(tokens, index);
+}
+
+export interface SubcommandCandidate {
+	start: number;
+	firstEnd: number;
+	parts: string[];
+}
+
+function skipOneValueWord(tokens: readonly string[], start: number, end: number): number {
+	let j = start;
+	while (j < end) {
+		const token = tokens[j]!;
+		if (REDIRECTIONS.has(token) && !isEscapedOrQuotedOperator(tokens, j)) {
+			j = Math.min(skipRedirectionTarget(tokens, j + 1), end);
+			continue;
+		}
+		if (SHELL_OPERATORS.has(token) && !isEscapedOrQuotedOperator(tokens, j)) return j;
+		return shellWordEnd(tokens, j, end);
+	}
+	return j;
+}
+
+export function candidateSubcommandParts(
+	tokens: readonly string[],
+	start: number,
+	end: number,
+	max: number,
+	valueOptions: ReadonlySet<string>,
+	shortValueLetters = "",
+	table?: ReadonlySet<string>,
+): SubcommandCandidate[] {
+	const cap = table === undefined ? max : Math.min(max, Math.max(1, ...[...table].map((entry) => entry.split(" ").length)));
+	type Found = Map<string, Set<number>>;
+	type AtIndex = Map<number, Found>;
+	const pending = new Map<number, AtIndex>();
+	const addState = (index: number, found: number, prefix: string, starts: Iterable<number>): void => {
+		let atIndex = pending.get(index);
+		if (atIndex === undefined) {
+			atIndex = new Map<number, Found>();
+			pending.set(index, atIndex);
+		}
+		let byPrefix = atIndex.get(found);
+		if (byPrefix === undefined) {
+			byPrefix = new Map<string, Set<number>>();
+			atIndex.set(found, byPrefix);
+		}
+		let set = byPrefix.get(prefix);
+		if (set === undefined) {
+			set = new Set<number>();
+			byPrefix.set(prefix, set);
+		}
+		for (const s of starts) set.add(s);
+	};
+	const carryAll = (states: AtIndex, index: number): void => {
+		for (const [found, byPrefix] of states) for (const [prefix, starts] of byPrefix) addState(index, found, prefix, starts);
+	};
+	const record = new Map<string, { prefix: string; starts: Set<number> }>();
+	const consume = (states: AtIndex, word: string, tokenIndex: number, nextIndex: number): void => {
+		for (const [found, byPrefix] of states) {
+			if (found >= cap) continue;
+			for (const [prefix, starts] of byPrefix) {
+				const next = prefix === "" ? word : `${prefix} ${word}`;
+				if (table !== undefined && !tableHasPrefix(table, next)) continue;
+				const nextStarts = found === 0 ? new Set([tokenIndex]) : new Set(starts);
+				if (nextStarts.size === 0) continue;
+				addState(nextIndex, found + 1, next, nextStarts);
+				const key = next;
+				let entry = record.get(key);
+				if (entry === undefined) {
+					entry = { prefix: next, starts: new Set<number>() };
+					record.set(key, entry);
+				}
+				for (const s of nextStarts) entry.starts.add(s);
+			}
+		}
+	};
+	addState(start, 0, "", []);
+	for (let j = start; j < end; j++) {
+		const states = pending.get(j);
+		if (states === undefined || states.size === 0) continue;
+		pending.delete(j);
+		const token = tokens[j]!;
+		if (REDIRECTIONS.has(token) && !isEscapedOrQuotedOperator(tokens, j)) {
+			const next = Math.min(skipRedirectionTarget(tokens, j + 1), end);
+			carryAll(states, next);
+			j = next - 1;
+			continue;
+		}
+		if (SHELL_OPERATORS.has(token) && !isEscapedOrQuotedOperator(tokens, j)) break;
+		const wordEnd = shellWordEnd(tokens, j, end);
+		const word = tokens.slice(j, wordEnd).join("");
+		if (word === "--") {
+			const next = Math.min(wordEnd, end);
+			if (next >= end) break;
+			const followingEnd = shellWordEnd(tokens, next, end);
+			const following = tokens.slice(next, followingEnd).join("");
+			if (following.startsWith("-")) break;
+			consume(states, following, next, followingEnd);
+			j = followingEnd - 1;
+			continue;
+		}
+		if (word.startsWith("-") && word !== "-") {
+			if (word.includes("=")) {
+				carryAll(states, wordEnd);
+				j = wordEnd - 1;
+				continue;
+			}
+			const shortLetter = !word.startsWith("--") && /^-[A-Za-z]/.test(word) ? word[1]! : "";
+			const knownShort = shortLetter !== "" && shortValueLetters.includes(shortLetter);
+			if (valueOptions.has(word) || (knownShort && word.length === 2)) {
+				const next = Math.min(skipOneValueWord(tokens, wordEnd, end), end);
+				carryAll(states, next);
+				j = next - 1;
+				continue;
+			}
+			if (knownShort && word.length > 2) {
+				carryAll(states, wordEnd);
+				j = wordEnd - 1;
+				continue;
+			}
+			carryAll(states, wordEnd);
+			carryAll(states, Math.min(skipOneValueWord(tokens, wordEnd, end), end));
+			j = wordEnd - 1;
+			continue;
+		}
+		consume(states, word, j, wordEnd);
+		j = wordEnd - 1;
+	}
+	const candidates: SubcommandCandidate[] = [];
+	for (const entry of record.values()) {
+		for (const firstStart of entry.starts) {
+			candidates.push({ start: firstStart, firstEnd: shellWordEnd(tokens, firstStart, end), parts: entry.prefix.split(" ") });
+		}
+	}
+	return candidates;
+}
+
+function tableHasPrefix(table: ReadonlySet<string>, prefix: string): boolean {
+	for (const entry of table) {
+		if (entry === prefix || entry.startsWith(`${prefix} `)) return true;
+	}
+	return false;
 }
 
 /** True for global options (`-f`, `--registry`) and cargo `+toolchain` selectors. */
