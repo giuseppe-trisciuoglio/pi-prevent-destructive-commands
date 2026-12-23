@@ -46,6 +46,16 @@ export function isAttachedValue(tokens: readonly string[], index: number): boole
 	return attachedValues.get(tokens)?.has(index) ?? false;
 }
 
+export function transferAttachedValues(source: readonly string[], target: string[], sourceIndices: readonly number[]): void {
+	const from = attachedValues.get(source);
+	if (from === undefined || from.size === 0) return;
+	const to = new Set<number>();
+	sourceIndices.forEach((sourceIndex, targetIndex) => {
+		if (from.has(sourceIndex)) to.add(targetIndex);
+	});
+	if (to.size > 0) attachedValues.set(target, to);
+}
+
 /** Per token array: indices of tokens written right after the previous one, with no whitespace or operator between (`.'.'`). */
 const gluedTokens = new WeakMap<readonly string[], Set<number>>();
 

@@ -64,6 +64,7 @@ import {
 	isPowerCommandWord,
 } from "./rules/system";
 import { type CheckResult, SAFE, block } from "./rules/types";
+import { COMMAND_SEPARATORS } from "./token-segments";
 import { isShellOperator, sliceTokens } from "./tokenizer";
 
 export type { CheckResult };
@@ -76,6 +77,80 @@ export interface CheckerOptions {
 }
 
 const DEFAULT_CHECKER_OPTIONS: CheckerOptions = { gitGuardsEnabled: true, networkGuardEnabled: true };
+
+interface DelegatedGitArgs {
+	start: number;
+	end: number;
+	appends: boolean;
+}
+
+const XARGS_VALUE_OPTIONS_SHORT = "adEeIJLnPRsS";
+const XARGS_VALUE_OPTIONS_LONG: ReadonlySet<string> = new Set([
+	"--arg-file",
+	"--delimiter",
+	"--eof",
+	"--max-args",
+	"--max-procs",
+	"--process-slot-var",
+	"--max-replace-cmds",
+	"--max-chars",
+	"--slot-size",
+	"--max-lines",
+	"--max-replace-args",
+]);
+const XARGS_REPLACEMENT_LONG_OPTIONS: ReadonlySet<string> = new Set([
+	"--replace",
+	"--max-replace-args",
+]);
+
+function xargsDelegateGitArgs(tokens: string[], delegationIndex: number): DelegatedGitArgs {
+	const base = delegationIndex + 1;
+	let cursor = base;
+	let appends = true;
+	let optionsEnded = false;
+	while (cursor < tokens.length) {
+		const token = tokens[cursor]!;
+		if (!optionsEnded && token === "--") {
+			optionsEnded = true;
+			cursor++;
+			continue;
+		}
+		if (!optionsEnded && token.startsWith("--")) {
+			const equals = token.indexOf("=");
+			const name = equals === -1 ? token : token.slice(0, equals);
+			if (XARGS_REPLACEMENT_LONG_OPTIONS.has(name)) appends = false;
+			cursor += equals === -1 && XARGS_VALUE_OPTIONS_LONG.has(name) ? 2 : 1;
+			continue;
+		}
+		if (!optionsEnded && token.startsWith("-") && token !== "-") {
+			let consumesNext = false;
+			for (let index = 1; index < token.length; index++) {
+				const flag = token[index]!;
+				if (flag === "I" || flag === "J") appends = false;
+				if (XARGS_VALUE_OPTIONS_SHORT.includes(flag)) {
+					consumesNext = index === token.length - 1;
+					break;
+				}
+			}
+			cursor += consumesNext ? 2 : 1;
+			continue;
+		}
+		break;
+	}
+	const total = tokens.length - base;
+	const start = Math.max(0, Math.min(cursor - base, total));
+	let absoluteEnd = base + start;
+	while (absoluteEnd < tokens.length && !(COMMAND_SEPARATORS.has(tokens[absoluteEnd]!) && isShellOperator(tokens, absoluteEnd))) absoluteEnd++;
+	return { start, end: Math.max(start, absoluteEnd - base), appends };
+}
+
+function delegatedGitArgs(tokens: string[], delegationIndex: number, command: string): DelegatedGitArgs {
+	if (command === "xargs") return xargsDelegateGitArgs(tokens, delegationIndex);
+	const base = delegationIndex + 1;
+	let absoluteEnd = base;
+	while (absoluteEnd < tokens.length && !(COMMAND_SEPARATORS.has(tokens[absoluteEnd]!) && isShellOperator(tokens, absoluteEnd))) absoluteEnd++;
+	return { start: 0, end: absoluteEnd - base, appends: true };
+}
 
 const nestedVerdicts = new NestedVerdicts();
 
@@ -236,6 +311,7 @@ export function checkTokens(
 	stdinArgs = false,
 	boundaryCwd: string = cwd,
 	options: CheckerOptions = DEFAULT_CHECKER_OPTIONS,
+	gitArgs: DelegatedGitArgs | undefined = undefined,
 ): CheckResult {
 	if (depth > MAX_NESTING_DEPTH) {
 		return block(
@@ -380,7 +456,8 @@ export function checkTokens(
 		if (DELEGATION_COMMANDS.has(token)) {
 			if (i + 1 < tokens.length) {
 				const delegate = sliceTokens(tokens, i + 1);
-				const r = forEachCwd((candidate) => checkTokens(delegate, candidate, depth + 1, true, boundaryCwd, options));
+				const range = delegatedGitArgs(tokens, i, token);
+				const r = forEachCwd((candidate) => checkTokens(delegate, candidate, depth + 1, true, boundaryCwd, options, range));
 				if (r.dangerous) return r;
 			}
 			continue;
@@ -481,8 +558,11 @@ export function checkTokens(
 		}
 
 		if (token === "git") {
+			const gitStdinArgs =
+				stdinArgs &&
+				(gitArgs === undefined || (gitArgs.appends && i >= gitArgs.start && i < gitArgs.end));
 			for (const candidate of cwds) {
-				const r = checkGit(tokens, i, options.gitGuardsEnabled, candidate);
+				const r = checkGit(tokens, i, options.gitGuardsEnabled, candidate, gitStdinArgs);
 				if (r.dangerous) return r;
 			}
 			continue;
