@@ -171,36 +171,73 @@ export const REGISTRY_UNDO_COMMANDS: ReadonlySet<string> = new Set(["cargo", "ge
 // Destructive IaC / Cloud CLIs
 // =============================================================================
 
-/** How a cloud CLI's destructive verb is found among the command's arguments. */
+export interface CloudSubcommandPath {
+	readonly stages: readonly ReadonlySet<string>[];
+	readonly effect: string;
+}
+
 export interface CloudRule {
-	/** Stages of the option-aware subcommand scan (`fly` needs `apps` then `destroy`). Empty for word rules. */
-	readonly path: readonly ReadonlySet<string>[];
-	/** Match the bare word `delete` among the command's own words (gcloud/az, whose command groups vary in depth). */
-	readonly deleteWord?: boolean;
-	/** `apply` with this flag (`-destroy` / `--destroy`) is `destroy` in disguise (terraform/tofu). */
+	readonly paths: readonly CloudSubcommandPath[];
+	readonly triggerWords?: readonly string[];
 	readonly applyDestroyFlag?: boolean;
-	/** What the command destroys, for the block reason. */
 	readonly effect: string;
 }
 
 const DESTROY: ReadonlySet<string> = new Set(["destroy"]);
 
 /** Destructive-verb rules per cloud / IaC CLI, keyed by the command word. */
+function terraformLikePaths(stateEffect: string, workspaceEffect: string, destroyEffect: string): readonly CloudSubcommandPath[] {
+	return [
+		{ stages: [DESTROY], effect: destroyEffect },
+		{ stages: [new Set(["state"]), new Set(["rm"])], effect: stateEffect },
+		{ stages: [new Set(["workspace"]), new Set(["delete"])], effect: workspaceEffect },
+	];
+}
+
+const FLY_PATHS: readonly CloudSubcommandPath[] = [
+	{ stages: [new Set(["apps"]), DESTROY], effect: "destroys the Fly.io app and its machines" },
+	{ stages: [new Set(["machine"]), DESTROY], effect: "destroys a Fly.io machine" },
+	{ stages: [new Set(["volumes"]), DESTROY], effect: "destroys a Fly.io volume and its data" },
+];
+
 export const CLOUD_RULES: ReadonlyMap<string, CloudRule> = new Map<string, CloudRule>([
-	["terraform", { path: [DESTROY], applyDestroyFlag: true, effect: "destroys every resource managed by the Terraform state" }],
-	["tofu", { path: [DESTROY], applyDestroyFlag: true, effect: "destroys every resource managed by the OpenTofu state" }],
-	["pulumi", { path: [DESTROY], effect: "destroys every resource of the Pulumi stack" }],
-	["cdk", { path: [DESTROY], effect: "destroys the deployed CloudFormation stacks" }],
-	["serverless", { path: [new Set(["remove"])], effect: "removes the deployed Serverless service and its resources" }],
-	["sls", { path: [new Set(["remove"])], effect: "removes the deployed Serverless service and its resources" }],
-	["wrangler", { path: [new Set(["delete"])], effect: "deletes the deployed Cloudflare Worker" }],
-	["fly", { path: [new Set(["apps"]), DESTROY], effect: "destroys the Fly.io app and its machines" }],
-	["flyctl", { path: [new Set(["apps"]), DESTROY], effect: "destroys the Fly.io app and its machines" }],
-	["vercel", { path: [new Set(["rm", "remove"])], effect: "removes Vercel projects or deployments" }],
-	["kubectl", { path: [new Set(["delete"])], effect: "deletes Kubernetes resources from the cluster" }],
-	["helm", { path: [new Set(["uninstall", "delete", "un", "del"])], effect: "uninstalls the Helm release and deletes its resources" }],
-	["gcloud", { path: [], deleteWord: true, effect: "deletes Google Cloud resources" }],
-	["az", { path: [], deleteWord: true, effect: "deletes Azure resources" }],
+	[
+		"terraform",
+		{
+			paths: terraformLikePaths("removes items from the Terraform state", "deletes the Terraform workspace and its state", "destroys every resource managed by the Terraform state"),
+			applyDestroyFlag: true,
+			effect: "destroys every resource managed by the Terraform state",
+		},
+	],
+	[
+		"tofu",
+		{
+			paths: terraformLikePaths("removes items from the OpenTofu state", "deletes the OpenTofu workspace and its state", "destroys every resource managed by the OpenTofu state"),
+			applyDestroyFlag: true,
+			effect: "destroys every resource managed by the OpenTofu state",
+		},
+	],
+	[
+		"pulumi",
+		{
+			paths: [
+				{ stages: [DESTROY], effect: "destroys every resource of the Pulumi stack" },
+				{ stages: [new Set(["stack"]), new Set(["rm"])], effect: "deletes the Pulumi stack and its state history" },
+			],
+			effect: "destroys every resource of the Pulumi stack",
+		},
+	],
+	["cdk", { paths: [{ stages: [DESTROY], effect: "destroys the deployed CloudFormation stacks" }], effect: "destroys the deployed CloudFormation stacks" }],
+	["serverless", { paths: [{ stages: [new Set(["remove"])], effect: "removes the deployed Serverless service and its resources" }], effect: "removes the deployed Serverless service and its resources" }],
+	["sls", { paths: [{ stages: [new Set(["remove"])], effect: "removes the deployed Serverless service and its resources" }], effect: "removes the deployed Serverless service and its resources" }],
+	["wrangler", { paths: [{ stages: [new Set(["delete"])], effect: "deletes the deployed Cloudflare Worker" }], effect: "deletes the deployed Cloudflare Worker" }],
+	["fly", { paths: FLY_PATHS, effect: "destroys the Fly.io app and its machines" }],
+	["flyctl", { paths: FLY_PATHS, effect: "destroys the Fly.io app and its machines" }],
+	["vercel", { paths: [{ stages: [new Set(["rm", "remove"])], effect: "removes Vercel projects or deployments" }], effect: "removes Vercel projects or deployments" }],
+	["kubectl", { paths: [{ stages: [new Set(["delete"])], effect: "deletes Kubernetes resources from the cluster" }], effect: "deletes Kubernetes resources from the cluster" }],
+	["helm", { paths: [{ stages: [new Set(["uninstall", "delete", "un", "del"])], effect: "uninstalls the Helm release and deletes its resources" }], effect: "uninstalls the Helm release and deletes its resources" }],
+	["gcloud", { paths: [], triggerWords: ["delete"], effect: "deletes Google Cloud resources" }],
+	["az", { paths: [], triggerWords: ["delete", "purge"], effect: "deletes or permanently purges Azure resources" }],
 ]);
 
 // =============================================================================
@@ -360,6 +397,18 @@ export const WRAPPER_COMMANDS: ReadonlySet<string> = new Set([
  * they appear as an argument (`grep shutdown src/`).
  */
 export const POWER_COMMANDS: ReadonlySet<string> = new Set(["shutdown", "reboot", "poweroff", "halt"]);
+
+export const SYSTEMCTL_POWER_VERBS: ReadonlySet<string> = new Set([
+	"reboot",
+	"poweroff",
+	"halt",
+	"kexec",
+	"soft-reboot",
+	"suspend",
+	"hibernate",
+	"hybrid-sleep",
+	"suspend-then-hibernate",
+]);
 
 /**
  * Commands that execute the first non-flag positional argument as a command,
@@ -655,6 +704,112 @@ export const SQL_CLIENTS: Readonly<Record<string, SqlClientSpec>> = {
 
 /** Command names of the SQL clients in `SQL_CLIENTS`. */
 export const SQL_CLIENT_COMMANDS: ReadonlySet<string> = new Set(Object.keys(SQL_CLIENTS));
+
+export interface SqlClientLauncher {
+	readonly subcommands: readonly string[];
+	readonly operands: number;
+	readonly valueOptions: ReadonlySet<string>;
+	readonly flags: ReadonlySet<string>;
+	readonly commandAfterDoubleDash?: boolean;
+}
+
+function optionSet(...lists: readonly string[]): ReadonlySet<string> {
+	return new Set(lists.join(" ").split(" "));
+}
+
+const DOCKER_GLOBAL_VALUES = "-H --host -c --context -l --log-level --config --tlscacert --tlscert --tlskey";
+const DOCKER_GLOBAL_FLAGS = "-D --debug --tls --tlsverify";
+const PODMAN_GLOBAL_VALUES = "--url --connection --identity --log-level --root --runroot";
+const PODMAN_GLOBAL_FLAGS = "--remote";
+const COMPOSE_GLOBAL_VALUES = "-f --file -p --project-name --profile --env-file --project-directory --parallel --progress --ansi";
+const COMPOSE_GLOBAL_FLAGS = "--compatibility --dry-run --all-resources";
+const EXEC_VALUES = "-u --user -e --env -w --workdir --env-file --detach-keys";
+const EXEC_FLAGS = "-i --interactive -t --tty -d --detach --privileged";
+const RUN_VALUES =
+	"-a --attach -c --cpu-shares -e --env -h --hostname -l --label -m --memory --memory-swap --pids-limit --cpuset-cpus --health-interval --dns-search --annotation -p --publish -u --user -v --volume -w --workdir --name --network --net --network-alias --env-file --label-file --entrypoint --mount --tmpfs --platform --pull --restart --cpus --shm-size --ulimit --add-host --dns --ip --expose --link --device --gpus --ipc --pid --uts --userns --cgroupns --group-add --cap-add --cap-drop --security-opt --sysctl --log-driver --log-opt --runtime --isolation --volumes-from --cidfile --stop-signal --stop-timeout --health-cmd --detach-keys";
+const RUN_FLAGS =
+	"-i --interactive -t --tty -d --detach --rm -P --publish-all -q --quiet --init --privileged --read-only --sig-proxy --no-healthcheck --oom-kill-disable";
+const COMPOSE_EXEC_VALUES = "-e --env -u --user -w --workdir --index";
+const COMPOSE_EXEC_FLAGS = "-i --interactive -t --tty -T --no-TTY -d --detach --privileged";
+const COMPOSE_RUN_VALUES =
+	"-e --env -l --label -p --publish -u --user -v --volume -w --workdir --name --entrypoint --cap-add --cap-drop --pull";
+const COMPOSE_RUN_FLAGS =
+	"-i --interactive -t --tty -T --no-TTY -d --detach --rm -P --service-ports -q --quiet-pull --build --no-deps --use-aliases --remove-orphans";
+
+function containerLauncher(
+	subcommands: readonly string[],
+	values: readonly string[],
+	flags: readonly string[],
+): SqlClientLauncher {
+	return { subcommands, operands: 1, valueOptions: optionSet(...values), flags: optionSet(...flags) };
+}
+
+export const SQL_CLIENT_LAUNCHERS: ReadonlyMap<string, readonly SqlClientLauncher[]> = new Map<string, readonly SqlClientLauncher[]>([
+	[
+		"docker",
+		[
+			containerLauncher(["exec"], [DOCKER_GLOBAL_VALUES, EXEC_VALUES], [DOCKER_GLOBAL_FLAGS, EXEC_FLAGS]),
+			containerLauncher(["run"], [DOCKER_GLOBAL_VALUES, RUN_VALUES], [DOCKER_GLOBAL_FLAGS, RUN_FLAGS]),
+			containerLauncher(
+				["compose", "exec"],
+				[DOCKER_GLOBAL_VALUES, COMPOSE_GLOBAL_VALUES, COMPOSE_EXEC_VALUES],
+				[DOCKER_GLOBAL_FLAGS, COMPOSE_GLOBAL_FLAGS, COMPOSE_EXEC_FLAGS],
+			),
+			containerLauncher(
+				["compose", "run"],
+				[DOCKER_GLOBAL_VALUES, COMPOSE_GLOBAL_VALUES, COMPOSE_RUN_VALUES],
+				[DOCKER_GLOBAL_FLAGS, COMPOSE_GLOBAL_FLAGS, COMPOSE_RUN_FLAGS],
+			),
+		],
+	],
+	[
+		"docker-compose",
+		[
+			containerLauncher(
+				["exec"],
+				[DOCKER_GLOBAL_VALUES, COMPOSE_GLOBAL_VALUES, COMPOSE_EXEC_VALUES],
+				[DOCKER_GLOBAL_FLAGS, COMPOSE_GLOBAL_FLAGS, COMPOSE_EXEC_FLAGS],
+			),
+			containerLauncher(
+				["run"],
+				[DOCKER_GLOBAL_VALUES, COMPOSE_GLOBAL_VALUES, COMPOSE_RUN_VALUES],
+				[DOCKER_GLOBAL_FLAGS, COMPOSE_GLOBAL_FLAGS, COMPOSE_RUN_FLAGS],
+			),
+		],
+	],
+	[
+		"podman",
+		[
+			containerLauncher(["exec"], [PODMAN_GLOBAL_VALUES, EXEC_VALUES], [PODMAN_GLOBAL_FLAGS, EXEC_FLAGS]),
+			containerLauncher(["run"], [PODMAN_GLOBAL_VALUES, RUN_VALUES, "--pod"], [PODMAN_GLOBAL_FLAGS, RUN_FLAGS]),
+		],
+	],
+	[
+		"kubectl",
+		[
+			{
+				subcommands: ["exec"],
+				operands: 1,
+				valueOptions: optionSet(
+					"-n --namespace -c --container -f --filename -s --server -v --context --cluster --user --kubeconfig --token --as --as-group --request-timeout --pod-running-timeout",
+				),
+				flags: optionSet("-i --stdin -t --tty -q --quiet"),
+				commandAfterDoubleDash: true,
+			},
+		],
+	],
+	[
+		"ssh",
+		[
+			{
+				subcommands: [],
+				operands: 1,
+				valueOptions: optionSet("-B -b -c -D -E -e -F -I -i -J -L -l -m -O -o -P -p -Q -R -S -W -w"),
+				flags: optionSet("-4 -6 -A -a -C -f -G -g -K -k -M -N -n -q -s -T -t -V -v -X -x -Y -y"),
+			},
+		],
+	],
+]);
 
 /** A class of destructive SQL statement recognised by keyword (see `rules/data-store.ts`). */
 export interface SqlStatementClass {

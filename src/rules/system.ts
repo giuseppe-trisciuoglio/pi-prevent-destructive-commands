@@ -1,13 +1,13 @@
 /** Detects destructive system commands (`crontab -r`, `shutdown`, ...). */
 
-import { POWER_COMMANDS, SHELL_OPERATORS } from "../config";
+import { POWER_COMMANDS, SHELL_OPERATORS, SYSTEMCTL_POWER_VERBS } from "../config";
 import { isRunAsCommand } from "../cwd-tracking";
+import { findSubcommandIndex } from "./args";
 import { type CheckResult, SAFE, block } from "./types";
 
 const CRONTAB_REMOVE_REASON = "crontab -r removes every cron job of the user without confirmation";
 
-const POWER_REASON =
-	"shutdown/reboot/poweroff/halt powers off or reboots the host and would kill the unattended agent session";
+const POWER_REASON = "this command powers off, reboots or suspends the host and would kill the unattended agent session";
 
 /** Result of scanning one short-option cluster such as `-ri` or `-urobert`. */
 interface ClusterScan {
@@ -53,4 +53,14 @@ export function isPowerCommandWord(token: string): boolean {
 export function checkPowerCommand(tokens: string[], i: number): CheckResult {
 	if (!isPowerCommandWord(tokens[i])) return SAFE;
 	return isRunAsCommand(tokens, i) ? block(POWER_REASON) : SAFE;
+}
+
+export function checkSystemctlPowerCommand(tokens: string[], i: number): CheckResult {
+	if (!isRunAsCommand(tokens, i)) return SAFE;
+	return findSubcommandIndex(tokens, i + 1, SYSTEMCTL_POWER_VERBS) === -1 ? SAFE : block(POWER_REASON);
+}
+
+export function checkInitPowerCommand(tokens: string[], i: number): CheckResult {
+	if (!isRunAsCommand(tokens, i)) return SAFE;
+	return tokens[i + 1] === "0" || tokens[i + 1] === "6" ? block(POWER_REASON) : SAFE;
 }

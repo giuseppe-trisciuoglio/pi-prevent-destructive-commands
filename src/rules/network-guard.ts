@@ -13,6 +13,7 @@
 
 import { isIPv4 } from "node:net";
 import { SHELL_OPERATORS, WRAPPER_COMMANDS } from "../config";
+import { SHELL_COMMAND_KEYWORDS } from "../cwd-tracking";
 import {
 	httpieTargets,
 	rsyncTargets,
@@ -255,16 +256,11 @@ export function isLoopbackHost(hostname: string): boolean {
 /** Prefixes that run the next word as a command, besides `WRAPPER_COMMANDS`. */
 const COMMAND_PREFIXES: ReadonlySet<string> = new Set(["command", "exec", "stdbuf"]);
 
-/**
- * Whether the token at `i` is in command position: at the start of a command,
- * or preceded only by wrappers (`sudo -u root`, `env A=1`, `timeout 10`), so
- * `grep curl README.md` is not mistaken for a curl invocation. A word that
- * follows an option is treated as that option's value.
- */
 export function isCommandPosition(tokens: readonly string[], i: number): boolean {
 	for (let j = i - 1; j >= 0; j--) {
 		const token = tokens[j]!;
 		if (SHELL_OPERATORS.has(token) || token === "(" || token === ")") return true;
+		if (SHELL_COMMAND_KEYWORDS.has(token)) return isCommandPosition(tokens, j);
 		if (
 			WRAPPER_COMMANDS.has(token) ||
 			COMMAND_PREFIXES.has(token) ||

@@ -3,7 +3,7 @@
 - Status: accepted
 - Date: 2026-11-25
 - Author: Giuseppe Trisciuoglio
-- Issue: [#65](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/65)
+- Issues: [#65](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/65), [#167](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/167)
 
 ## Context
 
@@ -24,6 +24,15 @@ Authorization had to follow the existing per-project model (`/git-guards`,
 command position (at the start of a command or after wrappers such as `sudo`,
 `env`, `timeout`, `command`, `exec`) and is invoked from `checkTokens`, so it
 also covers `bash -c`, `xargs`, `find -exec` and heredoc-executed scripts.
+
+The shell keywords `if`, `then`, `elif`, `else`, `while`, `until`, `do`, `{` and
+`!` also introduce a command when the keyword itself is in command position.
+The network guard reuses `SHELL_COMMAND_KEYWORDS` from `src/cwd-tracking.ts`
+and recursively checks the keyword's position. This covers conditions, loop
+bodies, groups, negation and function bodies on one line or several without
+treating keyword-shaped arguments as commands: `echo do curl http://evil.com`
+stays allowed. The change only adds blocks; loopback and disabled-guard
+behavior is unchanged.
 
 - **Only loopback is trusted**: `localhost`, `*.localhost`, `127.0.0.0/8`,
   `::1`, IPv4-mapped `::ffff:127.x.x.x` and `0.0.0.0`. Private networks,
