@@ -3,7 +3,7 @@
 - Status: accepted
 - Date: 2026-11-25
 - Author: Giuseppe Trisciuoglio
-- Issues: [#65](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/65), [#167](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/167)
+- Issues: [#65](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/65), [#167](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/167), [#179](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/179)
 
 ## Context
 
@@ -33,6 +33,27 @@ bodies, groups, negation and function bodies on one line or several without
 treating keyword-shaped arguments as commands: `echo do curl http://evil.com`
 stays allowed. The change only adds blocks; loopback and disabled-guard
 behavior is unchanged.
+
+Three further shells constructs introduce a command position without being
+keywords, wrappers or operators, and are handled in the same backward walk:
+
+- `function <name> {`: the name after `function` and the keyword itself are
+  skipped, so the `{` opens a body whose commands are found. `f() { … }` was
+  already covered through its parentheses.
+- `coproc`, with or without a name (`coproc curl …`, `coproc NAME curl …`,
+  `coproc NAME { curl …; }`): the keyword runs or names the command that
+  follows, and a single word between `coproc` and the command is its name.
+- `builtin`: it runs the following command directly, alone or stacked with
+  `command`.
+
+A redirection written before the command does not end the search for the
+command position: the walk skips the redirect operator and its target, so
+`>o curl http://evil.com` and `if >o curl http://evil.com; then ls; fi` are
+blocked, while a client word that is itself a redirect target stays out of the
+guard (`grep x > curl http.txt` is not a request). Words shaped like the
+constructs keep their meaning as arguments (`echo coproc curl
+http://evil.com` stays allowed, because the walk still reaches the ordinary
+word `echo`).
 
 - **Only loopback is trusted**: `localhost`, `*.localhost`, `127.0.0.0/8`,
   `::1`, IPv4-mapped `::ffff:127.x.x.x` and `0.0.0.0`. Private networks,

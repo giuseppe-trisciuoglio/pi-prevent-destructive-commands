@@ -254,11 +254,17 @@ export function isLoopbackHost(hostname: string): boolean {
 }
 
 /** Prefixes that run the next word as a command, besides `WRAPPER_COMMANDS`. */
-const COMMAND_PREFIXES: ReadonlySet<string> = new Set(["command", "exec", "stdbuf"]);
+const COMMAND_PREFIXES: ReadonlySet<string> = new Set(["command", "exec", "stdbuf", "builtin", "coproc", "function"]);
+
+const REDIRECTION_OPERATORS: ReadonlySet<string> = new Set([">", ">>", "<", "<<", "2>", "2>>"]);
 
 export function isCommandPosition(tokens: readonly string[], i: number): boolean {
 	for (let j = i - 1; j >= 0; j--) {
 		const token = tokens[j]!;
+		if (REDIRECTION_OPERATORS.has(token)) {
+			if (j === i - 1) return false;
+			continue;
+		}
 		if (SHELL_OPERATORS.has(token) || token === "(" || token === ")") return true;
 		if (SHELL_COMMAND_KEYWORDS.has(token)) return isCommandPosition(tokens, j);
 		if (
@@ -270,7 +276,7 @@ export function isCommandPosition(tokens: readonly string[], i: number): boolean
 		) {
 			continue;
 		}
-		if (j > 0 && tokens[j - 1]!.startsWith("-")) continue;
+		if (j > 0 && (tokens[j - 1] === "function" || tokens[j - 1] === "coproc" || tokens[j - 1]!.startsWith("-") || REDIRECTION_OPERATORS.has(tokens[j - 1]!))) continue;
 		return false;
 	}
 	return true;
