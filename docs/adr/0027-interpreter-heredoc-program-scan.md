@@ -190,9 +190,13 @@ import(…)`. The scan walks the program skipping strings, comments, template
 text and regular expressions, so specifier-shaped text inside them is not
 reported, and a word after `.`, `?.` or `#` — across any JavaScript white space
 and line end, the scan reading identifiers by `\p{ID_Continue}` with `$`, U+200C
-and U+200D — is never `import`, `require` or a clause `from`, in every scan. A
-first line starting with `#!` is not program text: the scan skips it, and its
-own readable string literals are checked from the working directory. The clause
+and U+200D — is never `import`, `require` or a clause `from`, in every scan; a
+`//` comment ends at the same four JavaScript line ends (LF, CR, U+2028,
+U+2029). A first line starting with `#!` (also after a BOM) ends at any of
+those line ends and is not program text: the scan skips it, and its own readable
+string literals are checked from the working directory. When that first line is
+unreadable (an unmatched quote), its literals are ignored and the body is still
+scanned. The clause
 scan of `import`/`export` stops at the first word or character that cannot
 belong to a clause (`default`, `await`, a `.`, …); after its closing brace only
 a `from` clause continues, and any other word returns the scan to the normal
@@ -302,6 +306,7 @@ Known limits:
 - A unicode-escaped declaration (`const \u0072equire = …`) is invisible to the scan, while its later `require()` calls are read as specifiers.
 - `eval("globalThis.require = …")` and `new Function(…)` rebind require unnoticed.
 - A computed key (`globalThis[\`require\`] = …`) is the same accepted limit as `globalThis['require'] = …`.
+- Known strict cases that keep the main verdict: `export class A { static { require(…) } }` with a direct call, `export { default as x } from …`, `export { default } from …`, `export * as default from …`, and U+0085 between `.` and the keyword (not valid JavaScript source).
 - `env '-Sbash -s' python3 <<EOF`, `alias python3=bash` and
   `x=$(node <<EOF ...); $x` run the body or its output unnoticed. Main already
   allows all three with `-`.
@@ -399,7 +404,11 @@ after the clause), the Unicode identifier and white-space forms
 (`loader.caférequire`, `loader.caféimport`, `éimport`, NBSP, form feed, U+2028
 and U+FEFF after a dot, `requireé`), and the shebang forms (`--import` and
 `--require` with a path staying blocked, a plain shebang, `--import tsx` and a
-shebang comment with an apostrophe letting the scan continue). They
+shebang comment with an apostrophe letting the scan continue). They cover a
+shebang line ending at LF, CR, U+2028, U+2029 and CRLF, with an unreadable first
+line and a quote in the body, `//` comments ending at those four line ends
+inside and after an export clause and in a property assignment, and a BOM before
+the shebang line. They
 cover captured subshell output, written scripts run later,
 descriptor duplication, `exec`, quoted operators and literals starting with a
 file command. They cover every interpreter heredoc form with options and

@@ -2533,6 +2533,19 @@ for (const body of [
 ]) {
 	case_(writtenScriptTo("tmp/work/probe.mjs", body, "node tmp/work/probe.mjs"), false, `a shebang line without a path lets the scan continue: ${body.split("\n")[1]!.slice(0, 20)}`);
 }
+for (const lineEnd of ["\n", "\r", "\u2028", "\u2029", "\r\n"]) {
+	case_(writtenScriptTo("tmp/work/probe.mjs", `#!/usr/bin/env node${lineEnd}require('../tools/play.mjs')`, "node tmp/work/probe.mjs"), false, `a shebang line ends at any JavaScript line end: allowed, ${JSON.stringify(lineEnd)}`);
+	case_(writtenScriptTo("tmp/work/probe.mjs", `#!/usr/bin/env node${lineEnd}require('../../../other/x.mjs')`, "node tmp/work/probe.mjs"), true, `a shebang line ends at any JavaScript line end: blocked, ${JSON.stringify(lineEnd)}`);
+	case_(writtenScriptTo("tmp/work/probe.mjs", `#!/usr/bin/env node # don't${lineEnd}require('../tools/play.mjs')`, "node tmp/work/probe.mjs"), false, `an unreadable shebang line keeps the body scan: allowed, ${JSON.stringify(lineEnd)}`);
+	case_(writtenScriptTo("tmp/work/probe.mjs", `#!/usr/bin/env node # don't${lineEnd}require('../../../other/x.mjs')`, "node tmp/work/probe.mjs"), true, `an unreadable shebang line keeps the body scan: blocked, ${JSON.stringify(lineEnd)}`);
+	case_(writtenScriptTo("tmp/work/probe.mjs", `#!/usr/bin/env node${lineEnd}const re = /['"]/; require('../../../other/x.mjs')`, "node tmp/work/probe.mjs"), true, `a quote in the body after any shebang line end stays blocked, ${JSON.stringify(lineEnd)}`);
+	case_(writtenScriptTo("tmp/work/probe.mjs", `export { a } // c${lineEnd}require('../tools/play.mjs')`, "node tmp/work/probe.mjs"), false, `a comment ends at any JavaScript line end: allowed, ${JSON.stringify(lineEnd)}`);
+	case_(writtenScriptTo("tmp/work/probe.mjs", `export { a } // c${lineEnd}require('../../../other/x.mjs')`, "node tmp/work/probe.mjs"), true, `a comment ends at any JavaScript line end: blocked, ${JSON.stringify(lineEnd)}`);
+	case_(writtenScriptTo("tmp/work/probe.mjs", `globalThis.require // c${lineEnd} = createRequire(path.resolve('package.json'))\nrequire('../sibling/index.js')`, "node tmp/work/probe.mjs"), true, `a comment ends at any JavaScript line end for property assignments, ${JSON.stringify(lineEnd)}`);
+}
+case_(writtenScriptTo("tmp/work/probe.mjs", "\ufeff#!/usr/bin/env -S node --import '../../../other/x.mjs'\nconst x = 1", "node tmp/work/probe.mjs"), true, "a BOM before the shebang line keeps the path check on it");
+case_(writtenScriptTo("tmp/work/probe.mjs", "\ufeff#!/usr/bin/env node\nrequire('../tools/play.mjs')", "node tmp/work/probe.mjs"), false, "a BOM before the shebang line lets the body scan continue: allowed");
+case_(writtenScriptTo("tmp/work/probe.mjs", "\ufeff#!/usr/bin/env node\nrequire('../../../other/x.mjs')", "node tmp/work/probe.mjs"), true, "a BOM before the shebang line lets the body scan continue: blocked");
 for (const body of [
 	"const c = { ...require('../tools/play.mjs') };",
 	"const c = [...require('../tools/play.mjs')];",

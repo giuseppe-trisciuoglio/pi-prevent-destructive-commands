@@ -944,6 +944,14 @@ const NON_EXPRESSION_ENDING_WORDS: ReadonlySet<string> = new Set([
 	"return", "typeof", "new", "delete", "void", "throw", "do", "else", "case", "yield",
 ]);
 
+function lineEndIndex(program: string, index: number): number {
+	for (let i = index; i < program.length; i++) {
+		const code = program.charCodeAt(i);
+		if (code === 10 || code === 13 || code === 8232 || code === 8233) return i;
+	}
+	return program.length;
+}
+
 function skipSpacesAndComments(program: string, index: number): number | null {
 	let i = index;
 	while (i < program.length) {
@@ -953,8 +961,8 @@ function skipSpacesAndComments(program: string, index: number): number | null {
 			continue;
 		}
 		if (character === "/" && program[i + 1] === "/") {
-			const end = program.indexOf("\n", i);
-			i = end < 0 ? program.length : end + 1;
+			const end = lineEndIndex(program, i);
+			i = end < program.length ? end + 1 : program.length;
 			continue;
 		}
 		if (character === "/" && program[i + 1] === "*") {
@@ -1223,13 +1231,8 @@ function scanCodeAt(program: string, start: number, stop: string | null, scan: S
 			continue;
 		}
 		if (character === "/" && program[i + 1] === "/") {
-			let end = program.indexOf("\n", i);
-			const ls = program.indexOf("\u2028", i);
-			const ps = program.indexOf("\u2029", i);
-			for (const candidate of [end, ls, ps]) {
-				if (candidate >= 0 && (end < 0 || candidate < end)) end = candidate;
-			}
-			if (end < 0) return program.length;
+			const end = lineEndIndex(program, i);
+			if (end >= program.length) return program.length;
 			i = end + 1;
 			continue;
 		}
@@ -1310,12 +1313,12 @@ export function simpleProgramLiterals(program: string, language: "js" | "python"
 	if (SHELL_ANALYSIS_TRIGGERS.some((trigger) => trigger.test(program))) return null;
 	if (language === "js" && (JS_COMMENT_QUOTE.test(program) || JS_NESTED_TEMPLATE.test(program))) return null;
 	const shebangLiterals: string[] = [];
-	if (language === "js" && program.startsWith("#!")) {
-		const lineEnd = program.indexOf("\n");
-		const firstLine = lineEnd < 0 ? program : program.slice(0, lineEnd);
+	if (language === "js" && (program.startsWith("#!") || program.startsWith("\ufeff#!"))) {
+		const lineEnd = lineEndIndex(program, program.startsWith("#!") ? 2 : 3);
+		const firstLine = program.slice(0, lineEnd);
 		const found = extractProgramLiterals(firstLine, "js");
 		if (found !== null) shebangLiterals.push(...found);
-		program = lineEnd < 0 ? "" : program.slice(lineEnd + 1);
+		program = lineEnd < program.length ? program.slice(lineEnd + 1) : "";
 	}
 	const specifierTokens = language === "js" ? relativeModuleSpecifiers(program) : [];
 	let masked = program;
