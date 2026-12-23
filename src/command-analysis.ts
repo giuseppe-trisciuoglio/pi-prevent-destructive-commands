@@ -697,16 +697,45 @@ const REJECTED_SIMPLE_TOKENS: ReadonlySet<string> = new Set([
 	"eval", "source", ".", "exec", "alias", "cd", "mv", "cp", "ln", "chmod",
 ]);
 
+interface IndexedDataToken {
+	token: string;
+	index: number;
+}
+
+interface DataCommand {
+	core: IndexedDataToken[];
+	outputs: string[];
+}
+
 function plainDataHeredoc(tokens: readonly string[], body: string, expands: boolean): PlainDataHeredoc | null {
 	if (expands && /[$`\\]/.test(body)) return null;
 	if (tokens.filter((token) => token === "<<").length !== 1) return null;
-	if (tokens.some((token, index) => REJECTED_SIMPLE_TOKENS.has(token) || /[$`\\]/.test(token) || isGluedToPrevious(tokens, index))) return null;
-	const commands = simpleCommandList(tokens);
-	if (commands === null) return null;
-	const receiverIndex = commands.findIndex((command) => command.includes("<<"));
+	const rawCommands = indexedSimpleCommandList(tokens);
+	if (rawCommands === null) return null;
+	const receiverIndex = rawCommands.findIndex((command) => command.some((entry) => entry.token === "<<"));
 	if (receiverIndex < 0) return null;
-	const writtenFile = dataReceiverFile(commands[receiverIndex]!);
+	const parsedCommands: DataCommand[] = [];
+	for (const rawCommand of rawCommands) {
+		const parsed = stripDataCommandRedirects(rawCommand, tokens);
+		if (parsed === null) return null;
+		parsedCommands.push(parsed);
+	}
+	for (const command of parsedCommands) {
+		for (const entry of command.core) {
+			const glued = isGluedToPrevious(tokens, entry.index) && !isHeredocDashDelimiter(tokens, entry.index);
+			if (REJECTED_SIMPLE_TOKENS.has(entry.token) || /[$`\\]/.test(entry.token) || glued) return null;
+		}
+	}
+	const commands = parsedCommands.map((command) => command.core.map((entry) => entry.token));
+	const writtenFile = dataReceiverFile(commands[receiverIndex]!, parsedCommands[receiverIndex]!.outputs);
 	if (writtenFile === null) return null;
+	const capturedOutputs = parsedCommands
+		.flatMap((command, index) => index === receiverIndex && commands[index]![0] !== "tee" ? [] : command.outputs)
+		.filter((target) => target !== "/dev/null");
+	for (let index = 0; index < parsedCommands.length; index++) {
+		if (index === receiverIndex && commands[index]![0] === "cat") continue;
+		if (parsedCommands[index]!.outputs.some((target) => samePath(target, writtenFile))) return null;
+	}
 
 	const extension = extname(writtenFile);
 	const matchingKind = extension === ".py" ? "python" : NODE_EXTENSIONS.has(extension) ? "node" : null;
@@ -715,10 +744,12 @@ function plainDataHeredoc(tokens: readonly string[], body: string, expands: bool
 	for (let index = 0; index < commands.length; index++) {
 		if (index === receiverIndex) continue;
 		const command = commands[index]!;
+		const commandWord = command[0]!;
+		if (commandWord.includes("/") && capturedOutputs.some((target) => samePath(staticPath(commandWord), target))) return null;
 		const executorIndices = command.flatMap((token, tokenIndex) => HEREDOC_EXECUTOR_COMMANDS.has(systemPathCommandName(token) ?? token) ? [tokenIndex] : []);
 		let scriptIndex = -1;
 		if (executorIndices.length > 0) {
-			const name = command[0]!;
+			const name = commandWord;
 			if (ECHO_LIKE_COMMANDS.has(name)) {
 				const args = plainArgumentIndices(command);
 				if (args === null || executorIndices.some((tokenIndex) => !args.has(tokenIndex))) return null;
@@ -727,6 +758,7 @@ function plainDataHeredoc(tokens: readonly string[], body: string, expands: bool
 				if (executorIndices.length !== 1 || executorIndices[0] !== 0) return null;
 				const script = staticScriptFile(command);
 				if (script === null) return null;
+				if (capturedOutputs.some((target) => samePath(script.path, target))) return null;
 				scriptIndex = script.index;
 				if (SHELL_COMMANDS.has(name)) {
 					if (samePath(script.path, writtenFile)) return null;
@@ -751,18 +783,59 @@ function plainDataHeredoc(tokens: readonly string[], body: string, expands: bool
 	return { language };
 }
 
-function simpleCommandList(tokens: readonly string[]): string[][] | null {
-	const commands: string[][] = [[]];
-	for (const token of tokens) {
+function indexedSimpleCommandList(tokens: readonly string[]): IndexedDataToken[][] | null {
+	const commands: IndexedDataToken[][] = [[]];
+	for (let index = 0; index < tokens.length; index++) {
+		const token = tokens[index]!;
 		if (SIMPLE_SEPARATORS.has(token)) {
-			if (commands.at(-1)!.length === 0) return null;
+			if (commands[commands.length - 1]!.length === 0) return null;
 			commands.push([]);
 		} else {
-			commands.at(-1)!.push(token);
+			commands[commands.length - 1]!.push({ token, index });
 		}
 	}
-	if (commands.at(-1)!.length === 0) commands.pop();
+	if (commands[commands.length - 1]!.length === 0) commands.pop();
 	return commands.length > 0 && commands.every((command) => command.length > 0) ? commands : null;
+}
+
+function isHeredocDashDelimiter(tokens: readonly string[], index: number): boolean {
+	return tokens[index - 1] === "-" && tokens[index - 2] === "<<";
+}
+
+function stripDataCommandRedirects(entries: readonly IndexedDataToken[], tokens: readonly string[]): DataCommand | null {
+	const core: IndexedDataToken[] = [];
+	const outputs: string[] = [];
+	for (let index = 0; index < entries.length;) {
+		const entry = entries[index]!;
+		const token = entry.token;
+		if (token === "2>" || token === "2>>") {
+			if (isEscapedOrQuotedOperator(tokens, entry.index)) return null;
+			const target = entries[index + 1];
+			const descriptor = entries[index + 2];
+			if (token === "2>" && target?.token === "&" && descriptor?.token === "1"
+				&& !isEscapedOrQuotedOperator(tokens, target.index) && !isEscapedOrQuotedOperator(tokens, descriptor.index)) {
+				index += 3;
+				continue;
+			}
+			if (target?.token === "/dev/null") {
+				index += 2;
+				continue;
+			}
+			return null;
+		}
+		if (token === ">" || token === ">>") {
+			if (isEscapedOrQuotedOperator(tokens, entry.index)) return null;
+			const target = entries[index + 1]?.token;
+			const path = staticPath(target);
+			if (path === null) return null;
+			outputs.push(path);
+			index += 2;
+			continue;
+		}
+		core.push(entry);
+		index++;
+	}
+	return { core, outputs };
 }
 
 function staticPath(token: string | undefined): string | null {
@@ -789,9 +862,8 @@ function heredocOperandEnd(command: readonly string[], index: number): number {
 	return cursor + 1;
 }
 
-function dataReceiverFile(command: readonly string[]): string | null {
+function dataReceiverFile(command: readonly string[], outputs: readonly string[]): string | null {
 	if (command[0] === "cat") {
-		let output: string | null = null;
 		let heredocs = 0;
 		for (let index = 1; index < command.length;) {
 			const token = command[index]!;
@@ -800,18 +872,13 @@ function dataReceiverFile(command: readonly string[]): string | null {
 				if (end < 0) return null;
 				heredocs++;
 				index = end;
-			} else if (token === ">" || token === ">>") {
-				if (output !== null) return null;
-				output = staticPath(command[index + 1]);
-				if (output === null) return null;
-				index += 2;
 			} else if (token.startsWith("-") && token !== "-") {
 				index++;
 			} else {
 				return null;
 			}
 		}
-		return heredocs === 1 ? output : null;
+		return heredocs === 1 && outputs.length === 1 ? outputs[0]! : null;
 	}
 	if (command[0] !== "tee") return null;
 	let output: string | null = null;
