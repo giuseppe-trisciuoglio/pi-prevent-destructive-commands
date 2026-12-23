@@ -429,6 +429,10 @@ function findLaunchedCommands(tokens: readonly string[]): ReadonlyMap<number, nu
 	return launched;
 }
 
+export function isLaunchedSqlClient(tokens: readonly string[], i: number): boolean {
+	return findLaunchedCommands(tokens).has(i);
+}
+
 export interface SqlInlineInput {
 	index: number;
 	text: string;

@@ -47,6 +47,16 @@ The inline SQL is found by the parser of the destructive-statement guard
 glued shell words, keeps the generic analysis. The destructive-statement
 classification is untouched.
 
+The client is recognised both where it is run as a command (directly or behind
+`sudo`, `env` and the other wrappers) and where it is the command started by one
+of the container launchers shared with the destructive-statement guard
+([#104](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/104)):
+`docker [container] exec` / `run`, `docker compose exec` / `run`,
+`docker-compose exec` / `run`, `podman [container] exec` / `run` and
+`kubectl exec`, with the launcher's own options, operands and nested known
+launchers skipped. A client name that is only an argument of another program
+(`echo psql …`) is not covered.
+
 Earlier revisions removed the comment text. Two reviews found clients that read
 a `/*` differently from the guard, which hid executed SQL from the scan.
 
@@ -54,10 +64,16 @@ a `/*` differently from the guard, which hid executed SQL from the scan.
 
 - `psql -c "/* x */ SELECT 1"`, `mysql -e "SELECT 1 /* note */"` and
   `sqlite3 app.db "/* c */ SELECT 1"` are allowed by the workdir guard.
+- The same forms are allowed when the client runs inside a container or a pod:
+  `docker exec db psql -c '/* x */ SELECT 1'`,
+  `docker compose exec db psql -c '/* x */ SELECT 1'`,
+  `podman exec db psql -c '/* x */ SELECT 1'` and
+  `kubectl exec db -- psql -c '/* x */ SELECT 1'`.
 - Paths stay blocked wherever they are written, e.g.
   `psql -c "/* c */ COPY t TO '/etc/x'"`,
   `psql -c "COPY t FROM/* c */'/etc/passwd'"` and
-  `sqlite3 app.db ".read /etc/x.sql"`.
+  `sqlite3 app.db ".read /etc/x.sql"`, also behind the container commands
+  (`docker exec db psql -c "COPY t FROM/* c */'/etc/passwd'" is blocked).
 - `psql -c "/* x */ DROP TABLE t"` stays blocked by the data-store guard.
 - SQL files and heredocs are unchanged: their content is not path-scanned.
 
@@ -73,5 +89,6 @@ allowed: `sys_exec`, untrusted procedural languages, or `PROGRAM` supplied by a
 psql variable. It can only be written on purpose and needs high privileges, and
 equivalent forms that build the path are allowed without this change.
 
-Clients reached only through an opaque wrapper that the workdir guard does not
-descend into (for example `docker exec db psql -c …`) keep the generic analysis.
+Clients started through a nested shell string (`docker exec db sh -c "psql …"`)
+keep the generic analysis, and so does a client started by a launcher outside
+the list.
