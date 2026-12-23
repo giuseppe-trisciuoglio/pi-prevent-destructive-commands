@@ -1617,6 +1617,10 @@ interface TextConstruct {
 }
 
 function enclosingTextConstructs(tokens: readonly string[], target: number): TextConstruct[] | null {
+	return textConstructs(tokens)?.filter((construct) => construct.start < target && construct.close > target) ?? null;
+}
+
+function textConstructs(tokens: readonly string[]): TextConstruct[] | null {
 	const open: TextConstruct[] = [];
 	const closed: TextConstruct[] = [];
 	for (let index = 0; index < tokens.length; index++) {
@@ -1678,7 +1682,7 @@ function enclosingTextConstructs(tokens: readonly string[], target: number): Tex
 		}
 	}
 	if (open.length > 0) return null;
-	return closed.filter((construct) => construct.start < target && construct.close > target);
+	return closed;
 }
 
 interface TextOutputState {
@@ -1921,6 +1925,7 @@ function checkCommandTokens(
 	const literalAssignments = new Map<string, string>();
 	let acceptsInitialAssignments = true;
 	let tildeScope = { end: 0, relative: false };
+	const consumedTexts = collectConsumedTexts(tokens);
 
 	for (const entry of cursor) {
 		const { token, index: i, startsCommand } = entry;
@@ -1981,6 +1986,19 @@ function checkCommandTokens(
 		for (const path of writtenOperands.get(i) ?? []) {
 			const result = checkPath(path, "write");
 			if (result.dangerous && !checkPath(path, "read").dangerous) return result;
+		}
+
+		for (const { consumer, text } of consumedTexts.get(i) ?? []) {
+			if (consumer === "shell") {
+				const result = checkNested(text);
+				if (result.dangerous && !checkNested(text.replace(ESCAPED_WORD, "_")).dangerous) return result;
+				continue;
+			}
+			for (const word of unescapedConsumerWords(text, consumer)) {
+				if (!looksLikePath(word) || (hasShellVariable(word) && !/^[/~]/.test(word))) continue;
+				const result = checkPath(word, "read");
+				if (result.dangerous) return result;
+			}
 		}
 
 		if (token === "find") {
@@ -2471,6 +2489,368 @@ function checkCommandTokens(
 	}
 
 	return SAFE;
+}
+
+const STDIN_SHELL_COMMANDS: ReadonlySet<string> = new Set([...SHELL_COMMANDS, "ash", "csh", "tcsh", "mksh", "rbash"]);
+
+const CONSUMER_REDIRECT_OPERATORS: ReadonlySet<string> = new Set([">", ">>", "<", "<<", "2>", "2>>"]);
+
+const ASSIGNMENT_BUILTINS: ReadonlySet<string> = new Set(["export", "declare", "typeset", "local", "readonly"]);
+
+const MAX_CONSUMED_LENGTH = 100_000;
+
+const STDIN_FILTERS: ReadonlyMap<string, number> = new Map([
+	["cat", 0], ["sort", 0], ["uniq", 0], ["head", 0], ["tail", 0], ["grep", 1], ["sed", 1], ["tr", 2], ["tee", Infinity],
+]);
+
+const FIRST_SHELL_VARIABLE = /\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))/y;
+
+const ESCAPED_WORD = /[^\s'"`;|&<>()\\]*\\[^][^\s'"`;|&<>()\\]*/g;
+
+type Consumer = "shell" | "xargs" | "read";
+
+interface ConsumedText {
+	consumer: Consumer;
+	text: string;
+}
+
+interface FirstShellText {
+	text: string;
+	usesVariable: boolean;
+}
+
+function consumerName(token: string): string {
+	return commandName(token).toLowerCase().replace(/\.exe$/, "");
+}
+
+function firstShellText(tokens: readonly string[], index: number, variables: ReadonlyMap<string, string>): FirstShellText | null {
+	const origin = tokenSource(tokens);
+	const start = origin?.starts[index];
+	if (origin === undefined || start === undefined) return null;
+	const source = origin.text;
+	let text = "";
+	let usesVariable = false;
+	let quote: "'" | '"' | "$'" | null = null;
+	for (let i = start; i < source.length; i++) {
+		const character = source[i]!;
+		const next = source[i + 1] ?? "";
+		if (quote === null && /[\s|&;<>()]/.test(character)) break;
+		if (quote === "'" || quote === "$'") {
+			if (character === "'") quote = null;
+			else if (quote === "$'" && character === "\\" && (next === "\\" || next === "'")) text += source[++i];
+			else text += character;
+		} else if (character === "\\") {
+			if (next !== "\n") text += quote === '"' && !/[$`"\\]/.test(next) ? character + next : next;
+			i++;
+		} else if (character === '"') {
+			quote = quote === null ? '"' : null;
+		} else if (quote === null && character === "'") {
+			quote = "'";
+		} else if (quote === null && character === "$" && next === "'") {
+			quote = "$'";
+			i++;
+		} else if (character === "`" || (character === "$" && next === "(")) {
+			return null;
+		} else if (character === "$") {
+			FIRST_SHELL_VARIABLE.lastIndex = i;
+			const match = FIRST_SHELL_VARIABLE.exec(source);
+			if (match === null) {
+				text += character;
+				continue;
+			}
+			const name = match[1] ?? match[2]!;
+			const value = variables.get(name);
+			usesVariable ||= value !== undefined;
+			text += value ?? (name === "HOME" ? match[0] : "_");
+			if (text.length > MAX_CONSUMED_LENGTH) return null;
+			i = FIRST_SHELL_VARIABLE.lastIndex - 1;
+		} else {
+			text += character;
+		}
+	}
+	return text.length > MAX_CONSUMED_LENGTH ? null : { text, usesVariable };
+}
+
+function isConsumerRedirectStart(tokens: readonly string[], index: number): boolean {
+	const token = tokens[index]!;
+	if (CONSUMER_REDIRECT_OPERATORS.has(token)) return true;
+	return token === "&" && (tokens[index + 1] === ">" || tokens[index + 1] === ">>");
+}
+
+function skipConsumerRedirect(tokens: readonly string[], index: number): number {
+	let cursor = tokens[index] === "&" ? index + 1 : index;
+	cursor += tokens[cursor] === "<<" && tokens[cursor + 1] === "<" ? 2 : 1;
+	if (tokens[cursor] === "&") cursor++;
+	return cursor < tokens.length ? joinedWord(tokens, cursor).end : cursor;
+}
+
+function argumentIndices(tokens: readonly string[], head: number): number[] {
+	const indices: number[] = [];
+	const end = textCommandOutputEnd(tokens, head);
+	for (let index = joinedWord(tokens, head).end; index < end;) {
+		if (isConsumerRedirectStart(tokens, index)) {
+			index = skipConsumerRedirect(tokens, index);
+		} else if (/^\d+$/.test(tokens[index]!) && CONSUMER_REDIRECT_OPERATORS.has(tokens[index + 1] ?? "")) {
+			index++;
+		} else if (tokens[index] === "(") {
+			let depth = 0;
+			do {
+				if (tokens[index] === "(") depth++;
+				else if (tokens[index] === ")") depth--;
+				index++;
+			} while (index < end && depth > 0);
+		} else {
+			indices.push(index);
+			index = joinedWord(tokens, index).end;
+		}
+	}
+	return indices;
+}
+
+function shellReadsStdin(tokens: readonly string[], head: number): boolean {
+	const args = argumentIndices(tokens, head);
+	for (let k = 0; k < args.length; k++) {
+		const word = tokens[args[k]!]!;
+		if (/^-[A-Za-z]*c[A-Za-z]*$/.test(word)) return false;
+		if (/^-[A-Za-z]*s[A-Za-z]*$/.test(word)) return true;
+		if (/^-[A-Za-z]*[oO]$/.test(word)) k++;
+		else if (!word.startsWith("-") || word === "--") return false;
+	}
+	return true;
+}
+
+function xargsKeepsBackslashes(tokens: readonly string[], head: number): boolean {
+	const args = argumentIndices(tokens, head);
+	const command = xargsCommandIndex(tokens, head + 1, textCommandOutputEnd(tokens, head));
+	return args.some((index) => {
+		if (command >= 0 && index >= command) return false;
+		const cluster = /^-([^-aEeIiLnPsRSJd]*)(d?)/.exec(tokens[index]!);
+		return /^--(?:null$|delimiter)/.test(tokens[index]!) || cluster?.[1]!.includes("0") === true || cluster?.[2] === "d";
+	});
+}
+
+function readKeepsBackslashes(tokens: readonly string[], head: number): boolean {
+	const args = argumentIndices(tokens, head);
+	for (let k = 0; k < args.length; k++) {
+		const word = tokens[args[k]!]!;
+		if (!word.startsWith("-") || word === "--") return false;
+		if (word.slice(1).split(/[adinNptu]/)[0]!.includes("r")) return true;
+		if (shortOptionConsumesNext(word, "adinNptu")) k++;
+	}
+	return false;
+}
+
+function commandStart(tokens: readonly string[], index: number): number {
+	let start = index;
+	while (start > 0) {
+		const redirects = tokens[start - 1] === "&" && (CONSUMER_REDIRECT_OPERATORS.has(tokens[start - 2] ?? "") || tokens[start]?.startsWith(">"));
+		if (!redirects && isSimpleCommandSeparator(tokens, start - 1)) break;
+		start--;
+	}
+	return start;
+}
+
+function redirectsStdin(tokens: readonly string[], from: number): boolean {
+	const words = tokens.slice(from, textCommandOutputEnd(tokens, from));
+	return words.includes("<") || words.includes("<<");
+}
+
+function passesStdinOn(tokens: readonly string[], start: number): boolean {
+	const head = commandWordOf(tokens, start, textCommandOutputEnd(tokens, start));
+	const name = consumerName(tokens[head] ?? "");
+	const operands = STDIN_FILTERS.get(name);
+	if (operands === undefined || redirectsStdin(tokens, start)) return false;
+	const args = argumentIndices(tokens, head).map((index) => tokens[index]!);
+	if (name === "grep" && args.some((word) => /^-[A-Za-z]*[rR]|recursive$/.test(word))) return false;
+	return args.filter((word) => !/^(?:-.*|\d+)$/.test(word)).length <= operands;
+}
+
+function readsStdinOf(tokens: readonly string[], consumer: number, from: number, constructs: readonly TextConstruct[]): boolean {
+	let current = commandStart(tokens, consumer);
+	if (redirectsStdin(tokens, current)) return false;
+	let bound = consumer;
+	for (;;) {
+		let stage = current;
+		while (stage > from && (tokens[stage - 1] === "|" || (tokens[stage - 1] === "&" && tokens[stage - 2] === "|"))) {
+			stage = commandStart(tokens, tokens[stage - 1] === "|" ? stage - 1 : stage - 2);
+		}
+		if (stage !== current && !passesStdinOn(tokens, stage)) return false;
+		const construct = constructs
+			.filter((candidate) => candidate.start > from && candidate.start < bound && candidate.close > consumer)
+			.sort((a, b) => b.start - a.start)[0];
+		if (construct === undefined) return true;
+		if (tokens[construct.start - 1]?.endsWith("$") || redirectsStdin(tokens, construct.close + 1)) return false;
+		current = bound = construct.start;
+	}
+}
+
+function consumersBetween(tokens: readonly string[], from: number, to: number, constructs?: readonly TextConstruct[]): Consumer[] {
+	const consumers: Consumer[] = [];
+	for (let index = from; index < to; index++) {
+		const name = consumerName(tokens[index]!);
+		if (name !== "xargs" && name !== "read" && !STDIN_SHELL_COMMANDS.has(name)) continue;
+		if (!isWrappedCommandWord(tokens, index)) continue;
+		if (constructs !== undefined && !readsStdinOf(tokens, index, from, constructs)) continue;
+		if (name === "xargs") {
+			if (!xargsKeepsBackslashes(tokens, index)) consumers.push("xargs");
+		} else if (name === "read") {
+			if (!readKeepsBackslashes(tokens, index)) consumers.push("read");
+		} else if (shellReadsStdin(tokens, index)) {
+			consumers.push("shell");
+		}
+	}
+	return consumers;
+}
+
+function pipeConsumers(tokens: readonly string[], head: number, constructs: readonly TextConstruct[]): Set<Consumer> {
+	const consumers = new Set<Consumer>();
+	const follow = (from: number) => {
+		let end = textCommandOutputEnd(tokens, from);
+		while (tokens[end] === "|") {
+			const start = tokens[end + 1] === "&" ? end + 2 : end + 1;
+			const construct = constructs.find((candidate) => candidate.start === start);
+			const after = construct === undefined ? start : construct.close + 1;
+			end = textCommandOutputEnd(tokens, after);
+			if (construct !== undefined && redirectsStdin(tokens, after)) continue;
+			for (const consumer of consumersBetween(tokens, start, construct?.close ?? end, constructs)) consumers.add(consumer);
+		}
+	};
+	follow(head);
+	const enclosing = constructs
+		.filter((construct) => construct.start < head && construct.close > head)
+		.sort((a, b) => b.start - a.start);
+	for (const construct of enclosing) {
+		follow(construct.close + 1);
+		const opener = construct.start - 1;
+		if (tokens[opener]?.endsWith("$") && simpleCommandStart(tokens, opener) !== opener) break;
+	}
+	return consumers;
+}
+
+function hereStringConsumers(tokens: readonly string[], redirect: number, constructs: readonly TextConstruct[]): Consumer[] {
+	const start = commandStart(tokens, redirect);
+	const close = tokens[start - 1] === ")" ? start - 1 : start;
+	const construct = constructs.find((candidate) => candidate.close === close);
+	if (construct === undefined) return consumersBetween(tokens, start, redirect);
+	return consumersBetween(tokens, construct.start, construct.close, constructs);
+}
+
+function firstShellWords(tokens: readonly string[], indices: readonly number[], variables: ReadonlyMap<string, string>): FirstShellText[] {
+	const words: FirstShellText[] = [];
+	let length = 0;
+	for (const index of indices) {
+		const word = firstShellText(tokens, index, variables);
+		if (word === null) continue;
+		length += word.text.length + 1;
+		if (length > MAX_CONSUMED_LENGTH) return [];
+		words.push(word);
+	}
+	return words;
+}
+
+function printedText(tokens: readonly string[], head: number, variables: ReadonlyMap<string, string>): string {
+	const words = firstShellWords(tokens, argumentIndices(tokens, head), variables).map((word) => word.text);
+	const isPrintf = consumerName(tokens[head]!) === "printf";
+	let interprets = isPrintf;
+	while (!isPrintf && /^-[neE]+$/.test(words[0] ?? "")) interprets = words.shift()!.includes("e") || interprets;
+	const plainFormat = isPrintf && words.length > 1 && /^(?:%[sb]|\\[nt]|\s)*$/.test(words[0]!);
+	const text = plainFormat ? words.slice(1).join("\n") : words.join(" ");
+	return interprets ? text.replace(/(?<!\\)\\n/g, "\n").replace(/(?<!\\)\\t/g, "\t") : text;
+}
+
+function collectConsumedTexts(tokens: readonly string[]): Map<number, ConsumedText[]> {
+	const consumed = new Map<number, ConsumedText[]>();
+	if (!tokenSource(tokens)?.text.includes("\\")) return consumed;
+	let variables = new Map<string, string>();
+	const scopes: Map<string, string>[] = [];
+	const constructs = textConstructs(tokens) ?? [];
+	const add = (index: number, consumers: Iterable<Consumer>, text: string) => {
+		if (!text.includes("\\")) return;
+		for (const consumer of new Set(consumers)) consumed.set(index, [...(consumed.get(index) ?? []), { consumer, text }]);
+	};
+	for (let index = 0; index < tokens.length; index++) {
+		const token = tokens[index]!;
+		if (token === "(" && isShellOperator(tokens, index)) scopes.push(new Map(variables));
+		if (token === ")" && isShellOperator(tokens, index)) variables = scopes.pop() ?? variables;
+		if (token === "for") variables.delete(tokens[index + 1] ?? "");
+		if (ASSIGNMENT_PREFIX.test(token) && !isGluedToPrevious(tokens, index)) {
+			const start = simpleCommandStart(tokens, index);
+			const end = simpleCommandEnd(tokens, index);
+			const command = commandWordOf(tokens, start, end);
+			if (command < end && !ASSIGNMENT_BUILTINS.has(tokens[command]!)) continue;
+			const word = firstShellText(tokens, index, variables);
+			const name = ASSIGNMENT_PREFIX.exec(token)![1]!;
+			if (word === null) {
+				variables.delete(name);
+				continue;
+			}
+			const value = word.text.slice(word.text.indexOf("=") + 1);
+			const earlier = /^(?:&&|\|\|)$/.test(tokens[start - 1] ?? "") ? variables.get(name) : undefined;
+			const kept = earlier === undefined ? value : `${earlier}\n${value}`;
+			if (kept.length > MAX_CONSUMED_LENGTH) variables.delete(name);
+			else variables.set(name, kept);
+			continue;
+		}
+		if (token === "<<<" || (token === "<<" && tokens[index + 1] === "<")) {
+			const target = index + (token === "<<<" ? 1 : 2);
+			const word = firstShellText(tokens, target, variables);
+			if (word !== null) add(target, hereStringConsumers(tokens, index, constructs), word.text);
+			index = target - 1;
+			continue;
+		}
+		const name = consumerName(token);
+		if ((name === "read" || name === "unset") && isWrappedCommandWord(tokens, index)) {
+			for (const arg of argumentIndices(tokens, index)) variables.delete(tokens[arg]!);
+		}
+		const isShell = STDIN_SHELL_COMMANDS.has(name);
+		if (!isShell && name !== "eval" && !TEXT_COMMANDS.has(name)) continue;
+		if (!isWrappedCommandWord(tokens, index) && !(name === "eval" && isCommandPosition(tokens, index))) continue;
+		if (TEXT_COMMANDS.has(name)) {
+			const consumers = pipeConsumers(tokens, index, constructs);
+			if (consumers.size > 0) add(index, consumers, printedText(tokens, index, variables));
+			continue;
+		}
+		const args = argumentIndices(tokens, index);
+		const flag = isShell ? args.findIndex((arg) => /^-[A-Za-z]*c[A-Za-z]*$/.test(tokens[arg]!)) : -1;
+		if (isShell && flag < 0) continue;
+		const script = tokens[args[flag + 1] ?? -1] === "--" ? flag + 2 : flag + 1;
+		const known = firstShellWords(tokens, isShell ? args.slice(script, script + 1) : args, variables);
+		if (known.some((word) => word.usesVariable)) add(index, ["shell"], known.map((word) => word.text).join(" "));
+	}
+	return consumed;
+}
+
+function unescapedConsumerWords(text: string, consumer: "xargs" | "read"): string[] {
+	const words: string[] = [];
+	let word = "";
+	let escaped = false;
+	let quote: string | null = null;
+	const flush = () => {
+		if (escaped) words.push(word);
+		word = "";
+		escaped = false;
+	};
+	for (let i = 0; i < text.length; i++) {
+		const character = text[i]!;
+		if (quote !== null) {
+			if (character === quote) quote = null;
+			else {
+				escaped ||= character === "\\";
+				word += character === "\\" ? "" : character;
+			}
+		} else if (character === "\\") {
+			escaped = true;
+			word += text[++i] ?? "";
+		} else if (consumer === "xargs" && (character === "'" || character === '"')) {
+			quote = character;
+		} else if (/\s/.test(character)) {
+			flush();
+		} else {
+			word += character;
+		}
+	}
+	flush();
+	return words;
 }
 
 const nestedVerdicts = new NestedVerdicts();
