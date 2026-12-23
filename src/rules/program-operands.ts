@@ -509,13 +509,15 @@ const CONCAT_OPERATOR: Record<ProgramLanguage, RegExp> = {
 
 const REGEX_CALL = /(?:\bre\.(?:sub|subn|match|fullmatch|search|compile|findall|finditer|split)|\bRegExp|\bRegexp\.new)\s*\(\s*$/;
 
+const PRINT_CALL = /\bconsole\.(?:debug|error|info|log|warn)\s*\(\s*$/;
+
 /**
  * Extracts the string literals of an inline program. Returns `null` when the
  * scan ends inside an unterminated literal (e.g. a quote inside a regex
  * literal desynchronised it): the caller then falls back to the generic,
  * conservative token analysis.
  */
-export function extractProgramLiterals(program: string, language: ProgramLanguage): string[] | null {
+export function extractProgramLiterals(program: string, language: ProgramLanguage, printedOutputIsData = false): string[] | null {
 	const quotes = LITERAL_QUOTES[language];
 	const literals: string[] = [];
 	let i = 0;
@@ -572,7 +574,11 @@ export function extractProgramLiterals(program: string, language: ProgramLanguag
 		const separator = SLASH_ONLY.test(value) && !FS_CALL.test(before);
 		// `d + '/x.json'` appends to a path built at runtime: the fragment is relative to it, not absolute.
 		const fragment = CONCAT_OPERATOR[language].test(before);
-		if (!precededByRegexCall && !separator) literals.push(fragment ? value.replace(/^\/+/, "") : value);
+		const printed = printedOutputIsData &&
+			language === "js" &&
+			!(delimiter === "`" && value.includes("${")) &&
+			PRINT_CALL.test(before);
+		if (!precededByRegexCall && !separator && !printed) literals.push(fragment ? value.replace(/^\/+/, "") : value);
 		i = j + delimiter.length;
 	}
 	return literals;
