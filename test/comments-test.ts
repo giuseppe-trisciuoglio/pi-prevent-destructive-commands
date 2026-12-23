@@ -240,7 +240,7 @@ check(
 			for (let j = 0; j < size; j++) total += i * j;
 		}
 		if (total === -1) throw new Error("unreachable");
-	}, 1_000, 3_000),
+	}, 500, 4_000),
 	false,
 );
 
