@@ -3,7 +3,7 @@
 - Status: accepted
 - Date: 2026-12-22
 - Author: Giuseppe Trisciuoglio
-- Issues: [#109](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/109), [#114](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/114), [#132](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/132), [#134](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/134), [#147](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/147)
+- Issues: [#109](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/109), [#114](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/114), [#132](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/132), [#134](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/134), [#147](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/147), [#161](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/161)
 - Related: [ADR 0012](0012-program-and-pattern-operands.md), [ADR 0016](0016-cd-tracking.md), issue #12, issue #61
 
 ## Context
@@ -179,6 +179,36 @@ flow, a function, substitution, backtick, `eval`, `source`, `.`, `exec`, alias,
 background execution, a dynamic or quote-glued path, or multiple heredocs keeps
 the previous verdict. SQL analysis is unchanged.
 
+Node resolves a relative module specifier from the folder of the script file,
+not from the working directory (#161). When the written file is the script that
+runs on the same line, the literal scan now also reports the string literals of
+relative module specifiers in a JavaScript body: static `import … from`, a bare
+`import`, dynamic `import()`, `export … from` and a bare `require()` call whose
+specifier starts with `./` or `../`. The scan walks the program skipping
+strings, comments, template text and regular expressions, so specifier-shaped
+text inside them is not reported; `require` reached through another name
+(`myrequire`) or as a property (`obj.require`) is not a specifier either. A
+specifier is accepted only as a plain single- or double-quoted string without
+escapes; backtick or runtime-built specifiers keep the previous verdict, and an
+`import`/`require` shape that cannot be read with certainty relaxes nothing.
+The specifiers stop being ordinary literals and are resolved from the folder of
+the written file, the resolved path still being checked against the working
+directory as a read, so `cat > tmp/work/probe.mjs <<'EOF'\nimport { launch }
+from '../../tools/play.mjs';\nEOF\nnode tmp/work/probe.mjs` is allowed while the
+same script with `'../../../other/x.mjs'` stays blocked. A path given to an `fs`
+function is not a specifier: `fs.readFileSync('../../tools/x')` in the same body
+is still resolved from the working directory and stays blocked, and so does any
+other literal. When the script is written to a dynamic target (`cat > "$F"`),
+when the interpreter runs another file, or when any other refusing form applies,
+the verdict is the one of the line without this change. The resolution stays
+lexical, like every other check of the guard: a script folder reached through a
+symbolic link is not traced. A consequence of the new base folder is that a
+specifier resolving inside the project's own VCS metadata directory (importing
+`.git/config.mjs` from the written script) is now allowed as a read, like
+`cat .git/config`; on the previous behaviour it was blocked only because of the
+wrong base folder. Python bodies keep the previous rule: their `import` paths
+are resolved from the working directory, and their bodies are unaffected.
+
 Direct home and parent joins in inline programs and interpreter heredocs are
 covered by [ADR 0036](0036-inline-program-outside-roots.md). Other paths built
 at runtime remain out of scope.
@@ -278,7 +308,15 @@ operands, `<<-` with quoted delimiters and tab-indented terminators, and the
 kept verdicts for stderr to a file, `>&2`, a pipe, redirects to the written file
 and an output redirect run later (`bash f.sh`, `./f.sh`, `node f.sh`,
 `bash < f.sh`, wrappers, `make -f`, `git apply`), and that unrelated redirects,
-quoted `>` and text readings of the output stay allowed. They cover captured subshell output, written scripts run later,
+quoted `>` and text readings of the output stay allowed. They cover the relative
+module specifiers of #161: `import`, `require`, `await import`, `export … from`
+and multiline `import` forms resolved from the folder of the written script,
+also with `2>&1`, `2>/dev/null` and a `>` output redirect on the runner, with
+`tee`, an unquoted delimiter and absolute or dot-slash written and running
+paths, and the kept blocks for specifiers that leave the project, `fs` paths, a
+specifier inside a string or a comment, `myrequire`, `obj.require`, a
+backtick-imported or runtime-built specifier, a dynamic written path (`"$F"`),
+a top-level `../` specifier and a Python heredoc. They cover captured subshell output, written scripts run later,
 descriptor duplication, `exec`, quoted operators and literals starting with a
 file command. They cover every interpreter heredoc form with options and
 wrappers, blocked literal bodies, unrelated and receiving executors, multiple

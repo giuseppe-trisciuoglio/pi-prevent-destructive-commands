@@ -51,7 +51,7 @@ import { collectSqlInlineInputs, isLaunchedSqlClient } from "./data-store";
 import { NETWORK_GUARD_CLIENTS } from "./network-guard";
 import { collectWrittenOperands } from "./write-operands";
 import { LINE_EXECUTORS } from "./quoted-tilde";
-import { isAbsolute } from "node:path";
+import { isAbsolute, dirname } from "node:path";
 import { systemPathCommandName } from "../system-path-command";
 import { COMMAND_SEPARATORS } from "../token-segments";
 import {
@@ -2494,9 +2494,29 @@ function analyzeCommandWorkdir(command: string, cwd: string, depth: number, runs
 		(tokens) => checkCommandTokens(tokens, cwd, depth, cwd),
 		(body) => checkCommandWorkdir(body, cwd, depth + 1),
 		undefined,
-		(literals) => {
-			for (const literal of literals) {
+		(scan) => {
+			for (const literal of scan.literals) {
 				const r = checkProgramLiteral(literal, cwd, cwd, depth);
+				if (r.dangerous) return r;
+			}
+			if (scan.scriptFile === null) {
+				for (const specifier of scan.specifiers) {
+					const r = checkProgramLiteral(specifier, cwd, cwd, depth);
+					if (r.dangerous) return r;
+				}
+				return SAFE;
+			}
+			const resolved = resolvePath(scan.scriptFile, cwd);
+			if (resolved === null) {
+				for (const specifier of scan.specifiers) {
+					const r = checkProgramLiteral(specifier, cwd, cwd, depth);
+					if (r.dangerous) return r;
+				}
+				return SAFE;
+			}
+			const scriptFolder = dirname(resolved);
+			for (const specifier of scan.specifiers) {
+				const r = checkPathInsideWorkdir(specifier, scriptFolder, cwd, "read");
 				if (r.dangerous) return r;
 			}
 			return SAFE;

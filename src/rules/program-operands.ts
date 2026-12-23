@@ -901,11 +901,318 @@ export function joinedProgramOutsideRoot(program: string, language: "js" | "pyth
 
 const URL_WITH_OUTSIDE_PATH = /^(?=[\s\S]*:\/\/)[\s\S]*(?:^|\s)(?:\/|~|\.\.(?:\/|\s|$))/;
 
-export function simpleProgramLiterals(program: string, language: "js" | "python"): string[] | null {
+interface ModuleSpecifierToken {
+	value: string;
+	start: number;
+	end: number;
+}
+
+export interface ProgramLiterals {
+	literals: string[];
+	specifiers: string[];
+}
+
+const JS_WORD_CHARACTER = /[$\w]/;
+
+const NON_EXPRESSION_ENDING_WORDS: ReadonlySet<string> = new Set([
+	"return", "typeof", "new", "delete", "void", "throw", "do", "else", "case", "yield",
+]);
+
+function skipSpacesAndComments(program: string, index: number): number | null {
+	let i = index;
+	while (i < program.length) {
+		const character = program[i]!;
+		if (character === " " || character === "\t" || character === "\n" || character === "\r") {
+			i++;
+			continue;
+		}
+		if (character === "/" && program[i + 1] === "/") {
+			const end = program.indexOf("\n", i);
+			i = end < 0 ? program.length : end + 1;
+			continue;
+		}
+		if (character === "/" && program[i + 1] === "*") {
+			const end = program.indexOf("*/", i + 2);
+			if (end < 0) return null;
+			i = end + 2;
+			continue;
+		}
+		return i;
+	}
+	return i;
+}
+
+function quotedStringEnd(program: string, index: number): number | null {
+	const quote = program[index]!;
+	let i = index + 1;
+	while (i < program.length) {
+		const character = program[i]!;
+		if (character === "\\") {
+			i += 2;
+			continue;
+		}
+		if (character === quote) return i + 1;
+		if (character === "\n") return null;
+		i++;
+	}
+	return null;
+}
+
+function plainQuotedValue(program: string, index: number): { value: string; end: number } | null {
+	const quote = program[index];
+	if (quote !== "'" && quote !== '"') return null;
+	const end = quotedStringEnd(program, index);
+	if (end === null) return null;
+	const raw = program.slice(index + 1, end - 1);
+	if (raw.includes("\\")) return null;
+	return { value: raw, end };
+}
+
+function regexEnd(program: string, index: number): number | null {
+	let inClass = false;
+	let i = index + 1;
+	while (i < program.length) {
+		const character = program[i]!;
+		if (character === "\\") {
+			i += 2;
+			continue;
+		}
+		if (character === "\n") return null;
+		if (inClass) {
+			if (character === "]") inClass = false;
+		} else if (character === "[") {
+			inClass = true;
+		} else if (character === "/") {
+			i++;
+			while (i < program.length && JS_WORD_CHARACTER.test(program[i]!)) i++;
+			return i;
+		}
+		i++;
+	}
+	return null;
+}
+
+function recordIfRelative(value: string, start: number, end: number, out: ModuleSpecifierToken[]): void {
+	if (value.startsWith("./") || value.startsWith("../")) out.push({ value, start, end });
+}
+
+function specifierArgument(program: string, start: number, out: ModuleSpecifierToken[]): number | null {
+	const at = skipSpacesAndComments(program, start);
+	if (at === null) return null;
+	const quote = program[at];
+	if (quote !== "'" && quote !== '"') return at;
+	const value = plainQuotedValue(program, at);
+	if (value === null) return null;
+	const after = skipSpacesAndComments(program, value.end);
+	if (after === null) return null;
+	const closing = program[after];
+	if (closing !== "," && closing !== ")") return value.end;
+	recordIfRelative(value.value, at, value.end, out);
+	return value.end;
+}
+
+function templateEnd(program: string, index: number, out: ModuleSpecifierToken[]): number | null {
+	let i = index + 1;
+	while (i < program.length) {
+		const character = program[i]!;
+		if (character === "\\") {
+			i += 2;
+			continue;
+		}
+		if (character === "`") return i + 1;
+		if (character === "$" && program[i + 1] === "{") {
+			const end = scanCodeAt(program, i + 2, "}", out);
+			if (end === null) return null;
+			i = end + 1;
+			continue;
+		}
+		i++;
+	}
+	return null;
+}
+
+const FROM_PASS_CHARACTERS = new Set([" ", "\t", "\n", "\r", "{", "}", ",", "*", "."]);
+
+function fromScan(program: string, start: number, out: ModuleSpecifierToken[]): number | null {
+	let i = start;
+	while (i < program.length) {
+		const character = program[i]!;
+		if (character === "'" || character === '"') {
+			const end = quotedStringEnd(program, i);
+			if (end === null) return null;
+			i = end;
+			continue;
+		}
+		if (character === "`") {
+			const end = templateEnd(program, i, out);
+			if (end === null) return null;
+			i = end;
+			continue;
+		}
+		if (character === "/" && (program[i + 1] === "/" || program[i + 1] === "*")) {
+			const skipped = skipSpacesAndComments(program, i);
+			if (skipped === null) return null;
+			i = skipped;
+			continue;
+		}
+		if (JS_WORD_CHARACTER.test(character)) {
+			let j = i + 1;
+			while (j < program.length && JS_WORD_CHARACTER.test(program[j]!)) j++;
+			if (program.slice(i, j) === "from") {
+				const quoteAt = skipSpacesAndComments(program, j);
+				if (quoteAt === null) return null;
+				const quote = program[quoteAt];
+				if (quote === "'" || quote === '"') {
+					const value = plainQuotedValue(program, quoteAt);
+					if (value === null) return null;
+					recordIfRelative(value.value, quoteAt, value.end, out);
+					return value.end;
+				}
+			}
+			i = j;
+			continue;
+		}
+		if (!FROM_PASS_CHARACTERS.has(character)) return i;
+		i++;
+	}
+	return program.length;
+}
+
+function scanWord(
+	program: string,
+	word: string,
+	end: number,
+	previous: string,
+	out: ModuleSpecifierToken[],
+): number | null {
+	if (previous === ".") return end;
+	if (word === "require") {
+		const open = skipSpacesAndComments(program, end);
+		if (open === null) return null;
+		if (program[open] !== "(") return end;
+		return specifierArgument(program, open + 1, out);
+	}
+	if (word === "import") {
+		const open = skipSpacesAndComments(program, end);
+		if (open === null) return null;
+		const character = program[open];
+		if (character === "(") return specifierArgument(program, open + 1, out);
+		if (character === "'" || character === '"') {
+			const value = plainQuotedValue(program, open);
+			if (value === null) return null;
+			recordIfRelative(value.value, open, value.end, out);
+			return value.end;
+		}
+		return fromScan(program, open, out);
+	}
+	if (word === "export") {
+		const open = skipSpacesAndComments(program, end);
+		if (open === null) return null;
+		return fromScan(program, open, out);
+	}
+	return end;
+}
+
+function scanCodeAt(program: string, start: number, stop: string | null, out: ModuleSpecifierToken[]): number | null {
+	let i = start;
+	let expressionEnds = false;
+	let previous = "";
+	let braceDepth = 0;
+	while (i < program.length) {
+		const character = program[i]!;
+		if (stop !== null && character === stop && braceDepth === 0) return i;
+		if (character === " " || character === "\t" || character === "\n" || character === "\r") {
+			i++;
+			continue;
+		}
+		if (character === "\\") {
+			i += 2;
+			expressionEnds = false;
+			continue;
+		}
+		if (character === "/" && program[i + 1] === "/") {
+			const end = program.indexOf("\n", i);
+			if (end < 0) return program.length;
+			i = end + 1;
+			continue;
+		}
+		if (character === "/" && program[i + 1] === "*") {
+			const end = program.indexOf("*/", i + 2);
+			if (end < 0) return null;
+			i = end + 2;
+			continue;
+		}
+		if (character === "'" || character === '"') {
+			const end = quotedStringEnd(program, i);
+			if (end === null) return null;
+			i = end;
+			expressionEnds = true;
+			previous = character;
+			continue;
+		}
+		if (character === "`") {
+			const end = templateEnd(program, i, out);
+			if (end === null) return null;
+			i = end;
+			expressionEnds = true;
+			previous = character;
+			continue;
+		}
+		if (character === "/") {
+			if (expressionEnds) {
+				i++;
+				expressionEnds = false;
+				previous = character;
+				continue;
+			}
+			const end = regexEnd(program, i);
+			if (end === null) return null;
+			i = end;
+			expressionEnds = true;
+			previous = character;
+			continue;
+		}
+		if (JS_WORD_CHARACTER.test(character)) {
+			let j = i + 1;
+			while (j < program.length && JS_WORD_CHARACTER.test(program[j]!)) j++;
+			const word = program.slice(i, j);
+			const after = scanWord(program, word, j, previous, out);
+			if (after === null) return null;
+			i = after;
+			expressionEnds = !NON_EXPRESSION_ENDING_WORDS.has(word);
+			previous = program[j - 1]!;
+			continue;
+		}
+		if (character === "{" && stop !== null) braceDepth++;
+		if (character === "}" && stop !== null && braceDepth > 0) braceDepth--;
+		i++;
+		expressionEnds = character === ")" || character === "]";
+		previous = character;
+	}
+	return program.length;
+}
+
+function relativeModuleSpecifiers(program: string): ModuleSpecifierToken[] | null {
+	const out: ModuleSpecifierToken[] = [];
+	return scanCodeAt(program, 0, null, out) === null ? null : out;
+}
+
+export function simpleProgramLiterals(program: string, language: "js" | "python"): ProgramLiterals | null {
 	if (SHELL_ANALYSIS_TRIGGERS.some((trigger) => trigger.test(program))) return null;
 	if (language === "js" && (JS_COMMENT_QUOTE.test(program) || JS_NESTED_TEMPLATE.test(program))) return null;
-	const literals = extractProgramLiterals(program, language);
-	if (literals?.some((literal) => URL_WITH_OUTSIDE_PATH.test(literal))) return null;
-	const changesDirectory = literals?.some((literal) => literal.split("\n").some((line) => RUNS_CD.test(line.trim())));
-	return changesDirectory ? null : literals;
+	const specifierTokens = language === "js" ? relativeModuleSpecifiers(program) : [];
+	if (specifierTokens === null) {
+		const literals = extractProgramLiterals(program, language);
+		return literals === null ? null : { literals, specifiers: [] };
+	}
+	let masked = program;
+	for (const token of [...specifierTokens].reverse()) {
+		masked = masked.slice(0, token.start) + " ".repeat(token.end - token.start) + masked.slice(token.end);
+	}
+	const literals = extractProgramLiterals(masked, language);
+	if (literals === null) return null;
+	if (literals.some((literal) => URL_WITH_OUTSIDE_PATH.test(literal))) return null;
+	const changesDirectory = literals.some((literal) => literal.split("\n").some((line) => RUNS_CD.test(line.trim())));
+	if (changesDirectory) return null;
+	return { literals, specifiers: specifierTokens.map((token) => token.value) };
 }

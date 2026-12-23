@@ -2262,6 +2262,50 @@ case_(`cat > f.mjs <<-'EOF'
 fs.rmSync('/etc/x')
 EOF
 node f.mjs`, true, "an outside path in the tab-stripping heredoc stays blocked");
+const heredocWrittenProbe = (body: string, rest: string) => `cat > tmp/work/probe.mjs <<'EOF'\n${body}\nEOF\n${rest}`;
+const writtenScriptTo = (written: string, body: string, rest: string) => `cat > ${written} <<'EOF'\n${body}\nEOF\n${rest}`;
+for (const body of [
+	"import { launch } from '../../tools/play.mjs';",
+	"require('../../tools/play.mjs');",
+	"await import('../../tools/play.mjs');",
+	"export * from '../../tools/play.mjs';",
+	"import {\n  launch,\n} from '../../tools/play.mjs';",
+]) {
+	for (const run of ["node tmp/work/probe.mjs", "node tmp/work/probe.mjs 2>&1", "node tmp/work/probe.mjs > out.txt"]) {
+		case_(heredocWrittenProbe(body, run), false, `a relative module specifier resolves from the folder of the written script: ${body.split("\n")[0]} | ${run}`);
+	}
+}
+for (const body of [
+	"import { launch } from '../../../other/x.mjs';",
+	"require('../../../other/x.mjs');",
+	"await import('../../../other/x.mjs');",
+	"export * from '../../../other/x.mjs';",
+]) {
+	for (const run of ["node tmp/work/probe.mjs", "node tmp/work/probe.mjs 2>&1", "node tmp/work/probe.mjs > out.txt"]) {
+		case_(heredocWrittenProbe(body, run), true, `a relative module specifier that leaves the project stays blocked: ${body.split("\n")[0]} | ${run}`);
+	}
+}
+for (const run of ["node tmp/work/probe.mjs", "node tmp/work/probe.mjs 2>&1", "node tmp/work/probe.mjs > out.txt"]) {
+	case_(heredocWrittenProbe("import fs from 'fs';\nfs.readFileSync('../../tools/x')", run), true, `a path given to an fs function is still resolved from the working directory: ${run}`);
+	case_(heredocWrittenProbe("const note = \"import x from '../../../outside/a.mjs'\";", run), true, `a specifier written inside a string literal stays a checked literal: ${run}`);
+	case_(heredocWrittenProbe("myrequire('../../../outside/b.mjs');", run), true, `another function named like require keeps the present verdict: ${run}`);
+	case_(heredocWrittenProbe("obj.require('../../../outside/c.mjs');", run), true, `require as a property keeps the present verdict: ${run}`);
+	case_(heredocWrittenProbe("const s = '../../tools/play.mjs';\nrequire(s);", run), true, `a specifier built at runtime keeps the present verdict: ${run}`);
+}
+case_(heredocWrittenProbe("// import x from '../../../outside/d.mjs'\nconst a = 1;", "node tmp/work/probe.mjs"), true, "a specifier written inside a comment keeps the present verdict");
+case_(heredocWrittenProbe("import { x } from '../../.git/config.mjs';", "node tmp/work/probe.mjs"), false, "a specifier resolving inside the project is read like any project file");
+case_(heredocWrittenProbe("import { x } from '../../../.git/config.mjs';", "node tmp/work/probe.mjs"), true, "a specifier resolving into VCS metadata outside the project stays blocked");
+case_("cat > \"$F\" <<'EOF'\nimport { launch } from '../../tools/play.mjs';\nEOF\nnode \"$F\"", true, "a script written to a dynamic path keeps the present verdict");
+case_(`cat > ${CWD}/tmp/work/probe.mjs <<'EOF'\nimport { launch } from '../../tools/play.mjs';\nEOF\nnode tmp/work/probe.mjs`, false, "an absolute written path still matches the running script");
+case_(writtenScriptTo("tmp/work/probe.mjs", "import { launch } from '../../tools/play.mjs';", `node ${CWD}/tmp/work/probe.mjs`), false, "a written script run by its absolute path keeps the specifier resolution");
+case_(writtenScriptTo("./tmp/work/probe.mjs", "import { launch } from '../../tools/play.mjs';", "node ./tmp/work/probe.mjs"), false, "a dot-slash written path keeps the specifier resolution");
+case_(`tee tmp/work/probe.mjs <<'EOF'\nimport { launch } from '../../tools/play.mjs';\nEOF\nnode tmp/work/probe.mjs`, false, "a script written by tee keeps the specifier resolution");
+case_(`tee tmp/work/probe.mjs <<'EOF'\nrequire('../../../other/x.mjs');\nEOF\nnode tmp/work/probe.mjs`, true, "an outside specifier written by tee stays blocked");
+case_(`cat > tmp/work/probe.mjs <<EOF\nimport { launch } from '../../tools/play.mjs';\nEOF\nnode tmp/work/probe.mjs`, false, "an unquoted delimiter with a plain body keeps the specifier resolution");
+case_(writtenScriptTo("probe.mjs", "import { x } from '../outside.mjs';", "node probe.mjs"), true, "a specifier resolving above the working directory of a top-level script stays blocked");
+case_(heredocWrittenProbe("import { x } from './sib.mjs';\nimport helper from '../helpers/h.mjs';", "node tmp/work/probe.mjs"), false, "specifiers inside the project folder stay allowed");
+case_(`cat > tmp/work/probe.py <<'EOF'\nimport os\nos.system('rm -rf /etc')\nEOF\npython3 tmp/work/probe.py`, true, "a Python heredoc keeps the shell analysis");
+case_(`node --input-type=module <<'EOF'\nimport x from '../../../outside/s.mjs';\nconsole.log(x)\nEOF`, true, "a stdin program keeps resolving specifiers from the working directory");
 for (const execute of ["bash f.sh", "./f.sh", "node f.sh", "bash < f.sh"]) {
 	case_(`cat > f.mjs <<'EOF'
 const a = 7 / 2;
