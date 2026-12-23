@@ -3,7 +3,7 @@
 - Status: accepted
 - Date: 2026-12-05
 - Author: Giuseppe Trisciuoglio
-- Issue: [#71](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/71), [#103](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/103), [#171](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/171)
+- Issue: [#71](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/71), [#103](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/103), [#171](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/171), [#172](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/172)
 
 ## Context
 
@@ -30,7 +30,7 @@ are already traversed by the checker.
 | `cdk` | `destroy` |
 | `serverless`, `sls` | `remove` |
 | `wrangler` | `delete` |
-| `fly`, `flyctl` | `apps destroy`, `machine destroy`, `volumes destroy` (two-stage scan) |
+| `fly`, `flyctl` | `apps destroy` (also `app`, and `delete`/`remove`/`rm` for the verb), `machine destroy` (also `machines`, `m`, and `remove`/`rm`) and `volumes destroy` (also `volume`, `vol`, `v`, and `delete`/`rm`) (two-stage scan) |
 | `vercel` | `rm`, `remove` |
 | `kubectl` | `delete` |
 | `helm` | `uninstall`, `delete`, `un`, `del` |
@@ -64,7 +64,14 @@ stage (`pulumi --cwd stack stack rm prod`, `pulumi --stack stack stack rm`,
 allowed (`pulumi stack ls`/`select`, `pulumi --cwd stack stack ls`,
 `terraform state list`/`show`, `terraform workspace list`/`select`,
 `terraform workspace select delete`, `fly machine list`,
-`fly -a machine machine list`, `fly volumes list`, `az keyvault list`/`show`).
+`fly -a machine machine list`, `fly volumes list`, `az keyvault list`/`show`). Fly group
+and verb names come from the flyctl source (`cmd.Aliases` in `internal/command`):
+`apps` = `app`, its verb `destroy` = `delete`/`remove`/`rm`; `machine` =
+`machines`/`m`, its verb `destroy` = `remove`/`rm`; `volumes` =
+`volume`/`vol`/`v`, its verb `destroy` = `delete`/`rm`. The block reason names
+the matched path with the alternatives of each stage joined by `/` (for example
+`fly machine/machines/m destroy/remove/rm`), which stays readable with several
+names per stage.
 
 ## Consequences
 
@@ -82,4 +89,8 @@ allowed (`pulumi stack ls`/`select`, `pulumi --cwd stack stack ls`,
 - Residual false-positive class extended to `az ... purge`: a resource or a
   separated flag value literally named `purge` is blocked, for the same
   reason as `delete` above. `az keyvault show -n purge-test` stays allowed.
+- The stage scan treats every token that names a cloud CLI as that CLI's
+  command, so a harmless text command that mentions a blocked form is blocked:
+  `echo fly machines destroy abc`, like `echo fly machine destroy abc` before.
+  Mentioning allowed forms (`echo fly machines list`) stays allowed.
 - A new CLI is added by one row in `CLOUD_RULES`.
