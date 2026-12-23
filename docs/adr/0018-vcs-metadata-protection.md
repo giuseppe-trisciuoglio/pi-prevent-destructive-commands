@@ -91,7 +91,7 @@ handling (readable, not writable; see
   `rm -rf node_modules/* {dist,build,coverage,.cache}` (repository in the last
   `node_modules` entry) and `rm -rf big/*/* dist/*` (repository in the last
   entry of a two-level glob) stay blocked whatever the operand order, as
-  they were when every operand had its own budget. When the budget runs out
+  long as the expansions together fit in the budget. When the budget runs out
   the rest is not examined and the command keeps today's verdict (allowed
   unless another rule blocks it): blocking it would stop ordinary clean-ups
   of large folders. An empty alternative of a brace list (`{dist,build,}`) is
@@ -163,12 +163,10 @@ handling (readable, not writable; see
   `cp`, redirects, `tee`, `chmod`, `truncate`, `dd` and the file tools are no
   longer covered while the workdir guard is off.
 - Symlinks are not resolved: a link pointing to `.git` is not recognized.
-- A repository root beyond the whole command budget is not detected,
-  although earlier per-operand budgets would have found it: a command whose
-  expansions together examine more than the one budget, with a repository
-  root only in the part of the last expansion beyond the budget, is allowed,
-  where a budget per operand blocked it (the same command with the
-  repository-root operand first is blocked).
+- When the expansions of a command together need more than the one budget, a
+  repository root in the part not examined is missed, in any operand and
+  whatever the order: with more than 4096 matching folders in total,
+  `rm -rf a/* b/*` can be allowed where a budget per operand blocked it.
 - Negated name or path tests count as restricting, so
   `find . -not -name x -delete` and `find . ! -name x -delete` are allowed in a
   repository root although they reach `.git`.
