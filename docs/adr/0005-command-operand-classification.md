@@ -178,6 +178,13 @@ shell variable and keeps its previous verdict. Scripts that follow a
 redirect still receive no new exemption, so their existing verdicts do not
 change. See issue #128.
 
+The extra reading that replaces quoted texts with a placeholder would join a
+`sed` file name to the next command across `$'\n'`
+(`sed '1r in.txt'$'\n'"s|a|$X|" f`). When that reading reports an unverifiable
+`sed` script, it is repeated with those newlines kept. Only `\n` is recognized:
+the same command written with `$'\x0a'` or `$'\012'` is blocked although its
+target is literal.
+
 Known limits, where a variable target stays allowed:
 
 - Scripts the parser does not read completely: `sed "s/a/b/e;w $X" f`,

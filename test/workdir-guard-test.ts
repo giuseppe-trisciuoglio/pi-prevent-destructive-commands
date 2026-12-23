@@ -534,6 +534,15 @@ for (const name of ["row", "r1", "w", "W", "READ_FROM", "A", "line", "n"]) {
 	case_(`sed "$${name},\\$w $X" f`, true, "a write after a variable to last-line range is blocked");
 	case_(`sed -e "\${${name}}w $X" f`, true, "an expression with a variable address is blocked");
 }
+for (const command of [
+	`sed -i '1r header.txt'$'\\n'"s|@V@|$V|" f`,
+	`sed '1w out'$'\\n'"s|a|$X|" f`,
+	`sed "1r in.txt"$'\\n'"s|a|$X|" f`,
+	`sed 'r in.txt'$'\\n'"\${N}d" f`,
+	`sed 's|a|b|w out'$'\\n'"s|a|$X|" f`,
+]) case_(command, false, "a literal target before an ANSI-C newline and a variable stays allowed");
+case_(`sed '1r in.txt'$'\\n'"w $X" f`, true, "a variable target after an ANSI-C newline is blocked");
+case_(`sed '1r in.txt'$'\\n'"s|a|$X|;w $Y" f`, true, "a later variable target after an ANSI-C newline is blocked");
 case_("sed \"$1r $2\" f", true, "positional parameters as line and target are blocked");
 case_("sed \"$(wc -l < f)r $X\" f", true, "a substitution line address does not hide a variable target");
 case_("sed \"s/a/b/${g}w $X\" f", true, "a variable substitution flag does not hide a variable target");

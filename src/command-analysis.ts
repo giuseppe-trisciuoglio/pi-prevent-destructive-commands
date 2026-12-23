@@ -1321,6 +1321,8 @@ export function shellCommandScripts(tokens: readonly string[], index: number): s
 	return script === undefined ? [] : scriptWordReadings(tokens, script);
 }
 
+export const UNVERIFIABLE_SED_SCRIPT = "sed script contains operations that cannot be verified against the working directory";
+
 export interface SedOperandClassification {
 	nonFileScriptIndices: Set<number>;
 	scriptFilePaths: string[];
