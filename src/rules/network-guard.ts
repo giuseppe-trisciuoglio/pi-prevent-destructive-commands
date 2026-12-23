@@ -13,6 +13,7 @@
 
 import { isIPv4 } from "node:net";
 import { SHELL_OPERATORS, WRAPPER_COMMANDS } from "../config";
+import { runsAsCommandWord } from "./workdir-guard";
 import { SHELL_COMMAND_KEYWORDS } from "../cwd-tracking";
 import {
 	httpieTargets,
@@ -340,6 +341,7 @@ export function isCommandPosition(tokens: readonly string[], i: number): boolean
 	const previous = tokens[i - 1];
 	const targets = redirectionsByLastToken(tokens);
 	if (!targets.has(i - 1) && (previous === "function" || (previous === "coproc" && tokens[i + 1] === "{"))) return false;
+	if (runsAsCommandWord(tokens, i)) return true;
 	for (let j = i - 1; j >= 0; j--) {
 		const redirection = targets.get(j);
 		if (redirection !== undefined) {

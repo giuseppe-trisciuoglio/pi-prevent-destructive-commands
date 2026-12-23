@@ -1,9 +1,9 @@
 # ADR 0030: A path attached to a short option
 
 - Status: accepted
-- Date: 2026-12-22
+- Date: 2026-12-22 (extended 2026-12-23 for wrappers, system paths and old-style `tar`, issue #143)
 - Author: Giuseppe Trisciuoglio
-- Issue: [#125](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/125)
+- Issue: [#125](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/125), [#143](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/143)
 - Related: [ADR 0005](0005-command-operand-classification.md), [ADR 0028](0028-quoted-prose-workdir-guard.md), [#142](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/142)
 
 ## Context
@@ -76,7 +76,25 @@ The command is recognised through the wrappers the guard already follows
 (`sudo`, `env`, `timeout`, `nice`, `ionice`, `time`, ...), each with its own
 list of options that take a value, including durations with a unit, through
 `xargs` and inside a `find -exec` body. The global options of `p4` that take a
-value are skipped together with it.
+value are skipped together with it. Issue #143 adds `stdbuf`, `setsid`, `doas`,
+`flock`, `caffeinate`, `watch` and `command -p` to the wrappers, each with its
+own option table (`stdbuf -oL`, `doas -u`, `watch -n`, `caffeinate -w`, ...).
+`flock -c` is deliberately left out of the table: its value is a shell command
+string, and consuming it would blind the guard to the string.
+
+A command word written with a system path (`/usr/bin/curl`) is replaced by its base name once, before any rule of the destructive checker or the workdir guard runs, so both forms get the same rules. This happens only when the word is certainly run as a command (first word of a command, after a wrapper with its options and operands, or the command of `find -exec` or `xargs`) and the base name is a command the guard knows. A redirect target, a lock file of `flock`, an option value or an argument keeps its path and is checked as a path; so does any doubtful case (after `)`, after `command -v`, `sudo -e` or `sudo -l`, behind `parallel`, behind an unlisted wrapper such as `docker exec`) and any command the guard does not know (`/usr/bin/which`, `/bin/date`, `/usr/bin/aws`). The system directories are a closed list (`/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, `/usr/local/sbin`, `/opt/homebrew/bin`, `/opt/homebrew/sbin`), compared with the exact directory of the word, so a word with `..` is never accepted (`/Users/other/evil/ls`, `/usr/bin/../../Users/other/node a.js`).
+
+Replacing the word in the token list keeps every index, so the per-token information (attached values, glued tokens, quoted operators, source positions) stays valid. Reading the base name rule by rule was tried first and dropped: rules that still read the original word were skipped while the path check on it was gone, which allowed writes over system programs, wrappers written with a path and writes into `.git`.
+
+Behind `stdbuf`, `setsid`, `doas`, `flock`, `caffeinate`, `watch` and `command`, a power command, a piped SQL client or a string executor is recognised only where the option tables find the command, so `stdbuf -oL grep reboot app.log` and `command -v shutdown` stay allowed while `doas reboot` and `stdbuf -oL shutdown now` are blocked. The network guard skips the lock file of `flock` (`flock l curl https://example.com` is blocked).
+
+`tar` also accepts its options without a dash as the first argument
+(`tar czf /dev/null src`). The first argument after `tar` is read as an
+old-style option cluster when it is a word of letters that are all known `tar`
+letters, and `f` takes its value from the rest of the cluster or, when it is
+the last letter, from the next word. The archive-mode detection sees the
+old-style cluster letters, so `tar czf /etc/x.tgz src` is blocked like
+`tar -czf /etc/x.tgz src`.
 
 `tar -C/etc` and `make -C..` keep their dedicated check, which runs first and
 covers the `-C` value whatever follows it.
@@ -106,6 +124,24 @@ Known limits:
 - a redirection before the option (`2>/dev/null curl -o/etc/x`,
   `curl URL 2>&1 -o/etc/x`);
 - `go -C dir build -o=...` and `go test -o=...` are outside the table.
+- a command word under a path that is not a system directory (`/Users/other/evil/ls`,
+  `/etc/x/python3`, `/usr/bin/../../Users/other/node`) keeps the text of the whole
+  command line and the previous verdict; the directories are a closed list
+  (`/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, `/usr/local/sbin`,
+  `/opt/homebrew/bin`, `/opt/homebrew/sbin`) compared with the exact directory, so
+  a word with `..` is never accepted; a single-segment form such as `/script` also
+  keeps its previous verdict;
+- `flock` is followed past the lock file that is its first operand: `flock l cp -t/etc a`,
+  `flock -n l cp -t/etc a` and `flock -w 5 l cp -t/etc a` are blocked, while
+  `flock l sed 's|../../../../x|y|' f`, `flock l npm test` and `flock -n l -c 'npm test'`
+  keep their verdict.
 
-Follow-up work, not covered here: wrappers the guard does not list (`setsid`,
-`stdbuf`, `doas`, `watch`, `flock`, `caffeinate`, `command -p`).
+## Extension (#143)
+
+- Date: 2026-12-23
+- Scope: the wrappers above, system-path command words and `tar` options without a dash.
+  `docker exec`, `parallel`, `npx` as a wrapper and compilers without a list of valueless
+  letters are issue #190; `flock -c` strings are not analysed.
+- Known limits kept from before: `watch` is followed only to block, `tar cfz /dev/null src`
+  (`f` not last) stays blocked, and a lock file named like a command (`flock halt npm test`)
+  is read as one.

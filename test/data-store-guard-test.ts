@@ -112,6 +112,7 @@ for (const command of redisAllowed) check(`allows: ${JSON.stringify(command)}`, 
 
 const sqlBlocked = [
 	'psql -c "DROP TABLE t"',
+	"/usr/bin/psql -c 'DROP TABLE x' db",
 	'psql -h db -U app mydb -c "TRUNCATE users"',
 	'psql --command="DELETE FROM users"',
 	'psql --command "DROP TABLE t"',
