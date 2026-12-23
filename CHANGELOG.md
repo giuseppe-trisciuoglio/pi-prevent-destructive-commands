@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Network guard: every supported request and remote-access client is now found after `if`, `then`, `elif`, `else`, `while`, `until`, `do`, `{` and `!` when the keyword itself is in command position, including multi-line scripts, function bodies and `bash -c`. External requests such as `for p in 1; do curl http://evil.com; done`, `if true; then ssh evil.com; fi` and `! wget http://evil.com` are blocked; loopback targets, disabled-guard behavior and keyword-shaped arguments such as `echo do curl http://evil.com` and `grep -r then curl.txt` stay allowed. See issue #167 and `docs/adr/0015-network-guard.md`.
 - An apostrophe inside nested quotes no longer hides the commands that follow: `echo "$(echo "it's")"; git reset --hard`, `msg="$(printf "it's %s" 5)"; docker compose down -v`, `x="${y:-"it's"}"; git reset --hard`, ``echo "`echo "it's"`"; git reset --hard`` and `gh pr comment 5 --body $'It doesn\'t work' && git reset --hard`
   are now blocked, also with `git push --force`, on one line and on several. Both command guards read the command a third time, replacing every complete `$'...'` and every complete double-quoted text
   that contains `$(...)`, or a `${...}` or a backtick with a double quote inside, with a neutral word; when the scanner cannot decide the reading is skipped, and only blocks are added.
