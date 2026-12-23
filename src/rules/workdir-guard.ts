@@ -977,6 +977,7 @@ const UNCERTAIN_CD_HINT =
 const CDPATH_ASSIGNMENT = /^CDPATH\+?=/;
 
 const SQL_COMMENT_MARKERS = /\/\*|\*\//g;
+const GLUED_SQL_STRING = /\*\/'((?:''|[^'])*)'/g;
 const GLUED_SQL_OPTION = /^--?[A-Za-z][\w-]*=?$/;
 
 function blankSqlCommentMarkers(sql: string, client: string): string {
@@ -1886,6 +1887,12 @@ function checkCommandTokens(
 			const text = blankSqlCommentMarkers(sqlInline.text, sqlInline.client);
 			if (text !== sqlInline.text) {
 				const result = forEachCwd((candidate) => checkCommandWorkdir(text, candidate, depth + 1));
+				for (const match of sqlInline.text.matchAll(GLUED_SQL_STRING)) {
+					const path = match[1]!.replaceAll("''", "'");
+					if (!isAbsolute(path)) continue;
+					const gluedPath = forEachCwd((candidate) => checkCommandPath(path, candidate, boundaryCwd, "read"));
+					if (gluedPath.dangerous) return gluedPath;
+				}
 				if (!result.dangerous) continue;
 			}
 		}
