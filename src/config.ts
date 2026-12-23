@@ -481,6 +481,16 @@ export const FIND_EXEC_FLAGS: ReadonlySet<string> = new Set([
 	"-okdir",
 ]);
 
+export const FIND_NAME_PATH_TESTS: ReadonlySet<string> = new Set([
+	"-name",
+	"-iname",
+	"-path",
+	"-ipath",
+	"-wholename",
+	"-regex",
+	"-iregex",
+]);
+
 export const STRING_EXECUTOR_COMMANDS: ReadonlySet<string> = new Set([
 	...SHELL_COMMANDS,
 	...QUOTED_COMMAND_WRAPPERS,

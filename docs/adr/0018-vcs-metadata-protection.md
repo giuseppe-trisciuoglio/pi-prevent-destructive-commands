@@ -50,15 +50,43 @@ handling (readable, not writable; see
   `.hg` or `.svn` (`rm -rf .`, `rm -rf ../<cwd-name>`, `rm -rf packages/sub`
   when `packages/sub/.git` exists). Only the target itself is checked with
   `existsSync`; there is no recursive walk, so `rm -rf packages` is allowed when
-  only `packages/sub` is a repository. `cp x .`, `mv a/b .`, `chmod -R u+w .`,
-  `touch .` and `tar -C .` are not deletions and stay allowed.
-- **`find ... -delete` limitation.** Whether a `find` expression excludes the
-  VCS directory (`find . -name "*.log" -delete`) cannot be decided statically,
-  so the repository-root rule is not applied to `find`; only the segment rule is
-  applied to its start paths (`find .git -delete` and
-  `find packages/sub/.git -type f -delete` are blocked, `find . -delete` and
-  `find . -name "*.log" -delete` stay allowed as before). `find . -delete` in a
-  repository root can therefore still remove `.git`.
+  only `packages/sub` is a repository. A glob operand is expanded against the
+  file system, one directory level per glob segment, and blocked when an
+  expansion is a repository root (`rm -rf packages/*`, `rm -rf packages/s*`,
+  `unlink packages/*`), without a dot-file rule change: `*` still does not match
+  `.git` itself, and `rm -rf dist/*`, `rm -rf packages/plain/*` stay allowed.
+  Intermediate directories of the expansion are not checked, so
+  `rm -rf packages/*/node_modules` is allowed. `cp x .`, `mv a/b .`,
+  `chmod -R u+w .`, `touch .` and `tar -C .` are not deletions and stay allowed.
+- **What a glob match counts.** Only directories can be repository roots, so
+  plain files are ignored. Wildcard segments match case-sensitively, as the shell
+  does by default; the VCS names themselves stay case-insensitive. Nothing is
+  expanded outside the working directory, except on the way down to it from an
+  ancestor.
+- **Symlinks matched by a glob.** `rm` and `unlink` remove a matched link, not
+  its target, so `rm -rf node_modules/*` after `npm link` is allowed. A link in
+  an intermediate segment is followed (`links/*/sub`). A trailing slash
+  (`links/*/`) is treated as following the link, so a link to a repository is
+  blocked. This is a cautious choice; the behaviour of `rm` for this form was not
+  tested. A literal operand (`rm -rf node_modules/mylib`) is unchanged.
+- **Expansion bound.** One operand reads at most 100000 directory entries
+  (`MAX_GLOB_ENTRIES`) and examines at most 4096 matching directories
+  (`MAX_GLOB_DIRECTORIES`). Repository roots found within the bound are blocked.
+  When the bound is reached the rest is not examined and the command is allowed:
+  blocking it would stop ordinary clean-ups of large folders.
+- **`find ... -delete` start paths.** When the expression contains no test that
+  restricts the matches by name or path (`-name`, `-iname`, `-path`, `-ipath`,
+  `-wholename`, `-regex`, `-iregex`), the repository-root rule applies to every
+  start path: `find . -delete`, `find . -type f -delete`,
+  `find . -mindepth 1 -delete` and `find packages/sub -delete` are blocked in a
+  repository root. A filtered deletion stays allowed
+  (`find . -name "*.log" -delete`); the residual risk of a match inside `.git`
+  is accepted and documented here. The simple scan treats a test anywhere in the
+  expression as restricting, so `find . -delete -name a` and
+  `find . -name a -o -delete` keep their previous verdict although `find` would
+  evaluate them as unrestricted deletions; the segment rule is applied to the
+  start paths regardless (`find .git -delete` and
+  `find packages/sub/.git -type f -delete` are blocked).
 - **Write targets without a slash.** The workdir guard only analysed tokens that
   look like paths; a bare write operand (`mv .git x`, `chmod -R 000 .git`) is now
   checked as a path too. `dd of=<path>` is checked on the value after `of=`
@@ -82,16 +110,32 @@ handling (readable, not writable; see
   `cp`, redirects, `tee`, `chmod`, `truncate`, `dd` and the file tools are no
   longer covered while the workdir guard is off.
 - Symlinks are not resolved: a link pointing to `.git` is not recognized.
+- A repository root beyond the expansion bound is not detected.
+- `find` start paths with globs or braces are not expanded for the
+  repository-root rule: `find packages/* -delete`, `find packages/s* -delete` and
+  `find packages/{sub,plain} -delete` are allowed.
+- A brace list without a glob is not expanded for the repository-root rule:
+  `rm -rf packages/{sub,plain}` is allowed.
+- Negated name or path tests count as restricting, so
+  `find . -not -name x -delete` and `find . ! -name x -delete` are allowed in a
+  repository root although they reach `.git`.
+- Quoting is not known at this stage, so a quoted or escaped glob
+  (`rm -rf "packages/*"`) is expanded like an unquoted one and can be blocked
+  although the shell would treat it literally.
 - `cp .git/hooks/x hooks/x` stays allowed: `cp` treats only its last operand as a
   write target, and the `.git` source is a read.
 - Deleting `packages` when only `packages/sub` is a repository is not detected
-  (no directory walk).
+  (no directory walk); `rm -rf packages/*` is blocked because the expansion
+  reaches `packages/sub`, but `rm -rf packages/*/node_modules`, where the
+  repository root is only an intermediate expansion level, is not.
+- A filtered `find` deletion (`find . -name "*.log" -delete`) that matches inside
+  `.git` is not detected; only unrestricted `find ... -delete` on a repository
+  root is blocked, and the restricting-test scan does not model `find`'s
+  `-o`/positional semantics (see the decision above).
 - Writes by interpreters and editors stay uncovered. The write classification
   now also covers `touch`, `mkdir`, in-place `sed` and `perl`, the `rsync`
   destination, the `patch` file operand, and `tar`/`unzip` extraction
   directories, so those commands cannot write into VCS metadata directories
   or installed-skills roots either.
-- A glob that expands to a repository root (`rm -rf packages/*`) is not
-  detected, like `rm -rf packages`.
 - Block results carry `kind: "vcs-metadata"` (see `src/rules/types.ts`) so
   callers decide on the marker, not on the reason wording.

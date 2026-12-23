@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { checkCommand } from "../src/checker";
 import { checkCommandWorkdir, checkToolInputWorkdir } from "../src/rules/workdir-guard";
@@ -51,6 +51,15 @@ const blockedByCheckerOnly: string[] = [
 	"rm -rf packages/sub",
 	"find .git -delete",
 	"find packages/sub/.git -type f -delete",
+	"find . -delete",
+	"find . -type f -delete",
+	"find . -mindepth 1 -delete",
+	"find packages/sub -delete",
+	"rm -rf packages/*",
+	"rm -rf packages/s*",
+	"rm -r packages/sub",
+	"unlink packages/*",
+	"shred packages/*",
 ];
 
 const blockedByWorkdirGuard: string[] = [
@@ -113,6 +122,8 @@ const allowedByBothGates: string[] = [
 	"rm -rf .cache*",
 	"rm -rf *",
 	"rm -rf packages/plain",
+	"rm -rf packages/p*",
+	"rm -rf packages/plain/*",
 	"rm -rf /tmp/clone/.git",
 	"cat .git/HEAD",
 	"ls .git",
@@ -121,7 +132,11 @@ const allowedByBothGates: string[] = [
 	"grep -r foo .git/logs",
 	"find .git -name \"*.pack\"",
 	"find . -name \"*.log\" -delete",
-	"find . -delete",
+	"find . -iname \"*.LOG\" -delete",
+	"find . -path ./dist -prune -delete",
+	"find dist -delete",
+	"find dist -mindepth 1 -delete",
+	"find node_modules -delete",
 	"git status",
 	"git log",
 	"git diff",
@@ -221,5 +236,58 @@ check("reason says VCS metadata is read-only", reason.includes("VCS metadata") &
 const rootReason = checkCommand("rm -rf .", CWD, 0, CWD).reason;
 check("repository root reason mentions VCS metadata", rootReason.includes("VCS metadata"), true);
 
+const LINKED = makeProject();
+mkdirSync(join(LINKED, ".git"), { recursive: true });
+const PROJECT = join(LINKED, "app");
+const populate = (directory: string, count: number): void => {
+	mkdirSync(directory, { recursive: true });
+	for (let i = 0; i < count; i++) writeFileSync(join(directory, `f${i}.js`), "");
+};
+const populateDirectories = (directory: string, count: number): void => {
+	for (let i = 0; i < count; i++) mkdirSync(join(directory, `d${i}`), { recursive: true });
+};
+mkdirSync(join(LINKED, "mylib", ".git"), { recursive: true });
+mkdirSync(join(PROJECT, "node_modules", "plain"), { recursive: true });
+mkdirSync(join(PROJECT, "links"), { recursive: true });
+mkdirSync(join(PROJECT, "packages", "sub", ".git"), { recursive: true });
+symlinkSync(join(LINKED, "mylib"), join(PROJECT, "node_modules", "mylib"));
+symlinkSync(join(LINKED, "mylib"), join(PROJECT, "links", "mylib"));
+symlinkSync(join(PROJECT, "packages"), join(PROJECT, "links", "packages"));
+populate(join(PROJECT, "dist"), 4097);
+populate(join(PROJECT, "mixed"), 4097);
+mkdirSync(join(PROJECT, "mixed", "repo", ".git"), { recursive: true });
+populateDirectories(join(PROJECT, "many"), 4097);
+populateDirectories(join(LINKED, "outside"), 2);
+mkdirSync(join(LINKED, "outside", "d0", ".git"), { recursive: true });
+
+const linkedCases: Array<[string, boolean]> = [
+	["rm -rf dist/*", false],
+	["rm -rf dist/*.js", false],
+	["cd dist && rm -rf *", false],
+	["rm -rf mixed/*", true],
+	["rm -rf many/*", false],
+	["rm -rf many/*/*", false],
+	["rm -rf node_modules/*", false],
+	["rm -f links/*", false],
+	["unlink links/*", false],
+	["rm -rf links/my*", false],
+	["rm -rf links/*/", true],
+	["rm -rf node_modules/*/", true],
+	["rm -rf links/*/sub", true],
+	["rm -rf links/*/*", true],
+	["rm -rf packages/*", true],
+	["rm -rf packages/S*", false],
+	["rm -rf packages/[A-Z]*", false],
+	["rm -rf P*/sub", false],
+	["rm -rf .G*", true],
+	["rm -rf ../out*/*", false],
+];
+for (const [command, expected] of linkedCases) {
+	check(`linked fixture: ${command}`, checkCommand(command, PROJECT, 0, PROJECT).dangerous, expected);
+}
+check("glob reaching the working directory from above", checkCommand(`rm -rf ${LINKED}/a*`, join(LINKED, "app"), 0, join(LINKED, "app")).dangerous, false);
+check("glob matching the repository working directory", checkCommand(`rm -rf ${LINKED.slice(0, -1)}*`, LINKED, 0, LINKED).dangerous, true);
+
+rmSync(LINKED, { recursive: true, force: true });
 rmSync(CWD, { recursive: true, force: true });
 finishTest("vcs metadata");
