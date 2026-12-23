@@ -160,7 +160,16 @@ An inline `sed` script containing a shell expansion is still not exempted,
 but the script parser now also checks the file names it writes or reads. A
 `w`, `W`, `r` or `R` command, or the `w` flag of `s`, whose target names a
 shell variable (`$NAME`, `$1`, `${…}`) is blocked as not verifiable, also
-when the script follows a redirect or runs behind wrappers. A variable used
+when the script follows a redirect or runs behind wrappers.
+
+To find the target, the script word is read again from the command text, and
+each shell expansion is replaced by one opaque character before parsing. A
+literal `$` (single quotes, `$'…'` or escaped) stays the last-line address. A
+variable can stand where sed expects a line number or an `s` flag, so
+`sed "${LINE}r $FILE" f` is blocked and `sed -n "${row},${end}p" f` stays
+allowed, whatever the variables are called. An expansion that could be a whole
+command (`sed "$RULE" f`) keeps its previous verdict, as does a target made
+only by a command substitution. A variable used
 elsewhere in the script keeps its previous verdict, so `sed -n "/$X/p" f`,
 `sed "/$X/d" f` and `sed "s|$X|y|;w out" f` stay allowed while
 `sed "s/a/$B/" f` stays blocked. A literal dollar from single quotes
@@ -168,6 +177,19 @@ elsewhere in the script keeps its previous verdict, so `sed -n "/$X/p" f`,
 shell variable and keeps its previous verdict. Scripts that follow a
 redirect still receive no new exemption, so their existing verdicts do not
 change. See issue #128.
+
+Known limits, where a variable target stays allowed:
+
+- Scripts the parser does not read completely: `sed "s/a/b/e;w $X" f`,
+  `sed "l 5;w $X" f`, `sed "F;w $X" f`, `a`/`i`/`c` text followed by a line
+  with `w $X`, a variable right after a command (`sed "p${SEP}w $X" f`) or as
+  the delimiter of `s`.
+- Options with a separate value: `sed -l 5 "w $X" f`,
+  `sed --line-length 5 "w $X" f`.
+- A variable expanded by an outer shell: `bash -c "sed 'w $X' f"`.
+- A command substitution as the target: `sed "r $(cat name)" f`.
+- Redirects other than `>`, `>>`, `<`, `2>` and `2>>` after `sed`, or any
+  redirect before it: `sed 2>&1 "w $X" f`, `>out sed "w $X" f`.
 
 ## Consequences
 
