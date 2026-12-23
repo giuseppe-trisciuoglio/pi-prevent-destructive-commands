@@ -24,6 +24,10 @@ function endOfEnclosure(text: string, start: number, close: string, depth: numbe
 			index += 2;
 			continue;
 		}
+		if (close === "}" && character === "'") {
+			index++;
+			continue;
+		}
 		if (character === close && parentheses === 0) return index + 1;
 		if (close === ")" && character === "#" && /[\s;&|(]/.test(text[index - 1]!)) {
 			const newline = text.indexOf("\n", index);

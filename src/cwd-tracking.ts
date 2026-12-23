@@ -12,7 +12,8 @@
 import { WRAPPER_COMMANDS } from "./config";
 import { runsAsCommandWord } from "./rules/workdir-guard";
 import { COMMAND_SEPARATORS } from "./token-segments";
-import { isShellOperator, joinedWord } from "./tokenizer";
+import { isEscapedOrQuotedOperator, isGluedToPrevious, isShellOperator, joinedWord, tokenSource } from "./tokenizer";
+import { scanShellWords, type ShellScan } from "./rules/shell-words";
 
 export interface CwdState<T> {
 	/** Directories the shell may be in at this point. */
@@ -85,6 +86,52 @@ const ANY_WORD_WRAPPER_PREFIXES: ReadonlySet<string> = new Set([...ANY_WORD_WRAP
 
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
 
+const REDIRECT_OPERATOR_WORDS: ReadonlySet<string> = new Set([">", "<", ">>", "<<", "2>", "2>>"]);
+
+const scannedShellWords = new WeakMap<object, ShellScan | null>();
+
+function scannedWords(tokens: readonly string[]): ShellScan | null {
+	const source = tokenSource(tokens);
+	if (source === undefined) return null;
+	let scan = scannedShellWords.get(source);
+	if (scan === undefined) {
+		scan = scanShellWords(source.text);
+		scannedShellWords.set(source, scan);
+	}
+	return scan;
+}
+
+function startsOf(tokens: readonly string[]): readonly number[] | undefined {
+	return tokenSource(tokens)?.starts;
+}
+
+function isRedirectTargetWord(tokens: readonly string[], index: number): boolean {
+	const scan = scannedWords(tokens);
+	const start = startsOf(tokens)?.[index];
+	if (scan === null || start === undefined) return false;
+	if (scan.wordIndexByCharacter[start] !== -1) return false;
+	return scan.commandNumberByCharacter[start] === scan.commandNumberByCharacter[startsOf(tokens)![index]!];
+}
+
+function isGluedToNext(tokens: readonly string[], index: number): boolean {
+	const starts = startsOf(tokens);
+	const start = starts?.[index];
+	const next = starts?.[index + 1];
+	return start !== undefined && next !== undefined && start + tokens[index]!.length === next;
+}
+
+function isRedirectOperatorWord(tokens: readonly string[], index: number): boolean {
+	return REDIRECT_OPERATOR_WORDS.has(tokens[index] ?? "") && !isEscapedOrQuotedOperator(tokens, index);
+}
+
+function isRedirectMiddleMark(tokens: readonly string[], index: number): boolean {
+	const token = tokens[index];
+	if ((token !== "&" && token !== "|") || isEscapedOrQuotedOperator(tokens, index)) return false;
+	const before = isRedirectOperatorWord(tokens, index - 1) && isGluedToPrevious(tokens, index);
+	const after = isRedirectOperatorWord(tokens, index + 1) && isGluedToNext(tokens, index);
+	return before || after;
+}
+
 /**
  * Whether `tokens[index]` is a command name: the first word of a command, or
  * preceded only by keywords, wrappers and variable assignments. An argument
@@ -93,7 +140,11 @@ const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
 export function isCommandPosition(tokens: readonly string[], index: number, prefixes: ReadonlySet<string> = COMMAND_PREFIX_WORDS): boolean {
 	for (let i = index - 1; i >= 0; i--) {
 		const token = tokens[i]!;
-		if (isShellOperator(tokens, i)) return true;
+		if (isShellOperator(tokens, i)) {
+			if (isRedirectOperatorWord(tokens, i) || isRedirectMiddleMark(tokens, i)) continue;
+			return true;
+		}
+		if (isRedirectTargetWord(tokens, i)) continue;
 		if (prefixes.has(token)) continue;
 		if (ASSIGNMENT.test(token)) {
 			// The value of `VAR='a b'` is a separate token glued to `VAR=`.
