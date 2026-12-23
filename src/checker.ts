@@ -55,7 +55,13 @@ import { checkCloud } from "./rules/cloud";
 import { checkRegistry } from "./rules/registry";
 import { checkVcs } from "./rules/vcs";
 import { isOutsideCwd, resolvePath } from "./rules/path-utils";
-import { checkCrontab, checkPowerCommand, isPowerCommandWord } from "./rules/system";
+import {
+	checkCrontab,
+	checkInitPowerCommand,
+	checkPowerCommand,
+	checkSystemctlPowerCommand,
+	isPowerCommandWord,
+} from "./rules/system";
 import { type CheckResult, SAFE, block } from "./rules/types";
 import { isShellOperator, sliceTokens } from "./tokenizer";
 
@@ -380,6 +386,18 @@ export function checkTokens(
 
 		if (isPowerCommandWord(token)) {
 			const r = checkPowerCommand(tokens, i);
+			if (r.dangerous) return r;
+			continue;
+		}
+
+		if (token === "systemctl") {
+			const r = checkSystemctlPowerCommand(tokens, i);
+			if (r.dangerous) return r;
+			continue;
+		}
+
+		if (token === "init" || token === "telinit") {
+			const r = checkInitPowerCommand(tokens, i);
 			if (r.dangerous) return r;
 			continue;
 		}

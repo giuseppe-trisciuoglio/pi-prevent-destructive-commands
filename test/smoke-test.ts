@@ -471,7 +471,39 @@ const cases: CheckCase[] = [
 	{ command: "git commit -m \"handle shutdown\"", expectBlocked: true, note: "blocked by the git commit guard, not by the power check" },
 	{ command: "echo \"handle shutdown\"", expectBlocked: false },
 	{ command: "docker-compose down", expectBlocked: false },
+	{ command: "systemctl reboot", expectBlocked: true },
+	{ command: "systemctl poweroff", expectBlocked: true },
+	{ command: "systemctl halt", expectBlocked: true },
+	{ command: "systemctl kexec", expectBlocked: true },
+	{ command: "systemctl soft-reboot", expectBlocked: true },
+	{ command: "systemctl suspend", expectBlocked: true },
+	{ command: "systemctl hibernate", expectBlocked: true },
+	{ command: "systemctl hybrid-sleep", expectBlocked: true },
+	{ command: "systemctl suspend-then-hibernate", expectBlocked: true },
+	{ command: "systemctl --no-block reboot", expectBlocked: true },
+	{ command: "systemctl --no-wall poweroff", expectBlocked: true },
+	{ command: "sudo systemctl -f poweroff", expectBlocked: true },
+	{ command: "systemctl -H host reboot", expectBlocked: true },
+	{ command: "systemctl -M machine poweroff", expectBlocked: true },
+	{ command: "systemctl --user suspend", expectBlocked: true },
+	{ command: "init 0", expectBlocked: true },
+	{ command: "init 6", expectBlocked: true },
+	{ command: "sudo init 6", expectBlocked: true },
+	{ command: "telinit 0", expectBlocked: true },
+	{ command: "telinit 6", expectBlocked: true },
+	{ command: "systemctl status nginx", expectBlocked: false },
+	{ command: "systemctl restart nginx", expectBlocked: false },
+	{ command: "systemctl daemon-reload", expectBlocked: false },
 	{ command: "systemctl status reboot.target", expectBlocked: false },
+	{ command: "systemctl status reboot", expectBlocked: false },
+	{ command: "systemctl status suspend.target", expectBlocked: false },
+	{ command: "init 1", expectBlocked: false },
+	{ command: "telinit 5", expectBlocked: false },
+	{ command: "npm init -y", expectBlocked: false },
+	{ command: "git init", expectBlocked: false },
+	{ command: "terraform init", expectBlocked: false },
+	{ command: "echo systemctl reboot", expectBlocked: false },
+	{ command: "echo init 0", expectBlocked: false },
 
 	// ─── Pipelines and concatenations ─────────────────────────────────────────
 	{ command: "echo hi && git reset --hard", expectBlocked: true },
@@ -611,6 +643,12 @@ const cases: CheckCase[] = [
 ];
 
 runCheckCases(cases, (command) => checkTokens(tokenize(command), CWD));
+
+check(
+	"system power reason names power-off, reboot and suspension",
+	checkCommand("systemctl suspend", CWD).reason,
+	"this command powers off, reboots or suspends the host and would kill the unattended agent session",
+);
 
 const substitutionCases: CheckCase[] = [
 	{ command: 'echo `git reset --hard`', expectBlocked: true },
