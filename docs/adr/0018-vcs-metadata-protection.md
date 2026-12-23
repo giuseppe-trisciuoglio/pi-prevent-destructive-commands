@@ -138,23 +138,26 @@ handling (readable, not writable; see
   redirect-heavy command lines scale linearly (timing test in
   `test/vcs-metadata-test.ts`). A quoted or escaped redirect operator is an
   operand, not a redirect (`rm -rf ">" .git`, `rm -rf \> .git`), while quoted or
-  escaped `;`, `|`, `&`, `(` and `)` still end the scan as before (`find dist
-  -exec rm -f dist/x \;` followed by `cat .git/HEAD`, and grouped `find`
-  expressions keep their previous verdicts).
+  escaped `;`, `|` and `&` still end the deletion operand scan as before
+  (`find dist -exec rm -f dist/x \;` followed by `cat .git/HEAD`). Parentheses
+  in the separate write-operand scan follow the `find` grouping rule below.
   Other guards that still stop
   at the first shell operator (git stash/reflog/remote/worktree subcommand
   checks, `crontab`, `systemctl`/`init`, registry and cloud CLIs, AWS, non-git
   VCS CLIs and `gh` subcommands) are unchanged and keep their previous verdicts.
-- **Remaining option writes and every `find` action.** The write-operand table
+- **Remaining option writes and parsed `find` actions.** The write-operand table
   covers `cp`/`mv -t` and `--target-directory`, the `patch -r`/`--reject-file`
   reject output, `tar --one-top-level=DIR` during extraction, and dashed or
   old-style `tar` clusters containing both `C` and `f`, including `-Cxf`.
   `--one-top-level` has an optional attached value, so a separate following word
   is not consumed as its directory. `patch --dry-run` adds no reject-file write.
-  An escaped or quoted `;` terminating one `find` action no longer ends the
-  write scan: every later `-exec`, `-execdir`, `-ok` and `-okdir` action is
-  visited. These checks still add a block only when read access is allowed but
-  write access is not, leaving unresolved operands and existing verdicts intact.
+  An escaped or quoted `;` terminating one action no longer ends the write scan:
+  each later `-exec`, `-execdir`, `-ok` and `-okdir` action in the same `find`
+  command is visited. Escaped or quoted parentheses before the first action are
+  kept as expression grouping rather than mistaken for a command boundary;
+  a real subshell still ends the scan. These checks add a block only when read
+  access is allowed but write access is not, leaving unresolved operands and
+  existing verdicts intact.
 - **Completed directory-stack pairs.** After a statically resolved `pushd` with
   exactly one plain folder and no option, a plain `popd` reached through the
   same unconditional chain restores the saved candidate directories for a
@@ -166,16 +169,19 @@ handling (readable, not writable; see
   following command, every previously visited directory remains a candidate.
   `cd .git && ls || true; touch src/x` remains blocked: when `cd` and `ls`
   succeed, `touch` really runs in `.git`, so allowing it would open a gap.
-- **Printed commands and here-string data.** At top level, a direct string
-  argument to Node `console.debug`/`error`/`info`/`log`/`warn` is data when its
-  output is not captured, as is a literal `cat <<< ...` word. The line must have
-  no shell, `eval`, `source` or other executor from the shared `LINE_EXECUTORS`
-  list, and no `exec` with a redirect; the producing interpreter itself does not
-  count as another executor. Actual interpreter execution such as `execSync`,
-  command substitutions, nested command analysis, output pipes or captured
-  files, and here-strings given to shells retain the command analysis. Thus an
-  `exec > a.sh` followed by a later shell running that file, and a function whose
-  output is evaluated, cannot use either exemption.
+- **Printed commands and here-string data.** At top level, a statically scanned
+  string literal supplied directly as the first argument to Node
+  `console.debug`/`error`/`info`/`log`/`warn` is data when its output is not
+  captured, as is a literal `cat <<< ...` word. A template literal containing
+  `${` gets no exemption; a static template does, and ordinary quotes containing
+  those characters remain data. The line must have no shell, `eval`, `source`
+  or other executor from the shared `LINE_EXECUTORS` list, and no `exec` with a
+  redirect; the producing interpreter itself does not count as another executor.
+  Actual interpreter execution such as `execSync`, command substitutions,
+  nested command analysis, output pipes or captured files, and here-strings
+  given to shells retain the command analysis. Thus an `exec > a.sh` followed by
+  a later shell running that file, and a function whose output is evaluated by
+  an `eval` on the same line, cannot use either exemption.
 - **Reason.** The block names the path and states that VCS metadata directories
   are read-only for the agent because deleting or altering them loses repository
   history.
@@ -227,6 +233,15 @@ handling (readable, not writable; see
   or a pipe (`echo .git/x | xargs touch`, `find .git | xargs sed -i ...`), and,
   for `cp` and the other write commands outside the list above, quoted paths
   containing a space.
+- A function that prints through `cat <<<` is not linked to later execution
+  unless a listed executor appears on the line. Output run through `$(f)`,
+  `f > a.sh; ./a.sh`, `x=$(f); $x`, or `read`/`while` from `<(f)` is a known
+  gap.
+- A `pushd` in a subshell, a command substitution or a pipeline is not tracked
+  reliably when the command starts inside `.git`; the saved candidate used after
+  `popd` can be wrong in those contexts.
+- The print exemption assumes that the console methods have their normal
+  behaviour. Reassigning `console.log` or another listed method is not tracked.
 - The temp root itself counts as a write target for the listed commands, so
   `mkdir -p /tmp` and `rsync -a src/ /tmp` are blocked; paths below it, and
   `rsync -a src/ /tmp/`, are not.

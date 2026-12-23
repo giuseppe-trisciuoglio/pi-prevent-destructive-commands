@@ -29,13 +29,14 @@ The workdir guard keeps a per-command table of short options whose attached
 value is a file or directory, with the access kind of each option:
 
 - write access (`redirect`, so `/dev/null` stays a discard sink): `-o` of
-  `curl`, `sort`, `patch`, `gcc`, `cc`, `clang`, `g++`, `ld` and `go build`;
-  `-O` and `-P` of `wget`; `-t` of `cp`, `mv`, `install` and `ln`; `-d` of
-  `unzip` and `patch`; `-f` of `tar` when the command creates or updates an
+  `curl`, `sort`, `patch`, `gcc`, `cc`, `clang`, `g++`, `ld`, `go build` and
+  `p4`; `-O` and `-P` of `wget`; `-t` of `cp`, `mv`, `install` and `ln`; `-d`
+  of `unzip` and `patch`; `-f` of `tar` when the command creates or updates an
   archive; `-T` of `sort`;
 - read access: `-T` of `curl`; `-f` of `tar` otherwise; `-f` of `grep`, `awk`
   and `make`; `-a` of `xargs`; `-x` and `-d` of `p4` in global position (before
-  the subcommand).
+  the subcommand only; after it `-d` is the description text of `submit` and
+  `change`, see ADR 0025).
 
 An attached value is checked only when the option is in the table of the
 command being run. Every other attached option keeps its present verdict, so
@@ -75,14 +76,17 @@ files are created inside it.
 The command is recognised through the wrappers the guard already follows
 (`sudo`, `env`, `timeout`, `nice`, `ionice`, `time`, ...), each with its own
 list of options that take a value, including durations with a unit, through
-`xargs` and inside a `find -exec` body. The global options of `p4` that take a
-value are skipped together with it. Issue #143 adds `stdbuf`, `setsid`, `doas`,
+`xargs` and inside a `find -exec` body (`p4 print -o/etc/x //depot/x.c` is
+blocked behind `sudo -u bob`, `timeout 30`, `find -exec` and in the system
+path form, while `p4 print -oout.c //depot/x.c` and
+`p4 print -o src/out.c //depot/x.c` are allowed). The global options of `p4`
+that take a value are skipped together with it. Issue #143 adds `stdbuf`, `setsid`, `doas`,
 `flock`, `caffeinate`, `watch` and `command -p` to the wrappers, each with its
 own option table (`stdbuf -oL`, `doas -u`, `watch -n`, `caffeinate -w`, ...).
 `flock -c` is deliberately left out of the table: its value is a shell command
 string, and consuming it would blind the guard to the string.
 
-A command word written with a system path (`/usr/bin/curl`) is replaced by its base name once, before any rule of the destructive checker or the workdir guard runs, so both forms get the same rules. This happens only when the word is certainly run as a command (first word of a command, after a wrapper with its options and operands, or the command of `find -exec` or `xargs`) and the base name is a command the guard knows. A redirect target, a lock file of `flock`, an option value or an argument keeps its path and is checked as a path; so does any doubtful case (after `)`, after `command -v`, `sudo -e` or `sudo -l`, behind `parallel`, behind an unlisted wrapper such as `docker exec`) and any command the guard does not know (`/usr/bin/which`, `/bin/date`, `/usr/bin/aws`). The system directories are a closed list (`/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, `/usr/local/sbin`, `/opt/homebrew/bin`, `/opt/homebrew/sbin`), compared with the exact directory of the word, so a word with `..` is never accepted (`/Users/other/evil/ls`, `/usr/bin/../../Users/other/node a.js`).
+A command word written with a system path (`/usr/bin/curl`) is replaced by its base name once, before any rule of the destructive checker or the workdir guard runs, so both forms get the same rules. This happens only when the word is certainly run as a command (first word of a command, after a wrapper with its options and operands, or the command of `find -exec` or `xargs`) and the base name is a command the guard knows, or `p4` (ADR 0025). A redirect target, a lock file of `flock`, an option value or an argument keeps its path and is checked as a path; so does any doubtful case (after `)`, after `command -v`, `sudo -e` or `sudo -l`, behind `parallel`, behind an unlisted wrapper such as `docker exec`) and any command the guard does not know (`/usr/bin/which`, `/bin/date`, `/usr/bin/aws`). The system directories are a closed list (`/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, `/usr/local/sbin`, `/opt/homebrew/bin`, `/opt/homebrew/sbin`), compared with the exact directory of the word, so a word with `..` is never accepted (`/Users/other/evil/ls`, `/usr/bin/../../Users/other/node a.js`).
 
 Replacing the word in the token list keeps every index, so the per-token information (attached values, glued tokens, quoted operators, source positions) stays valid. Reading the base name rule by rule was tried first and dropped: rules that still read the original word were skipped while the path check on it was gone, which allowed writes over system programs, wrappers written with a path and writes into `.git`.
 

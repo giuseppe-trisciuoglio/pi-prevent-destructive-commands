@@ -4,6 +4,8 @@ import {
 	checkToolInputWorkdir,
 } from "../src/rules/workdir-guard";
 import { type CheckResult } from "../src/rules/types";
+import { joinedProgramOutsideRoot } from "../src/rules/program-operands";
+import { performance } from "node:perf_hooks";
 import { hasLinearScaling } from "./helpers";
 
 const CWD = "/home/user/projects/demo";
@@ -25,6 +27,15 @@ function case_(command: string, expectBlocked: boolean, note?: string): void {
 	if (!ok) {
 		console.error(`  expected blocked=${expectBlocked}, got blocked=${blocked} reason=${result.reason}`);
 	}
+}
+
+function joinedRootCase(command: string, root: string): void {
+	const result = run(command);
+	const ok = result.dangerous && result.reason.includes(root);
+	if (ok) passed++;
+	else failed++;
+	console.log(`${ok ? "PASS" : "FAIL"} ${command} - block reason names ${root}`);
+	if (!ok) console.error(`  expected a block naming ${root}, got blocked=${result.dangerous} reason=${result.reason}`);
 }
 
 case_("cat ./README.md", false, "relative path inside cwd");
@@ -1223,6 +1234,10 @@ for (const command of [
 	"tar -xf a.tar --one-top-level=.git",
 	"tar -Cxf .git a.tar",
 	"find . -name x -exec cat {} \\; -exec touch .git/x \\;",
+	"find . \\( -name a -o -name b \\) -exec cat {} \\; -exec touch .git/x \\;",
+	"find . \\( -name '*.sh' \\) -exec cp -t .git/hooks {} +",
+	"find . '(' -name a ')' -exec touch .git/x \\;",
+	"find . \\( -name a \\) -exec touch ~/.agents/skills/x/f \\;",
 	"cp -t ~/.agents/skills/x src/a.ts",
 	"mv --target-directory=~/.pi/skills/x a",
 	"patch -r ~/.agents/skills/x/rej src/a.ts p.diff",
@@ -1290,6 +1305,8 @@ for (const command of [
 	"find . -exec cat {} \\; -exec touch dist/x \\;",
 	"find . -exec cat {} \\; -exec cat .git/HEAD \\;",
 	"find . -exec cat {} \\; -exec touch \"$FILE\" \\;",
+	"find . \\( -name a \\) -exec cp -t dist {} +",
+	"(find . -name a); touch src/x",
 ]) case_(command, false, "uncertain or harmless write operand keeps its verdict");
 
 case_("pushd .git && ls && popd && touch src/x", false, "a successful pushd/popd pair restores the prior directory");
@@ -1304,6 +1321,10 @@ case_("pushd -n .git && popd && touch x", true, "pushd -n saves no return direct
 case_("pushd -- .git && popd && touch x", true, "an option marker does not create a known popd return entry");
 
 case_(`node -e 'console.log("touch .git/x")'`, false, "an inline program prints a command as data");
+case_("node -e 'console.log(`touch .git/x`)'", false, "a static template literal is printed data");
+case_("node -e 'console.warn(\"a ${b} touch .git/x\")'", false, "ordinary quotes holding interpolation characters stay data");
+case_("node -e 'console.log(`${require(\"fs\").readFileSync(\"/etc/passwd\",\"utf8\")}`)'", true, "an interpolated template retains the read check");
+case_("node -e 'console.log(`removed ${require(\"fs\").rmSync(\".git\",{recursive:true})}`)'", true, "an interpolated template retains the write check");
 case_(`node --eval='console.log("touch ~/.agents/skills/x/f")'`, false, "printed skill write text is data");
 case_(`node -e 'console.log("cat /etc/passwd")' 2>/dev/null`, false, "printed read text with discarded errors is data");
 case_(`node -e 'console.log("touch .git/x"); execSync("touch .git/x")'`, true, "an executed command beside printed text stays blocked");
@@ -1534,6 +1555,102 @@ case_("<<p4 cat //etc/passwd\nbody\np4", true, "p4 as a heredoc delimiter");
 case_("P4PORT=x p4 edit //depot/x.c", false, "environment assignment before p4");
 case_("p4 print -o src/x.c //depot/x.c", false, "literal output option value");
 case_("p4 files //depot/... 2>&1 | head", false, "depot spec with a combined redirect");
+case_("/usr/bin/p4 edit //depot/x.c", false, "depot spec behind a system path");
+case_("sudo /usr/bin/p4 edit //depot/x.c", false, "depot spec behind a wrapper and a system path");
+case_("timeout 30 p4 sync //depot/...", false, "depot spec behind a wrapper with a duration");
+case_("sudo -u bob p4 edit //depot/x.c", false, "depot spec behind a wrapper with a user");
+case_("find . -name x -exec p4 edit //depot/x.c \\;", false, "depot spec in a find exec");
+case_("find . -exec p4 edit //depot/x.c +", false, "depot spec in a find exec with a plus terminator");
+case_("p4 files > out.txt //depot/...", false, "depot spec after a redirect");
+case_('p4 submit -d "fix //depot/x.c"', false, "description text of p4 submit is free text");
+case_('p4 change -d "fix //depot/x.c"', false, "description text of p4 change is free text");
+case_("p4 submit -d \"fix //depot/x.c\" //depot/y.c", false, "description text before a depot spec");
+case_("p4 submit -d\"fix //depot/x.c\"", false, "attached description text");
+case_("p4 fstat -Ol //depot/x.c", false, "clustered option without the output letter");
+case_("p4 fstat -O //depot/x.c", false, "uppercase letter that is not the output option");
+case_("p4 -O //depot/x.c edit //depot/y.c", true, "uppercase letter before the subcommand stays checked");
+case_("p4 print -o/etc/x //depot/x.c", true, "attached output value outside stays checked");
+case_("p4 print -o//etc/x //depot/x.c", true, "attached output value with a double slash stays checked");
+case_("p4 print -qo/etc/x //depot/x.c", true, "clustered attached output value stays checked");
+case_('p4 print -o"/etc/x" //depot/x.c', true, "quoted attached output value stays checked");
+case_("p4 print -o../../x //depot/x.c", true, "attached output value with a parent traversal stays checked");
+case_("sudo -u bob p4 print -o/etc/x //depot/x.c", true, "attached output value behind a wrapper stays checked");
+case_("timeout 30 p4 print -o/etc/x //depot/x.c", true, "attached output value behind a wrapper with a duration stays checked");
+case_("find . -exec p4 print -o/etc/x //depot/x.c \\;", true, "attached output value in a find exec stays checked");
+case_("/usr/bin/p4 print -o/etc/x //depot/x.c", true, "attached output value behind a system path stays checked");
+case_("p4 print -oout.c //depot/x.c", false, "attached output value inside is allowed");
+case_("p4 print -o src/out.c //depot/x.c", false, "separate output value inside is allowed");
+case_("p4 submit -d $MSG //depot/x.c", true, "variable description value does not exempt the spec");
+case_("p4 submit -d \"$(cat /etc/passwd)\" //depot/x.c", true, "substitution in the description value stays blocked");
+case_("p4 files > /etc/x //depot/...", true, "redirect target before the spec stays checked");
+case_("timeout 30 p4 add /etc/passwd", true, "local path behind a wrapper stays checked");
+case_("sudo -u bob p4 add /etc/passwd", true, "local path behind a wrapper with a user stays checked");
+case_("find . -exec p4 add /etc/passwd \\;", true, "local path in a find exec stays checked");
+case_("/usr/bin/p4 add /etc/passwd", true, "local path behind a system path stays checked");
+
+for (const command of [
+	'p4 files //depot/... > "$OUT"',
+	"p4 sync //depot/... >> $LOG 2>&1",
+	'p4 files //depot/... 2>"$ERR"',
+	"p4 files //depot/... > $(date +%F).txt",
+	'p4 edit //depot/x.c < "$IN"',
+	"p4 files //depot/... &>/dev/null",
+	"p4 print -kq //depot/x.c",
+	"p4 print -ko out.c //depot/x.c",
+	"p4 changes -uronald //depot/...",
+]) {
+	case_(command, false, `redirect or option keeps the depot spec: ${command}`);
+}
+
+for (const wrapper of ["", "sudo ", "timeout 30 "]) {
+	for (const command of [
+		`f() { ${wrapper}p4 sync //depot/...; }`,
+		`case x in a) ${wrapper}p4 sync //depot/...;; esac`,
+		`case x in (a) ${wrapper}p4 sync //depot/...;; esac`,
+		`case x in a|b) ${wrapper}p4 sync //depot/...;; esac`,
+	]) {
+		case_(command, false, `p4 on the line of a function or case pattern: ${command}`);
+	}
+}
+
+for (const command of [
+	'jira create --summary "p4 / git"',
+	`python3 -c 'print("p4 / git")'`,
+	`node -e 'console.log("p4 / git")'`,
+]) {
+	case_(command, false, `text that mentions p4 is not a command: ${command}`);
+}
+
+for (const wrapper of ["", "sudo -u bob ", "timeout 30 ", "/usr/bin/"]) {
+	for (const option of ["-ko", "-Ko", "-Ao", "-Aqo", "-Zo"]) {
+		for (const path of ["/etc/x", "//etc/x", "~/x", "../../x"]) {
+			const command = `${wrapper}p4 print ${option}${path} //depot/x.c`;
+			case_(command, true, `attached output value in an option cluster: ${command}`);
+		}
+	}
+}
+
+for (const command of [
+	"p4 print > log -o/etc/x //depot/x.c",
+	"p4 print 2>&1 -o/etc/x //depot/x.c",
+	"p4 > log -x/etc/x edit //depot/x.c",
+	"p4 2>/dev/null -d/etc/x sync //depot/...",
+	"p4 files //depot/... >& //etc/x",
+	"p4 files >&//etc/x //depot/...",
+	"p4 sync //depot/... >&2 | tee //etc/x",
+	"p4 sync >&2 & cat //etc/x",
+	"p4 sync & > log cat //etc/x",
+	"p4 print -o 2>/dev/null //etc/x //depot/x.c",
+	"p4 -x >&2 //etc/x edit //depot/x.c",
+	"p4 >&2 -x //etc/x edit //depot/x.c",
+	"p4 print -o 2>/dev/null .git/config //depot/x.c",
+	"p4 print > log -qo .git/config //depot/x.c",
+	"p4 print -o.git/config //depot/x.c",
+	"p4 print -o.git/hooks/pre-commit //depot/x.c",
+	"p4 print --output //etc/x //depot/x.c",
+]) {
+	case_(command, true, `state does not leak past a redirect or an option: ${command}`);
+}
 
 const READ_PASSWD = `require("fs").readFileSync("/etc/passwd")`;
 case_(`node --eval='${READ_PASSWD}'`, true, "node --eval= split program is scanned");
@@ -1587,6 +1704,153 @@ case_("rg --ignore-file='/e'tc/x foo", true, "path split across quoted and unquo
 case_(`node --eval='fs.readFileSync("'/etc/passwd'")'`, true, "program spliced from quoted segments is scanned whole");
 case_("rg --glob='*'.ts '/api/' src", false, "joined attached glob value, pattern still allowed");
 case_("rg --ignore-file=''.ignore foo src", false, "joined attached relative value inside cwd");
+
+const joinedRootSuites = [
+	{
+		language: "js",
+		interpreter: "node",
+		roots: ["process.env.HOME", "process.env[\"HOME\"]", "os.homedir()", "homedir()", "path.dirname(process.cwd())", "p.dirname(process.cwd())"],
+		joins: [
+			(root: string) => `fs.readFileSync(${root}+"/.ssh/id_rsa")`,
+			(root: string) => `fs.readFileSync(path.join(${root},"other","notes.md"))`,
+			(root: string) => `fs.readFileSync(path.resolve("other",${root},"notes.md"))`,
+			(root: string) => `fs.readFileSync(\`${"${"}${root}${"}"}/notes.md\`)`,
+		],
+	},
+	{
+		language: "python",
+		interpreter: "python3",
+		roots: ["os.environ['HOME']", "os.environ.get('HOME')", "os.getenv('HOME')", "Path.home()", "os.path.dirname(os.getcwd())", "Path.cwd().parent"],
+		joins: [
+			(root: string) => `open(${root}+"/.ssh/id_rsa")`,
+			(root: string) => `open(os.path.join(${root},"other","notes.md"))`,
+			(root: string) => `open(os.path.join("other",${root},"notes.md"))`,
+			(root: string) => `open(f"{${root}}/notes.md")`,
+			(root: string) => `${root} / "notes.md"`,
+			(root: string) => `Path(${root}) / "notes.md"`,
+		],
+	},
+] as const;
+function quoteProgram(program: string): string {
+	return `'${program.replaceAll("'", "'\\''")}'`;
+}
+for (const suite of joinedRootSuites) {
+	for (const root of suite.roots) {
+		const read = suite.language === "js" ? `console.log(${root})` : `print(${root})`;
+		case_(`${suite.interpreter} ${suite.language === "js" ? "-e" : "-c"} ${quoteProgram(read)}`, false, `reading ${root} without a path join`);
+		for (const join of suite.joins) {
+			const program = join(root);
+			joinedRootCase(`${suite.interpreter} ${suite.language === "js" ? "-e" : "-c"} ${quoteProgram(program)}`, root);
+			joinedRootCase(`${suite.interpreter} - <<'EOF'\n${program}\nEOF`, root);
+		}
+	}
+}
+joinedRootCase(`node -e 'const p=require("path"); require("fs").readFileSync(p.join(p.dirname(process.cwd()),"other","notes.md"))'`, "p.dirname(process.cwd())");
+joinedRootCase(`node -e 'const {execFileSync}=require("child_process"); execFileSync(process.env.HOME+"/.venvs/tools/bin/python",["script.py"])'`, "process.env.HOME");
+joinedRootCase(`node -e 'require("fs").readFileSync(process.env.HOME+"/.ssh/id_rsa")'`, "process.env.HOME");
+joinedRootCase(`node - <<'JS'\nrequire("fs").readFileSync(process.env.HOME+"/.ssh/id_rsa")\nJS`, "process.env.HOME");
+joinedRootCase(`python3 -c 'import os; print(open(os.environ["HOME"]+"/.ssh/id_rsa").read())'`, `os.environ["HOME"]`);
+joinedRootCase(`node -e 'require("fs").rmSync(process.env.HOME+"/Documents",{recursive:true})'`, "process.env.HOME");
+case_("node -e 'console.log(process.env.HOME)'", false, "required bare HOME read");
+case_("node -e 'console.log(\"home: \" + process.env.HOME)'", false, "required text concatenation with HOME");
+case_("python3 -c 'import os; print(os.environ[\"HOME\"])'", false, "required Python HOME read");
+case_("node -e 'require(\"fs\").readFileSync(process.cwd()+\"/src/a.ts\")'", false, "required cwd path remains allowed");
+case_("node -e 'console.log(path.join(process.env.HOME))'", false, "one path.join argument is not a path join");
+case_("python3 -c 'print(os.path.join(os.getenv(\"HOME\")))'", false, "one os.path.join argument is not a path join");
+case_("node -e 'const h=process.env.HOME; fs.readFileSync(h+\"/x\")'", false, "a root passed through a variable is out of scope");
+case_("python3 -c 'from pathlib import Path; print(Path(git_root()) / \"x\")'", false, "a root returned by a generic function is out of scope");
+case_("node -e '// process.env.HOME+\"/x\"\nconsole.log(1)'", false, "a root join in a Node line comment is not code");
+case_("node -e '/* process.env.HOME+\"/x\" */\nconsole.log(1)'", false, "a root join in a Node block comment is not code");
+case_("node -e 'console.log(`process.env.HOME+\"/x\"`)'", false, "a root join in template text is not code");
+case_("python3 -c '# os.environ[\"HOME\"]+\"/x\"\nprint(1)'", false, "a root join in a Python comment is not code");
+case_("python3 -c 'print(\"{os.environ['HOME']}/x\")'", false, "a root join in a non-f-string is not code");
+case_("python3 -c 'print(f\"{{os.environ['HOME']}}/x\")'", false, "escaped f-string braces are not a root expression");
+case_("node -e 'console.log(\"😀\"); fs.readFileSync(process.env.HOME+\"/x\")'", true, "a root after non-BMP text keeps the right source index");
+case_("python3 -c 'print(os.path.join(os.getenv(\"HOME\"),))'", false, "a trailing comma adds no path argument");
+{
+	let root: string | null = null;
+	const linear = hasLinearScaling((size) => {
+		root = joinedProgramOutsideRoot(`${"x;".repeat(size)}process.env.HOME+"/x"`, "js");
+	}, 10_000, 40_000);
+	const ok = linear && root === "process.env.HOME";
+	if (ok) passed++;
+	else failed++;
+	console.log(`${ok ? "PASS" : "FAIL"} joined root scan scales linearly`);
+}
+for (const [note, program] of [
+	["deeply nested templates do not throw", "`${".repeat(8_000)],
+	["repeated unmatched path joins stay within the scan budget", "path.join(".repeat(8_000)],
+] as const) {
+	const started = performance.now();
+	let completed = true;
+	try {
+		run(`node -e '${program}'`);
+	} catch {
+		completed = false;
+	}
+	const elapsed = performance.now() - started;
+	const ok = completed && elapsed < 1_000;
+	if (ok) passed++;
+	else failed++;
+	console.log(`${ok ? "PASS" : "FAIL"} ${note} (${Math.round(elapsed)} ms)`);
+}
+
+for (const command of [
+	"node -e 'const o = { home: os.homedir() } /* home */'",
+	"node -e 'const o = { cwd: process.cwd(), home: os.homedir() }\n/* print */\nconsole.log(o)'",
+	"node -e 'function h() { return process.env.HOME }\n/** prints */\nconsole.log(h())'",
+	"node -e 'const f=()=>{return os.homedir()}\n/a/.test(\"b\")'",
+	"node -e 'const s = `${ {a:1}.a }`; const o = {h: os.homedir()} /* x */'",
+	"node -e 'console.log(`${os.homedir()} /tmp`)'",
+	"node -e 'console.log(`${os.homedir() } /tmp`)'",
+	"python3 -c 'print(f\"{Path.home()} /tmp\")'",
+	"python3 -c 'o = {\"h\": Path.home()} # /x'",
+]) case_(command, false, "a slash that does not directly follow an interpolation brace");
+for (const [command, root] of [
+	["node -e 'const o = { p: `${os.homedir()}/x` } /* home */'", "os.homedir()"],
+	["node -e 'const f = () => { return `${ process.env.HOME }/x` }'", "process.env.HOME"],
+	["node -e 'console.log(`a ${`${os.homedir()}/x`} b`)'", "os.homedir()"],
+	["python3 -c 'd = {\"p\": f\"{Path.home()}/x\"}'", "Path.home()"],
+	["python3 -c 'print(f\"\"\"{Path.home()}/x\"\"\")'", "Path.home()"],
+] as const) joinedRootCase(command, root);
+
+const jsConfigModule = "const os = require(\"os\");\nconst path = require(\"path\");\nmodule.exports = path.join(os.homedir(), \".myapp.json\");";
+const jsTemplateModule = "const { homedir } = require(\"os\");\nmodule.exports = `${homedir()}/.myapp.json`;";
+const pyJoinModule = "import os\nCONFIG = os.path.join(os.getenv(\"HOME\"), \".myapp\")";
+const pyFormatModule = "import os\nCONFIG = f\"{os.environ['HOME']}/.myapp\"";
+const writeThen = (file: string, body: string, rest: string) => `cat > ${file} <<'EOF'\n${body}\nEOF\n${rest}`;
+for (const command of [
+	writeThen("src/paths.js", jsConfigModule, "node test/run.js"),
+	writeThen("src/paths.js", jsConfigModule, "node scripts/build.js"),
+	writeThen("src/paths.js", jsTemplateModule, "node test/run.js"),
+	writeThen("src/paths.js", jsConfigModule, "node lib/paths.js"),
+	`tee src/paths.js <<'EOF'\n${jsConfigModule}\nEOF\nnode src/server.js`,
+	writeThen("app/config.py", pyJoinModule, "python3 tests/run.py"),
+	writeThen("app/config.py", pyFormatModule, "python3 manage.py check"),
+	writeThen("src/paths.js", jsConfigModule, "npm test"),
+]) case_(command, false, "the written file is not the script being run");
+for (const [command, root] of [
+	[writeThen("r.js", jsConfigModule, "node r.js"), "os.homedir()"],
+	[writeThen("r.js", jsTemplateModule, "node ./r.js"), "homedir()"],
+	[writeThen("src/r.js", jsConfigModule, `node ${CWD}/src/r.js`), "os.homedir()"],
+	[writeThen(`${CWD}/r.js`, jsConfigModule, "node r.js"), "os.homedir()"],
+	[writeThen("r.js", jsConfigModule, "node test/run.js; node r.js"), "os.homedir()"],
+	[writeThen("r.js", jsConfigModule, "node r.js; node test/run.js"), "os.homedir()"],
+	[writeThen("r.py", pyJoinModule, "python3 r.py"), "os.getenv(\"HOME\")"],
+	[writeThen("r.py", pyFormatModule, "python3 r.py"), "os.environ['HOME']"],
+] as const) joinedRootCase(command, root);
+
+for (const [note, call, language] of [
+	["path.join calls without a root scale linearly", "path.join(a, \"b\", c);", "js"],
+	["os.path.join calls without a root scale linearly", "os.path.join(a, \"b\", c)\n", "python"],
+] as const) {
+	const ok = hasLinearScaling((size) => {
+		joinedProgramOutsideRoot(call.repeat(size), language);
+	}, 1_000, 4_000);
+	if (ok) passed++;
+	else failed++;
+	console.log(`${ok ? "PASS" : "FAIL"} ${note}`);
+}
 
 case_("cat > a.md <<EOF\nBuilt on $(date)\nEOF", false, "a harmless command substitution runs in an unquoted body");
 case_("cat > a.md <<EOF\n$(git rev-parse HEAD)\nEOF", false, "a harmless git substitution is allowed");

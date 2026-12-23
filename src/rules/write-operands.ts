@@ -186,8 +186,16 @@ function simpleCommands(tokens: readonly string[]): Word[][] {
 	const commands: Word[][] = [[]];
 	for (let i = 0; i < tokens.length;) {
 		const token = tokens[i]!;
+		const current = commands.at(-1)!;
+		const findParenthesis = (token === "(" || token === ")") &&
+			isEscapedOrQuotedOperator(tokens, i) &&
+			current.some((word) => word.text === "find") &&
+			!current.some((word) => FIND_EXEC_FLAGS.has(word.text));
+		if (findParenthesis) {
+			i++;
+			continue;
+		}
 		if (isShellOperator(tokens, i)) {
-			const current = commands.at(-1)!;
 			const findTerminator = token === ";" &&
 				isEscapedOrQuotedOperator(tokens, i) &&
 				current.some((word) => word.text === "find") &&
