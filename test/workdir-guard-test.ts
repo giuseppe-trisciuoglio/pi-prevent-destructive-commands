@@ -1577,6 +1577,63 @@ for (const [note, program] of [
 	console.log(`${ok ? "PASS" : "FAIL"} ${note} (${Math.round(elapsed)} ms)`);
 }
 
+for (const command of [
+	"node -e 'const o = { home: os.homedir() } /* home */'",
+	"node -e 'const o = { cwd: process.cwd(), home: os.homedir() }\n/* print */\nconsole.log(o)'",
+	"node -e 'function h() { return process.env.HOME }\n/** prints */\nconsole.log(h())'",
+	"node -e 'const f=()=>{return os.homedir()}\n/a/.test(\"b\")'",
+	"node -e 'const s = `${ {a:1}.a }`; const o = {h: os.homedir()} /* x */'",
+	"node -e 'console.log(`${os.homedir()} /tmp`)'",
+	"node -e 'console.log(`${os.homedir() } /tmp`)'",
+	"python3 -c 'print(f\"{Path.home()} /tmp\")'",
+	"python3 -c 'o = {\"h\": Path.home()} # /x'",
+]) case_(command, false, "a slash that does not directly follow an interpolation brace");
+for (const [command, root] of [
+	["node -e 'const o = { p: `${os.homedir()}/x` } /* home */'", "os.homedir()"],
+	["node -e 'const f = () => { return `${ process.env.HOME }/x` }'", "process.env.HOME"],
+	["node -e 'console.log(`a ${`${os.homedir()}/x`} b`)'", "os.homedir()"],
+	["python3 -c 'd = {\"p\": f\"{Path.home()}/x\"}'", "Path.home()"],
+	["python3 -c 'print(f\"\"\"{Path.home()}/x\"\"\")'", "Path.home()"],
+] as const) joinedRootCase(command, root);
+
+const jsConfigModule = "const os = require(\"os\");\nconst path = require(\"path\");\nmodule.exports = path.join(os.homedir(), \".myapp.json\");";
+const jsTemplateModule = "const { homedir } = require(\"os\");\nmodule.exports = `${homedir()}/.myapp.json`;";
+const pyJoinModule = "import os\nCONFIG = os.path.join(os.getenv(\"HOME\"), \".myapp\")";
+const pyFormatModule = "import os\nCONFIG = f\"{os.environ['HOME']}/.myapp\"";
+const writeThen = (file: string, body: string, rest: string) => `cat > ${file} <<'EOF'\n${body}\nEOF\n${rest}`;
+for (const command of [
+	writeThen("src/paths.js", jsConfigModule, "node test/run.js"),
+	writeThen("src/paths.js", jsConfigModule, "node scripts/build.js"),
+	writeThen("src/paths.js", jsTemplateModule, "node test/run.js"),
+	writeThen("src/paths.js", jsConfigModule, "node lib/paths.js"),
+	`tee src/paths.js <<'EOF'\n${jsConfigModule}\nEOF\nnode src/server.js`,
+	writeThen("app/config.py", pyJoinModule, "python3 tests/run.py"),
+	writeThen("app/config.py", pyFormatModule, "python3 manage.py check"),
+	writeThen("src/paths.js", jsConfigModule, "npm test"),
+]) case_(command, false, "the written file is not the script being run");
+for (const [command, root] of [
+	[writeThen("r.js", jsConfigModule, "node r.js"), "os.homedir()"],
+	[writeThen("r.js", jsTemplateModule, "node ./r.js"), "homedir()"],
+	[writeThen("src/r.js", jsConfigModule, `node ${CWD}/src/r.js`), "os.homedir()"],
+	[writeThen(`${CWD}/r.js`, jsConfigModule, "node r.js"), "os.homedir()"],
+	[writeThen("r.js", jsConfigModule, "node test/run.js; node r.js"), "os.homedir()"],
+	[writeThen("r.js", jsConfigModule, "node r.js; node test/run.js"), "os.homedir()"],
+	[writeThen("r.py", pyJoinModule, "python3 r.py"), "os.getenv(\"HOME\")"],
+	[writeThen("r.py", pyFormatModule, "python3 r.py"), "os.environ['HOME']"],
+] as const) joinedRootCase(command, root);
+
+for (const [note, call, language] of [
+	["path.join calls without a root scale linearly", "path.join(a, \"b\", c);", "js"],
+	["os.path.join calls without a root scale linearly", "os.path.join(a, \"b\", c)\n", "python"],
+] as const) {
+	const ok = hasLinearScaling((size) => {
+		joinedProgramOutsideRoot(call.repeat(size), language);
+	}, 1_000, 4_000);
+	if (ok) passed++;
+	else failed++;
+	console.log(`${ok ? "PASS" : "FAIL"} ${note}`);
+}
+
 case_("cat > a.md <<EOF\nBuilt on $(date)\nEOF", false, "a harmless command substitution runs in an unquoted body");
 case_("cat > a.md <<EOF\n$(git rev-parse HEAD)\nEOF", false, "a harmless git substitution is allowed");
 case_("cat > a.md <<EOF\n`npm test`\nEOF", false, "a harmless backtick substitution is allowed");

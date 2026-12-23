@@ -1,4 +1,4 @@
-import { basename, extname, normalize } from "node:path";
+import { basename, extname, isAbsolute, normalize } from "node:path";
 import { HEREDOC_EXECUTOR_COMMANDS, SHELL_COMMANDS, SHELL_OPERATORS, SQL_CLIENT_COMMANDS, WRAPPER_COMMANDS } from "./config";
 import { extractHeredocs } from "./heredoc";
 import { systemPathCommandName } from "./system-path-command";
@@ -133,8 +133,8 @@ export function analyzeHeredocCommand(
 		: null;
 	if (dataHeredoc !== null) {
 		const body = extraction.bodies[0]!;
-		if (dataHeredoc.language !== null) {
-			const programResult = analyzeProgram(body, dataHeredoc.language);
+		if (dataHeredoc.scriptLanguage !== null) {
+			const programResult = analyzeProgram(body, dataHeredoc.scriptLanguage);
 			if (programResult.dangerous) return programResult;
 		}
 		const literals = dataHeredoc.language === null ? null : simpleProgramLiterals(body, dataHeredoc.language);
@@ -694,6 +694,7 @@ function backtickEnd(source: string, start: number): number | null {
 
 interface PlainDataHeredoc {
 	language: "js" | "python" | null;
+	scriptLanguage: "js" | "python" | null;
 }
 
 const SIMPLE_SEPARATORS: ReadonlySet<string> = new Set([";", "&&", "||"]);
@@ -721,6 +722,7 @@ function plainDataHeredoc(tokens: readonly string[], body: string, expands: bool
 	const matchingKind = extension === ".py" ? "python" : NODE_EXTENSIONS.has(extension) ? "node" : null;
 	const executorKinds: string[] = [];
 	let language: "js" | "python" | null = null;
+	let scriptLanguage: "js" | "python" | null = null;
 	for (let index = 0; index < commands.length; index++) {
 		if (index === receiverIndex) continue;
 		const command = commands[index]!;
@@ -743,7 +745,9 @@ function plainDataHeredoc(tokens: readonly string[], body: string, expands: bool
 				} else {
 					const kind = name === "node" ? "node" : "python";
 					executorKinds.push(kind);
-					if (kind === matchingKind || samePath(script.path, writtenFile)) language = kind === "node" ? "js" : "python";
+					const programLanguage = kind === "node" ? "js" : "python";
+					if (kind === matchingKind || samePath(script.path, writtenFile)) language = programLanguage;
+					if (sameFile(script.path, writtenFile)) scriptLanguage = programLanguage;
 				}
 			} else {
 				return null;
@@ -757,7 +761,7 @@ function plainDataHeredoc(tokens: readonly string[], body: string, expands: bool
 	if (!DATA_EXTENSIONS.has(extension)) {
 		if (matchingKind === null || executorKinds.some((kind) => kind !== "echo" && kind !== matchingKind)) return null;
 	}
-	return { language };
+	return { language, scriptLanguage };
 }
 
 function simpleCommandList(tokens: readonly string[]): string[][] | null {
@@ -782,6 +786,14 @@ function staticPath(token: string | undefined): string | null {
 
 function samePath(left: string | null, right: string): boolean {
 	return left !== null && basename(left).toLowerCase() === basename(right).toLowerCase();
+}
+
+function sameFile(script: string, written: string): boolean {
+	const left = script.toLowerCase();
+	const right = written.toLowerCase();
+	return left === right
+		|| (isAbsolute(left) && !isAbsolute(right) && left.endsWith(`/${right}`))
+		|| (isAbsolute(right) && !isAbsolute(left) && right.endsWith(`/${left}`));
 }
 
 function mentionsPath(token: string, writtenFile: string): boolean {

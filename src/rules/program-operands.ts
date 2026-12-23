@@ -704,6 +704,7 @@ function blankProgramRange(characters: string[], start: number, end: number): vo
 interface ProgramMaskState {
 	depth: number;
 	overflow: boolean;
+	interpolationEnds: Set<number>;
 }
 
 function maskInterpolatedString(characters: string[], program: string, start: number, language: "js" | "python", state: ProgramMaskState): number {
@@ -738,6 +739,7 @@ function maskInterpolatedString(characters: string[], program: string, start: nu
 				index += language === "js" ? 2 : 1;
 				index = maskExecutableProgram(characters, program, index, language, state, true);
 				if (index >= program.length) return index;
+				state.interpolationEnds.add(index);
 				index++;
 				continue;
 			}
@@ -803,11 +805,11 @@ function maskExecutableProgram(characters: string[], program: string, start: num
 	return program.length;
 }
 
-function executableProgram(program: string, language: "js" | "python"): string | null {
+function executableProgram(program: string, language: "js" | "python"): { text: string; interpolationEnds: ReadonlySet<number> } | null {
 	const characters = program.split("");
-	const state: ProgramMaskState = { depth: 0, overflow: false };
+	const state: ProgramMaskState = { depth: 0, overflow: false, interpolationEnds: new Set() };
 	maskExecutableProgram(characters, program, 0, language, state);
-	return state.overflow ? null : characters.join("");
+	return state.overflow ? null : { text: characters.join(""), interpolationEnds: state.interpolationEnds };
 }
 
 function skipProgramWhitespace(program: string, start: number): number {
@@ -837,10 +839,10 @@ function pathlibSlashAt(program: string, start: number): boolean {
 	return program[index] === "/" && program[index + 1] !== "/" && program[index + 1] !== "=";
 }
 
-function directRootJoin(program: string, rootStart: number, rootEnd: number, language: "js" | "python"): boolean {
+function directRootJoin(program: string, interpolationEnds: ReadonlySet<number>, rootStart: number, rootEnd: number, language: "js" | "python"): boolean {
 	let index = skipProgramWhitespace(program, rootEnd);
 	if (program[index] === "+" && slashStringAt(program, skipProgramWhitespace(program, index + 1), language)) return true;
-	if (program[index] === "}" && pathlibSlashAt(program, index + 1)) return true;
+	if (interpolationEnds.has(index) && program[index + 1] === "/") return true;
 	if (language !== "python") return false;
 	if (pathlibSlashAt(program, index)) return true;
 	if (program[index] !== ")" || !pathlibSlashAt(program, index + 1)) return false;
@@ -851,27 +853,25 @@ function directRootJoin(program: string, rootStart: number, rootEnd: number, lan
 }
 
 function wholeRootArgument(program: string, scanned: string, range: ProgramArgumentRange, language: "js" | "python"): { index: number; expression: string } | null {
-	const roots = JOINABLE_PROGRAM_ROOTS[language];
-	roots.lastIndex = range.start;
-	while (true) {
-		const match = roots.exec(scanned);
-		if (match === null || match.index >= range.end) return null;
-		const end = match.index + match[0].length;
-		if (end > range.end) return null;
-		if (program.slice(range.start, match.index).trim() === "" && program.slice(end, range.end).trim() === "") {
-			return { index: match.index, expression: program.slice(match.index, end) };
-		}
-	}
+	const index = skipProgramWhitespace(program, range.start);
+	const rootAt = JOINABLE_PROGRAM_ROOT_AT[language];
+	rootAt.lastIndex = index;
+	const match = rootAt.exec(scanned);
+	if (match === null) return null;
+	const end = index + match[0].length;
+	if (end > range.end || program.slice(end, range.end).trim() !== "") return null;
+	return { index, expression: program.slice(index, end) };
 }
 
 export function joinedProgramOutsideRoot(program: string, language: "js" | "python"): string | null {
-	const scanned = executableProgram(program, language);
-	if (scanned === null) return null;
+	const executable = executableProgram(program, language);
+	if (executable === null) return null;
+	const { text: scanned, interpolationEnds } = executable;
 	let found: { index: number; expression: string } | null = null;
 	const roots = JOINABLE_PROGRAM_ROOTS[language];
 	roots.lastIndex = 0;
 	for (let match = roots.exec(scanned); match !== null; match = roots.exec(scanned)) {
-		if (!directRootJoin(program, match.index, match.index + match[0].length, language)) continue;
+		if (!directRootJoin(program, interpolationEnds, match.index, match.index + match[0].length, language)) continue;
 		found = { index: match.index, expression: program.slice(match.index, match.index + match[0].length) };
 		break;
 	}
