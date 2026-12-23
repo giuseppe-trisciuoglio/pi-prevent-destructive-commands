@@ -79,6 +79,30 @@ const cases: CheckCase[] = [
 	{ command: "git restore --source=HEAD --staged .", expectBlocked: false },
 	{ command: "git checkout main", expectBlocked: false },
 	{ command: "git checkout -", expectBlocked: false },
+	{ command: "git checkout main 1>/dev/null", expectBlocked: false },
+	{ command: "git checkout main 1> /dev/null", expectBlocked: false },
+	{ command: "git checkout main 1>/dev/null 2>/dev/null", expectBlocked: false },
+	{ command: "git checkout main 1>/dev/null && npm ci", expectBlocked: false },
+	{ command: "git checkout main 1>> log.txt", expectBlocked: false },
+	{ command: "git checkout main 1>&2", expectBlocked: false },
+	{ command: "git checkout main 3>&1", expectBlocked: false },
+	{ command: "git checkout main 0</dev/null", expectBlocked: false },
+	{ command: "git checkout -b feature origin/main 1>/dev/null", expectBlocked: false },
+	{ command: "git checkout main {fd}>log", expectBlocked: false },
+	{ command: "git checkout -qb feature origin/main", expectBlocked: false },
+	{ command: "git checkout -qB feature origin/main", expectBlocked: false },
+	{ command: "git checkout -tb feature origin/main", expectBlocked: false },
+	{ command: "git checkout -mb feature origin/main", expectBlocked: false },
+	{ command: "git checkout -lb feature origin/main", expectBlocked: false },
+	{ command: "git checkout -qtb feature origin/main", expectBlocked: false },
+	{ command: "git checkout -qb feature origin/main && npm ci", expectBlocked: false },
+	{ command: "git checkout --conflict diff3 main", expectBlocked: false },
+	{ command: "git checkout HEAD a.ts 1>/dev/null", expectBlocked: true },
+	{ command: "git checkout HEAD 1 >log", expectBlocked: true },
+	{ command: "git checkout --pathspec-from-file=list.txt --", expectBlocked: true },
+	{ command: "git checkout HEAD --pathspec-from-file=list.txt --", expectBlocked: true },
+	{ command: "git checkout --conflict=diff3 HEAD a.ts", expectBlocked: true },
+	{ command: "git reset 2>/dev/null --har", expectBlocked: true },
 	{ command: "git checkout -b feature", expectBlocked: false },
 	{ command: "git checkout -b feature origin/main", expectBlocked: false },
 	{ command: "git checkout -B feature origin/main", expectBlocked: false },
@@ -690,6 +714,8 @@ check("guards off → git push --prun origin blocked", isBlocked("git push --pru
 check("guards off → git push --force-with-leas blocked", isBlocked("git push --force-with-leas origin", CWD, false), true);
 check("guards off → git push --dele blocked", isBlocked("git push --dele origin/x", CWD, false), true);
 check("guards off → git push --dry-run origin main allowed", isBlocked("git push --dry-run origin main", CWD, false), false);
+check("guards off → git push origin main && npm version --f allowed", isBlocked("git push origin main && npm version --f", CWD, false), false);
+check("guards off → git push origin main; rg --de foo allowed", isBlocked("git push origin main; rg --de foo", CWD, false), false);
 check("guards off → git reset --har blocked", isBlocked("git reset --har", CWD, false), true);
 check("guards off → git reset --soft HEAD~1 allowed", isBlocked("git reset --soft HEAD~1", CWD, false), false);
 

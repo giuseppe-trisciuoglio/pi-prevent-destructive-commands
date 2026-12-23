@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { SHELL_OPERATORS } from "../config";
+import { isRedirectDescriptor } from "../tokenizer";
 import { resolvePath } from "./path-utils";
 import { type CheckResult, SAFE, block } from "./types";
 
@@ -166,6 +167,26 @@ function ownArguments(rest: string[]): string[] {
 	return end === -1 ? rest : rest.slice(0, end);
 }
 
+const REDIRECTIONS: ReadonlySet<string> = new Set([">", "<", ">>", "<<", "2>", "2>>"]);
+
+function argumentsAroundRedirections(rest: string[]): string[] {
+	const args: string[] = [];
+	for (let k = 0; k < rest.length; k++) {
+		const token = rest[k]!;
+		if (REDIRECTIONS.has(token)) {
+			if (rest[k + 1] === "&" || rest[k + 1] === "|") k++;
+			k++;
+		} else if (token === "&" && REDIRECTIONS.has(rest[k + 1] ?? "")) {
+			continue;
+		} else if (SHELL_OPERATORS.has(token)) {
+			break;
+		} else {
+			args.push(token);
+		}
+	}
+	return args;
+}
+
 /** First argument that is not an option, or `undefined`. */
 function firstPositional(args: string[]): string | undefined {
 	return args.find((a) => !a.startsWith("-"));
@@ -211,11 +232,19 @@ function longOptionMatches(arg: string, name: string): boolean {
 	return option === name || (option.length < name.length && name.startsWith(option));
 }
 
+function takesNextAsValue(arg: string): boolean {
+	if (arg.startsWith("--")) {
+		return !arg.includes("=") && (longOptionMatches(arg, "--orphan") || longOptionMatches(arg, "--conflict"));
+	}
+	const branch = arg.search(/[bB]/);
+	return arg.startsWith("-") && branch !== -1 && branch === arg.length - 1;
+}
+
 function checkoutRestoresPaths(args: string[]): boolean {
+	if (args.some((a) => longOptionMatches(a, "--pathspec-from-file"))) return true;
 	const dashes = args.indexOf("--");
 	if (dashes !== -1) return dashes < args.length - 1;
 	if (args.includes(".")) return true;
-	if (args.some((a) => longOptionMatches(a, "--pathspec-from-file"))) return true;
 	let positionals = 0;
 	for (let k = 0; k < args.length; k++) {
 		const arg = args[k]!;
@@ -223,7 +252,7 @@ function checkoutRestoresPaths(args: string[]): boolean {
 			positionals++;
 			continue;
 		}
-		if (arg === "-b" || arg === "-B" || longOptionMatches(arg, "--orphan")) k++;
+		if (takesNextAsValue(arg)) k++;
 	}
 	return positionals > 1;
 }
@@ -279,10 +308,14 @@ export function checkGit(
 		if (r.dangerous) return r;
 	}
 
-	const own = checkLocalDataLoss(sub, ownArguments(rest));
+	const ownWords = ownArguments(rest).filter((_, k) => !isRedirectDescriptor(tokens, subIndex + 1 + k));
+	const own = checkLocalDataLoss(sub, ownWords);
 	if (own.dangerous) return own;
 
-	if (sub === "reset" && rest.some((t) => longOptionMatches(t, "--hard"))) {
+	const commandArgs = argumentsAroundRedirections(rest);
+	const hasOption = (name: string) => rest.includes(name) || commandArgs.some((t) => longOptionMatches(t, name));
+
+	if (sub === "reset" && hasOption("--hard")) {
 		return block("git reset --hard discards all local changes");
 	}
 	if (sub === "clean" && !rest.includes("-n") && !rest.includes("--dry-run")) {
@@ -291,13 +324,13 @@ export function checkGit(
 	if (sub === "push") {
 		// Forceful and deleting pushes stay blocked unconditionally: they are
 		// destructive regardless of any per-project opt-out.
-		if (rest.some((t) => longOptionMatches(t, "--force")) || rest.includes("-f")) {
+		if (hasOption("--force") || rest.includes("-f")) {
 			return block("git push --force overwrites remote history (destructive)");
 		}
-		if (rest.some((t) => longOptionMatches(t, "--force-with-lease"))) {
+		if (hasOption("--force-with-lease")) {
 			return block("git push --force-with-lease can overwrite remote history");
 		}
-		if (rest.some((t) => longOptionMatches(t, "--delete"))) {
+		if (hasOption("--delete")) {
 			return block("git push --delete removes remote branches/tags");
 		}
 		const pushArgs = ownArguments(rest);
@@ -314,10 +347,10 @@ export function checkGit(
 	if (sub === "branch" && rest.includes("-D")) {
 		return block("git branch -D force-deletes the branch without checks");
 	}
-	if (sub === "tag" && (rest.includes("-d") || rest.some((t) => longOptionMatches(t, "--delete")))) {
+	if (sub === "tag" && (rest.includes("-d") || hasOption("--delete"))) {
 		return block("git tag -d deletes the tag");
 	}
-	if (sub === "checkout" && (rest.includes("-f") || rest.some((t) => longOptionMatches(t, "--force")))) {
+	if (sub === "checkout" && (rest.includes("-f") || hasOption("--force"))) {
 		return block("git checkout -f forcefully discards local changes");
 	}
 	if (sub === "rebase") {
@@ -329,7 +362,7 @@ export function checkGit(
 	if (sub === "reflog" && rest.includes("expire")) {
 		return block("git reflog expire deletes recovery references");
 	}
-	if (sub === "update-ref" && (rest.includes("-d") || rest.some((t) => longOptionMatches(t, "--delete")))) {
+	if (sub === "update-ref" && (rest.includes("-d") || hasOption("--delete"))) {
 		return block("git update-ref -d directly deletes git references");
 	}
 	if (gitGuardsEnabled && sub === "add") {

@@ -53,6 +53,14 @@ const escapedOrQuotedOperators = new WeakMap<readonly string[], Set<number>>();
 
 const uncertainOperators = new WeakSet<readonly string[]>();
 
+const redirectDescriptors = new WeakMap<readonly string[], Set<number>>();
+
+const REDIRECT_DESCRIPTOR = /^(?:\d+|\{[A-Za-z_]\w*\})$/;
+
+export function isRedirectDescriptor(tokens: readonly string[], index: number): boolean {
+	return redirectDescriptors.get(tokens)?.has(index) ?? false;
+}
+
 export function isEscapedOrQuotedOperator(tokens: readonly string[], index: number): boolean {
 	return escapedOrQuotedOperators.get(tokens)?.has(index) ?? false;
 }
@@ -90,7 +98,7 @@ export function joinedWord(tokens: readonly string[], index: number): { word: st
 export function sliceTokens(tokens: readonly string[], start: number, end?: number): string[] {
 	const result = tokens.slice(start, end);
 	const limit = end ?? tokens.length;
-	for (const map of [attachedValues, gluedTokens, escapedOrQuotedOperators]) {
+	for (const map of [attachedValues, gluedTokens, escapedOrQuotedOperators, redirectDescriptors]) {
 		const source = map.get(tokens);
 		if (source !== undefined) {
 			map.set(result, new Set([...source].filter((index) => index >= start && index < limit).map((index) => index - start)));
@@ -123,6 +131,8 @@ export function tokenize(input: string): string[] {
 	gluedTokens.set(tokens, glued);
 	const escapedOrQuoted = new Set<number>();
 	escapedOrQuotedOperators.set(tokens, escapedOrQuoted);
+	const descriptors = new Set<number>();
+	redirectDescriptors.set(tokens, descriptors);
 	let current = "";
 	let i = 0;
 	/** Whether the last pushed token ends exactly at `input[i]`. */
@@ -150,11 +160,20 @@ export function tokenize(input: string): string[] {
 		current += text;
 	}
 
+	function markRedirectDescriptor() {
+		if (input[i] !== "<" && input[i] !== ">" && !input.startsWith("2>", i)) return;
+		if (currentGlued || !REDIRECT_DESCRIPTOR.test(current)) return;
+		const start = i - current.length;
+		if (input.slice(start, i) !== current || !/^[\s;&|()]?$/.test(input[start - 1] ?? "")) return;
+		descriptors.add(tokens.length);
+	}
+
 	function readOperator(): boolean {
 		// Try multi-char operators first (order matters: && before &, || before |)
 		const twoChar = input.slice(i, i + 2);
 		if (SHELL_OPERATORS.has(twoChar)) {
 			if (twoChar === "2>" && (current !== "" || adjacent || input[i - 1] === ")")) uncertainOperators.add(tokens);
+			markRedirectDescriptor();
 			flush();
 			tokens.push(twoChar);
 			i += 2;
@@ -163,6 +182,7 @@ export function tokenize(input: string): string[] {
 		}
 		const oneChar = input[i];
 		if (SHELL_OPERATORS.has(oneChar)) {
+			markRedirectDescriptor();
 			flush();
 			tokens.push(oneChar);
 			i++;
