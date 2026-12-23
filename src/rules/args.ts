@@ -140,7 +140,6 @@ export function matchLongestSubcommand(parts: string[], table: ReadonlySet<strin
 }
 
 function shellWordsScan(tokens: readonly string[]) {
-
 	const source = tokenSource(tokens);
 	if (source === undefined) return null;
 	let scan = scannedShellWords.get(source);
@@ -212,73 +211,119 @@ export function candidateSubcommandParts(
 	max: number,
 	valueOptions: ReadonlySet<string>,
 	shortValueLetters = "",
+	table?: ReadonlySet<string>,
 ): SubcommandCandidate[] {
-	const paths: { parts: string[]; starts: number[] }[] = [];
-	const collect = (from: number, stagesLeft: number, prefix: string[], starts: number[]): void => {
-		let j = from;
-		while (j < end) {
-			const token = tokens[j]!;
-			if (REDIRECTIONS.has(token) && !isEscapedOrQuotedOperator(tokens, j)) {
-				j = Math.min(skipRedirectionTarget(tokens, j + 1), end);
+	const cap = table === undefined ? max : Math.min(max, Math.max(1, ...[...table].map((entry) => entry.split(" ").length)));
+	type Found = Map<string, Set<number>>;
+	type AtIndex = Map<number, Found>;
+	const pending = new Map<number, AtIndex>();
+	const addState = (index: number, found: number, prefix: string, starts: Iterable<number>): void => {
+		let atIndex = pending.get(index);
+		if (atIndex === undefined) {
+			atIndex = new Map<number, Found>();
+			pending.set(index, atIndex);
+		}
+		let byPrefix = atIndex.get(found);
+		if (byPrefix === undefined) {
+			byPrefix = new Map<string, Set<number>>();
+			atIndex.set(found, byPrefix);
+		}
+		let set = byPrefix.get(prefix);
+		if (set === undefined) {
+			set = new Set<number>();
+			byPrefix.set(prefix, set);
+		}
+		for (const s of starts) set.add(s);
+	};
+	const carryAll = (states: AtIndex, index: number): void => {
+		for (const [found, byPrefix] of states) for (const [prefix, starts] of byPrefix) addState(index, found, prefix, starts);
+	};
+	const record = new Map<string, { prefix: string; starts: Set<number> }>();
+	const consume = (states: AtIndex, word: string, tokenIndex: number, nextIndex: number): void => {
+		for (const [found, byPrefix] of states) {
+			if (found >= cap) continue;
+			for (const [prefix, starts] of byPrefix) {
+				const next = prefix === "" ? word : `${prefix} ${word}`;
+				if (table !== undefined && !tableHasPrefix(table, next)) continue;
+				const nextStarts = found === 0 ? new Set([tokenIndex]) : new Set(starts);
+				if (nextStarts.size === 0) continue;
+				addState(nextIndex, found + 1, next, nextStarts);
+				const key = next;
+				let entry = record.get(key);
+				if (entry === undefined) {
+					entry = { prefix: next, starts: new Set<number>() };
+					record.set(key, entry);
+				}
+				for (const s of nextStarts) entry.starts.add(s);
+			}
+		}
+	};
+	addState(start, 0, "", []);
+	for (let j = start; j < end; j++) {
+		const states = pending.get(j);
+		if (states === undefined || states.size === 0) continue;
+		pending.delete(j);
+		const token = tokens[j]!;
+		if (REDIRECTIONS.has(token) && !isEscapedOrQuotedOperator(tokens, j)) {
+			const next = Math.min(skipRedirectionTarget(tokens, j + 1), end);
+			carryAll(states, next);
+			j = next - 1;
+			continue;
+		}
+		if (SHELL_OPERATORS.has(token) && !isEscapedOrQuotedOperator(tokens, j)) break;
+		const wordEnd = shellWordEnd(tokens, j, end);
+		const word = tokens.slice(j, wordEnd).join("");
+		if (word === "--") {
+			const next = Math.min(wordEnd, end);
+			if (next >= end) break;
+			const followingEnd = shellWordEnd(tokens, next, end);
+			const following = tokens.slice(next, followingEnd).join("");
+			if (following.startsWith("-")) break;
+			consume(states, following, next, followingEnd);
+			j = followingEnd - 1;
+			continue;
+		}
+		if (word.startsWith("-") && word !== "-") {
+			if (word.includes("=")) {
+				carryAll(states, wordEnd);
+				j = wordEnd - 1;
 				continue;
 			}
-			if (SHELL_OPERATORS.has(token) && !isEscapedOrQuotedOperator(tokens, j)) break;
-			const wordEnd = shellWordEnd(tokens, j, end);
-			const word = tokens.slice(j, wordEnd).join("");
-			if (word === "--") {
-				const next = Math.min(wordEnd, end);
-				if (next < end && stagesLeft > 0) {
-					const followingEnd = shellWordEnd(tokens, next, end);
-					const following = tokens.slice(next, followingEnd).join("");
-					if (!following.startsWith("-")) {
-						if (stagesLeft === 1) paths.push({ parts: [...prefix, following], starts: [...starts, next] });
-						else collect(followingEnd, stagesLeft - 1, [...prefix, following], [...starts, next]);
-						return;
-					}
-				}
-				break;
+			const shortLetter = !word.startsWith("--") && /^-[A-Za-z]/.test(word) ? word[1]! : "";
+			const knownShort = shortLetter !== "" && shortValueLetters.includes(shortLetter);
+			if (valueOptions.has(word) || (knownShort && word.length === 2)) {
+				const next = Math.min(skipOneValueWord(tokens, wordEnd, end), end);
+				carryAll(states, next);
+				j = next - 1;
+				continue;
 			}
-			if (word.startsWith("-") && word !== "-") {
-				if (word.includes("=")) {
-					j = wordEnd;
-					continue;
-				}
-				const shortLetter = !word.startsWith("--") && /^-[A-Za-z]/.test(word) ? word[1]! : "";
-				const knownShort = shortLetter !== "" && shortValueLetters.includes(shortLetter);
-				if (valueOptions.has(word) || (knownShort && word.length === 2)) {
-					j = skipOneValueWord(tokens, wordEnd, end);
-					continue;
-				}
-				if (knownShort && word.length > 2) {
-					j = wordEnd;
-					continue;
-				}
-				collect(wordEnd, stagesLeft, [...prefix], [...starts]);
-				collect(skipOneValueWord(tokens, wordEnd, end), stagesLeft, [...prefix], [...starts]);
-				return;
+			if (knownShort && word.length > 2) {
+				carryAll(states, wordEnd);
+				j = wordEnd - 1;
+				continue;
 			}
-			if (stagesLeft <= 0) break;
-			if (stagesLeft === 1) {
-				paths.push({ parts: [...prefix, word], starts: [...starts, j] });
-				return;
-			}
-			collect(wordEnd, stagesLeft - 1, [...prefix, word], [...starts, j]);
-			return;
+			carryAll(states, wordEnd);
+			carryAll(states, Math.min(skipOneValueWord(tokens, wordEnd, end), end));
+			j = wordEnd - 1;
+			continue;
 		}
-		if (prefix.length > 0) paths.push({ parts: [...prefix], starts: [...starts] });
-	};
-	collect(start, max, [], []);
+		consume(states, word, j, wordEnd);
+		j = wordEnd - 1;
+	}
 	const candidates: SubcommandCandidate[] = [];
-	const seen = new Set<string>();
-	for (const path of paths) {
-		if (path.parts.length === 0) continue;
-		const key = path.starts.join(",");
-		if (seen.has(key)) continue;
-		seen.add(key);
-		const firstStart = path.starts[0]!;
-		candidates.push({ start: firstStart, firstEnd: shellWordEnd(tokens, firstStart, end), parts: path.parts });
+	for (const entry of record.values()) {
+		for (const firstStart of entry.starts) {
+			candidates.push({ start: firstStart, firstEnd: shellWordEnd(tokens, firstStart, end), parts: entry.prefix.split(" ") });
+		}
 	}
 	return candidates;
+}
+
+function tableHasPrefix(table: ReadonlySet<string>, prefix: string): boolean {
+	for (const entry of table) {
+		if (entry === prefix || entry.startsWith(`${prefix} `)) return true;
+	}
+	return false;
 }
 
 /** True for global options (`-f`, `--registry`) and cargo `+toolchain` selectors. */

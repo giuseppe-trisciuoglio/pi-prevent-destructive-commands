@@ -23,7 +23,7 @@ export function checkAws(tokens: string[], i: number): CheckResult {
 	while (legacy < end && tokens[legacy]!.startsWith("--")) legacy++;
 	const legacySub = matchLongestSubcommand(collectPositionalParts(tokens, legacy, 3), AWS_DESTRUCTIVE_SUBCOMMANDS);
 	if (legacySub !== null) return block(`destructive AWS CLI operation: aws ${legacySub}`);
-	for (const candidate of candidateSubcommandParts(tokens, i + 1, end, 3, AWS_GLOBAL_VALUE_OPTIONS)) {
+	for (const candidate of candidateSubcommandParts(tokens, i + 1, end, 3, AWS_GLOBAL_VALUE_OPTIONS, "", AWS_DESTRUCTIVE_SUBCOMMANDS)) {
 		const sub = matchLongestSubcommand(candidate.parts, AWS_DESTRUCTIVE_SUBCOMMANDS);
 		if (sub !== null) return block(`destructive AWS CLI operation: aws ${sub}`);
 	}

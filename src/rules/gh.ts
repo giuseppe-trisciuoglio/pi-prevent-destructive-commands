@@ -214,7 +214,7 @@ function checkGhGraphql(tokens: readonly string[], start: number, end: number, c
  */
 export function checkGh(tokens: string[], i: number, cwd: string = process.cwd()): CheckResult {
 	const end = Math.max(segmentEnd(tokens, i + 1), subcommandSegmentEnd(tokens, i + 1));
-	const candidates = candidateSubcommandParts(tokens, i + 1, end, 2, GH_GLOBAL_VALUE_FLAGS, GH_GLOBAL_SHORT_VALUE_LETTERS);
+	const candidates = candidateSubcommandParts(tokens, i + 1, end, 2, GH_GLOBAL_VALUE_FLAGS, GH_GLOBAL_SHORT_VALUE_LETTERS, new Set([...GH_DESTRUCTIVE_SUBCOMMANDS, "api", "pr close"]));
 	for (let j = i + 1; j < end; j++) {
 		const value = ghMethodValue(tokens, j, end);
 		if (value === undefined) continue;

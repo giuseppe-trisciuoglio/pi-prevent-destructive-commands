@@ -1267,4 +1267,11 @@ check('sliced tokens retain escaped parenthesis indexes', [0, 3].map((index) => 
 	const allowed = !checkCommand(commandFor(1), CWD).dangerous;
 	check("repeated git restore commands scale linearly", linear && allowed, true);
 }
+{
+	const awsFor = (size: number) => `aws ec2 run-instances ${Array.from({ length: size }, (_, i) => `--flag${i}`).join(" ")}`;
+	const ghFor = (size: number) => `gh pr ${Array.from({ length: size }, (_, i) => `--flag${i}`).join(" ")} list`;
+	const awsLinear = hasLinearScaling((size) => checkCommand(awsFor(size), CWD).dangerous, 10, 400);
+	const ghLinear = hasLinearScaling((size) => checkCommand(ghFor(size), CWD).dangerous, 10, 400);
+	check("aws and gh commands with 400 options scale linearly", awsLinear && ghLinear, true);
+}
 finishTest('smoke');
