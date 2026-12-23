@@ -1,5 +1,5 @@
 import { basename, extname, normalize } from "node:path";
-import { HEREDOC_EXECUTOR_COMMANDS, SHELL_COMMANDS, SHELL_OPERATORS, SQL_CLIENT_COMMANDS, WRAPPER_COMMANDS } from "./config";
+import { HEREDOC_EXECUTOR_COMMANDS, SHELL_COMMANDS, SHELL_OPERATORS, SQL_CLIENT_COMMANDS, WRITE_REDIRECT_OPERATORS, WRAPPER_COMMANDS } from "./config";
 import { extractHeredocs } from "./heredoc";
 import { forEachPositionalArg } from "./rules/args";
 import { interpreterLanguage, interpreterProgramInput, simpleProgramLiterals } from "./rules/program-operands";
@@ -1730,7 +1730,27 @@ export function classifySedOperands(
 
 	while (cursor < endIndex) {
 		const token = tokens[cursor];
-		if (token === undefined || SHELL_OPERATORS.has(token)) break;
+		if (token === undefined || (COMMAND_SEPARATORS.has(token) && SHELL_OPERATORS.has(token))) break;
+		if (token === "&") {
+			const next = tokens[cursor + 1];
+			if (next === ">" || next === ">>") {
+				const target = tokens[cursor + 2];
+				if (target === undefined || COMMAND_SEPARATORS.has(target)) break;
+				cursor += 3;
+				continue;
+			}
+		}
+		if (WRITE_REDIRECT_OPERATORS.has(token) || token === "<" || token === "<<") {
+			const target = tokens[cursor + 1];
+			if (target === undefined) break;
+			if (target === "&") {
+				if (tokens[cursor + 2] === undefined) break;
+				cursor += 3;
+			} else if (COMMAND_SEPARATORS.has(target)) break;
+			else cursor += 2;
+			continue;
+		}
+		if (SHELL_OPERATORS.has(token)) break;
 
 		if (expectsExpression) {
 			addScript(cursor, token, "expression");

@@ -84,6 +84,18 @@ const blockedByWorkdirGuard: string[] = [
 	"unzip -d.git a.zip",
 	"sudo touch .git/x",
 	"mkdir -p dist/x && touch .git/x",
+	"tar xf a.tar -C .git",
+	"tar xzf a.tar --directory .git",
+	"touch 2>/dev/null .git/x",
+	"mkdir 2>/dev/null .git/hooks/x",
+	"sed -i 2>/dev/null s/a/b/ .git/config",
+	"perl -pi 2>/dev/null -e s/a/b/ .git/config",
+	"rsync -a 2>/dev/null src/ .git/",
+	"patch 2>/dev/null .git/config < p.diff",
+	"tar -xf 2>/dev/null a.tar -C .git",
+	"unzip 2>/dev/null a.zip -d .git",
+	"touch 2>&1 .git/x",
+	"tar 2>/dev/null xf a.tar -C .git",
 ];
 
 const allowedByBothGates: string[] = [
@@ -120,6 +132,14 @@ const allowedByBothGates: string[] = [
 ];
 
 const allowedByWorkdirGuard: string[] = [
+	"tar cf a.tar -C .git .",
+	"tar tf a.tar -C .git",
+	"touch 2>/dev/null src/a.ts",
+	"mkdir 2>/dev/null dist/x",
+	"sed -i 2>/dev/null s/a/b/ src/a.ts",
+	"rsync -a 2>/dev/null src/ dist/",
+	"tar xf a.tar -C dist",
+	"unzip 2>/dev/null a.zip -d dist",
 	"touch src/a.ts",
 	"mkdir -p dist/x",
 	"sed -i s/a/b/ src/a.ts",

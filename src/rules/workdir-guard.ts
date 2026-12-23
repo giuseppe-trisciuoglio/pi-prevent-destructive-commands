@@ -71,7 +71,7 @@ const WRITE_TARGET_LAST_ARG_COMMANDS: ReadonlySet<string> = new Set([
 	"ln",
 ]);
 
-const NEW_WRITE_ALL_COMMANDS: ReadonlySet<string> = new Set(["touch", "mkdir"]);
+const WRITE_OPERAND_COMMANDS: ReadonlySet<string> = new Set(["touch", "mkdir"]);
 
 const PERL_VALUE_LETTERS: ReadonlySet<string> = new Set("eEIMmxFiC0ldD".split(""));
 const PERL_OPTIONAL_VALUE_LETTERS: ReadonlySet<string> = new Set("iFlx0CdD".split(""));
@@ -781,12 +781,20 @@ const TAR_EXTRACT_LETTERS = /[x]/;
 const TAR_EXTRACT_LONG_OPTIONS: ReadonlySet<string> = new Set(["--extract", "--get"]);
 
 function tarExtracts(tokens: readonly string[], head: number): boolean {
+	let firstOperandSeen = false;
 	for (let j = head + 1; j < tokens.length; j++) {
 		const token = tokens[j]!;
+		const skipped = redirectSkip(tokens, j);
+		if (skipped !== null) {
+			j = skipped - 1;
+			continue;
+		}
 		if (COMMAND_SEPARATORS.has(token)) break;
 		if (TAR_EXTRACT_LONG_OPTIONS.has(token)) return true;
 		const letters = /^-([A-Za-z]*)/.exec(token)?.[1];
 		if (letters !== undefined && TAR_EXTRACT_LETTERS.test(letters)) return true;
+		if (!firstOperandSeen && !token.startsWith("-") && /^[A-Za-z]+$/.test(token) && TAR_EXTRACT_LETTERS.test(token)) return true;
+		if (!token.startsWith("-")) firstOperandSeen = true;
 	}
 	return false;
 }
@@ -892,6 +900,31 @@ function wordAt(tokens: readonly string[], index: number): string {
 	return joinedWord(tokens, index).word;
 }
 
+const REDIRECT_OPERATORS: ReadonlySet<string> = new Set([...SHELL_OPERATORS].filter((op) => !["|", ";", "&&", "||", "&", "(", ")"].includes(op)));
+
+function redirectSkip(tokens: readonly string[], index: number): number | null {
+	const token = tokens[index]!;
+	if (token === "&") {
+		const next = tokens[index + 1];
+		if (next === ">" || next === ">>") {
+			const target = tokens[index + 2];
+			if (target === undefined || COMMAND_SEPARATORS.has(target)) return null;
+			return index + 3;
+		}
+		return null;
+	}
+	if (!REDIRECT_OPERATORS.has(token)) return null;
+	const target = tokens[index + 1];
+	if (target === undefined) return null;
+	if (target === "&") {
+		const again = tokens[index + 2];
+		if (again === undefined) return null;
+		return index + 3;
+	}
+	if (COMMAND_SEPARATORS.has(target)) return null;
+	return index + 2;
+}
+
 function addPerlOperands(tokens: readonly string[], head: number, writeTargets: Set<number>): void {
 	let inPlace = false;
 	let programSeen = false;
@@ -901,6 +934,12 @@ function addPerlOperands(tokens: readonly string[], head: number, writeTargets: 
 	let j = head + 1;
 	while (j < tokens.length) {
 		const token = tokens[j]!;
+		const skipped = redirectSkip(tokens, j);
+		if (skipped !== null) {
+			j = skipped;
+			continue;
+		}
+		if (COMMAND_SEPARATORS.has(token) && isShellOperator(tokens, j)) break;
 		if (SHELL_OPERATORS.has(token)) break;
 		if (!optionsEnded && token === "--") {
 			optionsEnded = true;
@@ -970,6 +1009,12 @@ function commandOperandIndices(
 	let j = head + 1;
 	while (j < tokens.length) {
 		const token = tokens[j]!;
+		const skipped = redirectSkip(tokens, j);
+		if (skipped !== null) {
+			j = skipped;
+			continue;
+		}
+		if (COMMAND_SEPARATORS.has(token) && isShellOperator(tokens, j)) break;
 		if (SHELL_OPERATORS.has(token)) break;
 		const { word, end } = joinedWord(tokens, j);
 		if (!optionsEnded && token === "--") {
@@ -1116,7 +1161,7 @@ function collectWriteTargetIndices(tokens: string[], xargsDelegate: boolean): {
 
 		const head = commandHeadAt(tokens, i, xargsDelegate);
 		const isHead = head?.index === i;
-		if (isHead && NEW_WRITE_ALL_COMMANDS.has(head.word)) {
+		if (isHead && WRITE_OPERAND_COMMANDS.has(head.word)) {
 			const { positionals } = commandOperandIndices(tokens, i, head.word);
 			for (const index of positionals) writeTargets.add(index);
 			continue;
@@ -1280,7 +1325,13 @@ const COMMAND_WORD_PREFIXES: ReadonlySet<string> = new Set([
 ]);
 
 function isSimpleCommandSeparator(tokens: readonly string[], index: number): boolean {
-	return COMMAND_SEPARATORS.has(tokens[index]!) && isShellOperator(tokens, index);
+	if (!COMMAND_SEPARATORS.has(tokens[index]!) || !isShellOperator(tokens, index)) return false;
+	if (tokens[index] === "&") {
+		const previous = tokens[index - 1];
+		if (previous === ">" || previous === ">>" || previous === "<" || previous === "<<" || previous === "2>" || previous === "2>>") return false;
+		if (tokens[index + 1] === ">" || tokens[index + 1] === ">>") return false;
+	}
+	return true;
 }
 
 function simpleCommandStart(tokens: readonly string[], index: number): number {
