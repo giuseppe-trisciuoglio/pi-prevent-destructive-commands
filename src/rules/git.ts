@@ -4,8 +4,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { SHELL_OPERATORS } from "../config";
-import { isGluedToPrevious, tokenSource } from "../tokenizer";
-import { argumentsAroundRedirections } from "./args";
+import { isGluedToPrevious, isShellOperator, tokenSource } from "../tokenizer";
+import { argumentIndicesAroundRedirections, argumentsAroundRedirections } from "./args";
 import { resolvePath } from "./path-utils";
 import { type ShellWord, scanShellWords } from "./shell-words";
 import { type CheckResult, SAFE, block } from "./types";
@@ -183,16 +183,34 @@ function isCommentRemnant(text: string, word: ShellWord): boolean {
 	return ONLY_QUOTE_CHARACTERS.test(text.slice(word.start, word.end)) && BLANK_REST_OF_LINE.test(text);
 }
 
+function isPathLikeCheckoutOperand(arg: string): boolean {
+	return arg.startsWith("./") || arg.startsWith("../") || arg.endsWith("/") || arg === ".";
+}
+
+function hasPathLikeCheckoutOperand(args: string[]): boolean {
+	for (let k = 0; k < args.length; k++) {
+		const arg = args[k]!;
+		if (k > 0 && checkoutOptionTakesValue(args[k - 1]!)) continue;
+		if (arg.startsWith("-")) continue;
+		if (isPathLikeCheckoutOperand(arg)) return true;
+	}
+	return false;
+}
+
 function subcommandArguments(tokens: string[], subIndex: number): SubcommandArguments {
-	const own = ownArguments(tokens.slice(subIndex + 1));
+	const indices = argumentIndicesAroundRedirections(tokens, subIndex + 1, true);
+	const own = indices.map((index) => tokens[index]!);
 	const source = tokenSource(tokens);
 	const scan = source === undefined ? null : scanShellWords(source.text);
 	const unclosedFallback = () => {
 		const hasNewline = own.some((token) => token.includes("\n"));
+		const firstNewlineIndex = own.findIndex((token) => token.includes("\n"));
+		const dashesBeforeNewline = firstNewlineIndex !== -1 && own.slice(0, firstNewlineIndex).includes("--");
 		return own.filter((token, k) => {
 			if (token === "") return false;
 			if (token.startsWith("\n") || token.startsWith("\r\n")) return false;
-			if (token === "." && !hasNewline && isGluedToPrevious(tokens, subIndex + 1 + k)) return false;
+			if (dashesBeforeNewline && k > firstNewlineIndex) return false;
+			if (token === "." && !hasNewline && isGluedToPrevious(tokens, indices[k]!)) return false;
 			return true;
 		});
 	};
@@ -203,6 +221,7 @@ function subcommandArguments(tokens: string[], subIndex: number): SubcommandArgu
 
 	const words = new Map<number, string>();
 	let decided = true;
+	let dashWords = 0;
 	for (let k = subIndex + 1; k < tokens.length; k++) {
 		const position = source.starts[k]!;
 		if (scan.commandNumberByCharacter[position] !== scan.commandNumberByCharacter[subStart]) break;
@@ -210,14 +229,16 @@ function subcommandArguments(tokens: string[], subIndex: number): SubcommandArgu
 		if (id === -1) continue;
 		const token = tokens[k]!;
 		const raw = source.text.slice(scan.words[id]!.start, scan.words[id]!.end).replaceAll("\\\n", "");
-		if (SHELL_OPERATORS.has(token) && raw.length <= token.length + 2) break;
-		const afterDashes = [...words.values()].includes("--");
-		if (isCommentRemnant(source.text, scan.words[id]!) && (!afterDashes || EMPTY_REMNANT_VALUES.has(token))) continue;
+		if (isShellOperator(tokens, k) && raw.length <= token.length + 2) break;
+		if (isCommentRemnant(source.text, scan.words[id]!) && (dashWords === 0 || EMPTY_REMNANT_VALUES.has(token))) continue;
 		if (raw.includes("\n")) decided = false;
-		words.set(id, (words.get(id) ?? "") + token);
+		const previous = words.get(id) ?? "";
+		const word = previous + token;
+		dashWords += Number(word === "--") - Number(previous === "--");
+		words.set(id, word);
 	}
 	const leadingTokens = own.filter((_, k) => {
-		const position = source.starts[subIndex + 1 + k]!;
+		const position = source.starts[indices[k]!]!;
 		const id = scan.wordIndexByCharacter[position]!;
 		return id !== -1 && scan.words[id]!.start === position;
 	});
@@ -289,6 +310,14 @@ function takesNextAsValue(arg: string): boolean {
 	return arg.startsWith("-") && branch !== -1 && branch === arg.length - 1;
 }
 
+function checkoutOptionTakesValue(arg: string): boolean {
+	if (takesNextAsValue(arg)) return true;
+	if (arg.startsWith("--")) return !arg.includes("=") && longOptionMatches(arg, "--track");
+	if (!arg.startsWith("-")) return false;
+	const track = arg.search(/t/);
+	return track !== -1 && track === arg.length - 1;
+}
+
 function checkoutHasForceOption(args: string[]): boolean {
 	for (let k = 0; k < args.length; k++) {
 		const arg = args[k]!;
@@ -321,7 +350,6 @@ function branchOptionTakesValue(arg: string): boolean {
 			"--no-contains",
 			"--merged",
 			"--no-merged",
-			"--color",
 		].some((name) => longOptionMatches(arg, name));
 	}
 	return /^-[A-Za-z]+$/.test(arg) && arg.endsWith("u");
@@ -394,9 +422,8 @@ function checkoutRestoresPaths({ tokens, words }: SubcommandArguments, stdinArgs
 	if (tokens.some((a) => longOptionMatches(a, "--pathspec-from-file"))) return true;
 	if (words !== null && words.some((a) => longOptionMatches(a, "--pathspec-from-file"))) return true;
 	if (stdinArgs && endsWithDashes({ tokens, words })) return true;
-	if (tokens.includes(".")) return true;
 	if (words !== null) {
-		if (words.includes(".")) return true;
+		if (hasPathLikeCheckoutOperand(words)) return true;
 		const dashes = words.indexOf("--");
 		if (dashes !== -1) return dashes < words.length - 1;
 		let positionals = 0;
@@ -410,6 +437,7 @@ function checkoutRestoresPaths({ tokens, words }: SubcommandArguments, stdinArgs
 		}
 		return positionals > 1;
 	}
+	if (hasPathLikeCheckoutOperand(tokens)) return true;
 	const dashes = tokens.indexOf("--");
 	if (dashes !== -1) return dashes < tokens.length - 1;
 	return false;
@@ -420,18 +448,18 @@ function checkLocalDataLoss(
 	sub: string,
 	args: string[],
 	commandArgs: string[],
-	subArgs: SubcommandArguments | null,
+	subArgs: SubcommandArguments,
 	stdinArgs: boolean,
 ): CheckResult {
 	if (sub === "stash" && (args[0] === "drop" || args[0] === "clear")) {
 		return block(`git stash ${args[0]} permanently deletes stashed changes`);
 	}
-	if (sub === "restore" && restoreTouchesWorktree(subArgs?.words ?? args)) {
+	if (sub === "restore" && restoreTouchesWorktree(subArgs.words ?? commandArgs)) {
 		return block(
 			"git restore without --staged overwrites working tree files and discards local changes (use --staged to unstage only)",
 		);
 	}
-	if (sub === "checkout" && subArgs !== null && checkoutRestoresPaths(subArgs, stdinArgs)) {
+	if (sub === "checkout" && checkoutRestoresPaths(subArgs, stdinArgs)) {
 		return block("git checkout -- <path> / git checkout . overwrites working tree files and discards local changes");
 	}
 	if (sub === "reflog" && firstPositional(args) === "delete") {
@@ -441,7 +469,7 @@ function checkLocalDataLoss(
 		const dashes = args.indexOf("--");
 		const options = dashes === -1 ? args : args.slice(0, dashes);
 		if (options.includes("-n") || options.includes("--dry-run")) return SAFE;
-		if (pruneHasDryRun(subArgs?.words ?? commandArgs)) return SAFE;
+		if (pruneHasDryRun(subArgs.words ?? commandArgs)) return SAFE;
 		return block("git prune permanently deletes unreachable objects");
 	}
 	if (sub === "remote") {
@@ -468,11 +496,10 @@ export function checkGit(
 	if (subIndex === -1) return SAFE;
 	const sub = tokens[subIndex];
 	const rest = tokens.slice(subIndex + 1);
-	const commandArgs = argumentsAroundRedirections(tokens, subIndex + 1);
-	const subArgs =
-		sub === "checkout" || sub === "restore" || sub === "prune" || sub === "branch"
-			? subcommandArguments(tokens, subIndex)
-			: null;
+	const commandArgs = argumentsAroundRedirections(tokens, subIndex + 1, true);
+	const subArgs = subcommandArguments(tokens, subIndex);
+	const ownWords = subArgs.words ?? commandArgs;
+	const ownMatches = (name: string) => ownWords.some((t) => longOptionMatches(t, name));
 
 	if (sub === "worktree" && rest[0] === "remove") {
 		let end = 1;
@@ -484,24 +511,22 @@ export function checkGit(
 	const own = checkLocalDataLoss(sub, ownArguments(rest), commandArgs, subArgs, stdinArgs);
 	if (own.dangerous) return own;
 
-	const hasOption = (name: string) => rest.includes(name) || commandArgs.some((t) => longOptionMatches(t, name));
-
-	if (sub === "reset" && hasOption("--hard")) {
+	if (sub === "reset" && ownMatches("--hard")) {
 		return block("git reset --hard discards all local changes");
 	}
-	if (sub === "clean" && !rest.includes("-n") && !rest.includes("--dry-run")) {
+	if (sub === "clean" && !ownWords.includes("-n") && !ownMatches("--dry-run")) {
 		return block("git clean removes untracked files (use -n for a dry run first)");
 	}
 	if (sub === "push") {
 		// Forceful and deleting pushes stay blocked unconditionally: they are
 		// destructive regardless of any per-project opt-out.
-		if (hasOption("--force") || rest.includes("-f")) {
+		if (ownMatches("--force") || ownWords.includes("-f")) {
 			return block("git push --force overwrites remote history (destructive)");
 		}
-		if (hasOption("--force-with-lease")) {
+		if (ownMatches("--force-with-lease")) {
 			return block("git push --force-with-lease can overwrite remote history");
 		}
-		if (hasOption("--delete")) {
+		if (ownMatches("--delete")) {
 			return block("git push --delete removes remote branches/tags");
 		}
 		const pushArgs = ownArguments(rest);
@@ -515,13 +540,13 @@ export function checkGit(
 			return block("git push publishes commits to the remote repository");
 		}
 	}
-	if (sub === "branch" && (rest.includes("-D") || branchDeletesWithForce(subArgs?.words ?? commandArgs))) {
+	if (sub === "branch" && (ownWords.includes("-D") || branchDeletesWithForce(ownWords))) {
 		return block("git branch -D force-deletes the branch without checks");
 	}
-	if (sub === "tag" && (rest.includes("-d") || hasOption("--delete"))) {
+	if (sub === "tag" && (ownWords.includes("-d") || ownMatches("--delete"))) {
 		return block("git tag -d deletes the tag");
 	}
-	if (sub === "checkout" && (rest.includes("-f") || hasOption("--force") || checkoutHasForceOption(subArgs?.words ?? commandArgs))) {
+	if (sub === "checkout" && checkoutHasForceOption(ownWords)) {
 		return block("git checkout -f forcefully discards local changes");
 	}
 	if (sub === "rebase") {
@@ -530,10 +555,10 @@ export function checkGit(
 	if (sub === "filter-branch" || sub === "filter-repo") {
 		return block(`git ${sub} rewrites repository history (highly destructive)`);
 	}
-	if (sub === "reflog" && rest.includes("expire")) {
+	if (sub === "reflog" && ownWords.includes("expire")) {
 		return block("git reflog expire deletes recovery references");
 	}
-	if (sub === "update-ref" && (rest.includes("-d") || hasOption("--delete"))) {
+	if (sub === "update-ref" && (ownWords.includes("-d") || ownMatches("--delete"))) {
 		return block("git update-ref -d directly deletes git references");
 	}
 	if (gitGuardsEnabled && sub === "add") {
