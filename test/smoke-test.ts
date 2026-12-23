@@ -7,7 +7,7 @@
 
 import { isEscapedOrQuotedOperator, isShellOperator, sliceTokens, tokenize } from "../src/tokenizer";
 import { checkCommand, checkTokens } from "../src/checker";
-import { type CheckCase, check, finishTest, isBlocked, runCheckCases } from "./helpers";
+import { type CheckCase, check, finishTest, hasLinearScaling, isBlocked, runCheckCases } from "./helpers";
 
 const CWD = "/home/user/projects/demo";
 
@@ -23,9 +23,13 @@ const cases: CheckCase[] = [
 	{ command: "git push origin main", expectBlocked: true, note: "push guard active by default" },
 	{ command: "git push --delete origin feature", expectBlocked: true },
 	{ command: "git branch -D old-feature", expectBlocked: true },
+	{ command: "git branch --delete --force old-feature", expectBlocked: true },
 	{ command: "git branch -d old-feature", expectBlocked: false, note: "-d is safe" },
 	{ command: "git tag -d v1.0", expectBlocked: true },
 	{ command: "git checkout -f .", expectBlocked: true },
+	{ command: "git checkout -qf main", expectBlocked: true },
+	{ command: "git diff --name-only | xargs git checkout --", expectBlocked: true },
+	{ command: "git diff --name-only | xargs git checkout -- && npm test", expectBlocked: true },
 	{ command: "git rebase main", expectBlocked: true },
 	{ command: "git filter-branch --HEAD", expectBlocked: true },
 	{ command: "git reflog expire --expire=now --all", expectBlocked: true },
@@ -51,7 +55,10 @@ const cases: CheckCase[] = [
 	{ command: "git prune", expectBlocked: true },
 	{ command: "sudo git prune", expectBlocked: true },
 	{ command: "git prune -n", expectBlocked: false },
+	{ command: "git prune -nv", expectBlocked: false },
+	{ command: "git prune --dry", expectBlocked: false },
 	{ command: "git prune --dry-run", expectBlocked: false },
+	{ command: "git prune 2>/dev/null -n", expectBlocked: false },
 	{ command: "git prune --expire now", expectBlocked: true },
 	{ command: "git checkout HEAD~1 src/a.ts", expectBlocked: true },
 	{ command: "git checkout main src/a.ts src/b.ts", expectBlocked: true },
@@ -75,6 +82,7 @@ const cases: CheckCase[] = [
 	{ command: "git stash apply", expectBlocked: false },
 	{ command: "git stash pop", expectBlocked: false },
 	{ command: "git restore --staged .", expectBlocked: false },
+	{ command: "git restore --stag a.ts", expectBlocked: false },
 	{ command: "git restore -S file.ts", expectBlocked: false },
 	{ command: "git restore --source=HEAD --staged .", expectBlocked: false },
 	{ command: "git checkout main", expectBlocked: false },
@@ -99,6 +107,8 @@ const cases: CheckCase[] = [
 	{ command: "git checkout 2>/dev/null --pathspec-from-file=list.txt", expectBlocked: true },
 	{ command: "git prune -- -n", expectBlocked: true },
 	{ command: "git prune -- --dry-run", expectBlocked: true },
+	{ command: "git checkout main -- # it's a note", expectBlocked: false },
+	{ command: "git checkout v\"$MAJOR\".\"$MINOR\"", expectBlocked: false },
 	{ command: "git checkout main # it's a note", expectBlocked: false },
 	{ command: "git checkout main # don't stop", expectBlocked: false },
 	{ command: "git checkout main # say \"hi\" now", expectBlocked: false },
@@ -869,6 +879,25 @@ check("guards off → git push --dry-run origin main allowed", isBlocked("git pu
 check("guards off → git push origin main && npm version --f allowed", isBlocked("git push origin main && npm version --f", CWD, false), false);
 check("guards off → git push origin main; rg --de foo allowed", isBlocked("git push origin main; rg --de foo", CWD, false), false);
 check("backtick substitution restoring a path blocked", checkCommand("x=`git checkout HEAD a.ts`", CWD).dangerous, true);
+check("checkCommand allows git checkout main -- # it's a note", checkCommand("git checkout main -- # it's a note", CWD).dangerous, false);
+runCheckCases(
+	[
+		{ command: "git branch --merged | xargs git branch -d && git checkout main --", expectBlocked: false },
+		{ command: "git branch --merged | xargs git branch -d && git checkout \"$BRANCH\" --", expectBlocked: false },
+		{ command: "git ls-files | xargs grep TODO || git checkout -q develop --", expectBlocked: false },
+		{ command: "git ls-files | xargs grep -l TODO; for b in a b; do git checkout $b --; npm test; done", expectBlocked: false },
+		{ command: "git ls-files '*.ts' | xargs npx prettier --write\ngit checkout \"$BRANCH\" --", expectBlocked: false },
+		{ command: "n=$(git ls-files | xargs wc -l)\ngit checkout main --", expectBlocked: false },
+		{ command: "git branch | fzf | xargs -I % git checkout % --", expectBlocked: false },
+		{ command: "git branch | xargs -I BR git checkout BR --", expectBlocked: false },
+		{ command: "git branch | xargs -J % git checkout % --", expectBlocked: false },
+		{ command: "git diff --name-only | xargs git checkout -- && npm test", expectBlocked: true },
+		{ command: "git checkout main -- # it's a note\ngit status", expectBlocked: false },
+		{ command: "git checkout main -- # it's a note\n", expectBlocked: false },
+		{ command: "git checkout main -- # say \"hi\" now\ngit status", expectBlocked: false },
+	],
+	(command) => checkCommand(command, CWD),
+);
 check("checkCommand allows git checkout main # it's a note", checkCommand("git checkout main # it's a note", CWD).dangerous, false);
 check("checkCommand allows git checkout main # don't stop", checkCommand("git checkout main # don't stop", CWD).dangerous, false);
 check("checkCommand allows git checkout main # say \"hi\" now", checkCommand("git checkout main # say \"hi\" now", CWD).dangerous, false);
@@ -889,6 +918,7 @@ check("checkCommand allows git checkout `basename \"$F\"`", checkCommand("git ch
 check("checkCommand blocks git checkout HEAD a.ts # it's a note", checkCommand("git checkout HEAD a.ts # it's a note", CWD).dangerous, true);
 check("checkCommand blocks git checkout . # it's", checkCommand("git checkout . # it's", CWD).dangerous, true);
 check("checkCommand blocks git checkout main # it's\ngit reset --hard", checkCommand("git checkout main # it's\ngit reset --hard", CWD).dangerous, true);
+check("checkCommand blocks git checkout main -- # it's a note\ngit reset --hard", checkCommand("git checkout main -- # it's a note\ngit reset --hard", CWD).dangerous, true);
 check("checkCommand blocks git checkout `git log -1 --format=\"%H\"` a.ts", checkCommand("git checkout `git log -1 --format=\"%H\"` a.ts", CWD).dangerous, true);
 check("checkCommand blocks git checkout HEAD a.ts # say \"hi\"", checkCommand("git checkout HEAD a.ts # say \"hi\"", CWD).dangerous, true);
 check("guards off → git reset --har blocked", isBlocked("git reset --har", CWD, false), true);
@@ -906,4 +936,10 @@ check('escaped parentheses are not shell operators', [2, 5].map((index) => isShe
 check('unescaped parentheses remain shell operators', [0, 2].map((index) => isShellOperator(tokenize("(true)"), index)), [true, true]);
 const slicedGroupTokens = sliceTokens(escapedGroupTokens, 2, 6);
 check('sliced tokens retain escaped parenthesis indexes', [0, 3].map((index) => isEscapedOrQuotedOperator(slicedGroupTokens, index)), [true, true]);
+{
+	const commandFor = (size: number) => Array.from({ length: size }, () => "git restore --staged a.ts").join("\n");
+	const linear = hasLinearScaling((size) => checkCommand(commandFor(size), CWD).dangerous, 250, 1000);
+	const allowed = !checkCommand(commandFor(1), CWD).dangerous;
+	check("repeated git restore commands scale linearly", linear && allowed, true);
+}
 finishTest('smoke');
