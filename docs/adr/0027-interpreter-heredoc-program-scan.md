@@ -3,7 +3,7 @@
 - Status: accepted
 - Date: 2026-12-22
 - Author: Giuseppe Trisciuoglio
-- Issues: [#109](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/109), [#114](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/114), [#132](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/132), [#134](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/134), [#147](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/147)
+- Issues: [#109](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/109), [#114](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/114), [#132](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/132), [#134](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/134), [#147](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/147), [#161](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/161)
 - Related: [ADR 0012](0012-program-and-pattern-operands.md), [ADR 0016](0016-cd-tracking.md), issue #12, issue #61
 
 ## Context
@@ -179,6 +179,78 @@ flow, a function, substitution, backtick, `eval`, `source`, `.`, `exec`, alias,
 background execution, a dynamic or quote-glued path, or multiple heredocs keeps
 the previous verdict. SQL analysis is unchanged.
 
+Node resolves a relative module specifier from the folder of the script file,
+not from the working directory (#161). When the written file is the script that
+runs on the same line, the literal scan now also reports the string literals of
+relative module specifiers in a JavaScript body: static `import … from`, a bare
+`import`, dynamic `import()`, `export … from` and a bare `require()` call whose
+specifier starts with `./` or `../`, and so do a spread `...require(…)` or
+`[...require(…)]`, `export default require(…)` and `export default await
+import(…)`. The scan walks the program skipping strings, comments, template
+text and regular expressions, so specifier-shaped text inside them is not
+reported, and a word after `.`, `?.` or `#` — across any JavaScript white space
+and line end, the scan reading identifiers by `\p{ID_Continue}` with `$`, U+200C
+and U+200D — is never `import`, `require` or a clause `from`, in every scan; a
+`//` comment ends at the same four JavaScript line ends (LF, CR, U+2028,
+U+2029). A first line starting with `#!` (also after a BOM) ends at any of
+those line ends and is not program text: the scan skips it, and its own readable
+string literals are checked from the working directory. When that first line is
+unreadable (an unmatched quote), its literals are ignored and the body is still
+scanned. The clause
+scan of `import`/`export` stops at the first word or character that cannot
+belong to a clause (`default`, `await`, a `.`, …); after its closing brace only
+a `from` clause continues, and any other word returns the scan to the normal
+reading, so `export {}` followed by `import(…)`, a bare import or `require(…)`
+works without a semicolon. A call through an object (`db.import('…')`,
+`loader.require('…')`) is never read as a specifier. A specifier is accepted
+only as a plain single- or double-quoted string without escapes; backtick or
+runtime-built specifiers keep the previous verdict, and an `import`/`require`
+shape that cannot be read with certainty relaxes nothing. The word `require` is
+harmless — the `require()` specifiers are resolved from the written folder —
+only as a call `require(` not preceded by `function` (also `function*`,
+`async function`), a member access `require.something`, after `typeof`, a
+property read `obj.require` not followed by an assignment, or the declaration
+`const/let/var require =` with the exact single-argument form
+`[module.|Module.]createRequire(import.meta.url)` or `createRequire(__filename)`
+whose closing parenthesis is not followed by `(` or `.`. Every other use keeps
+the present rule, read or rebind alike — the scan does not follow data flow: an
+assignment (`=`, `??=`, `||=`, `&&=`, `+=`, …), a parameter (`(require) =>`,
+`function f(require)`, `catch (require)`), a destructuring binding (`const {
+require } = …`, `[require] = …`), an object key (`{ require: make() }`), a
+renamed import (`import { x as require }`, `import require from`, `import * as
+require`), a chained `createRequire(import.meta.url)(…)`, and also a plain read
+of the global (`if (require !== undefined)`, the `{ require }` shorthand,
+`const req = require`, `module.exports = require`, `!!require`, or a declaration
+that is not the first of its list). `import` and `export` specifiers are
+unaffected by all of these. A declaration with a type annotation (`const
+require: NodeRequire = createRequire(import.meta.url)`) and a split declaration
+(`let require; require = createRequire(import.meta.url)`) are known strict
+cases that keep the present rule, and so is `globalThis['require'] = …`, which
+the scan cannot read. In doubt the present rule stays.
+The specifiers stop being ordinary literals and are resolved from the folder of
+the written file, the resolved path still being checked against the working
+directory as a read, so `cat > tmp/work/probe.mjs <<'EOF'\nimport { launch }
+from '../../tools/play.mjs';\nEOF\nnode tmp/work/probe.mjs` is allowed while the
+same script with `'../../../other/x.mjs'` stays blocked. A path given to an `fs`
+function is not a specifier: `fs.readFileSync('../../tools/x')` in the same body
+is still resolved from the working directory and stays blocked, and so does any
+other literal. When the script is written to a dynamic target (`cat > "$F"`),
+when the interpreter runs another file, or when any other refusing form applies,
+the verdict is the one of the line without this change. Node resolves the
+specifier from the real path of the script, so when a folder between the
+working directory and the written file — the written file itself included — is
+a symbolic link on disk, or when its state cannot be read for a reason other
+than "it does not exist", the present rule stays and the specifiers are
+resolved from the working directory. A folder that does not exist yet (created
+by `mkdir -p` on the same line) is not a link, and the working directory itself
+may be reached through a link, so only what is below it is examined. A
+consequence of the new base folder is that a
+specifier resolving inside the project's own VCS metadata directory (importing
+`.git/config.mjs` from the written script) is now allowed as a read, like
+`cat .git/config`; on the previous behaviour it was blocked only because of the
+wrong base folder. Python bodies keep the previous rule: their `import` paths
+are resolved from the working directory, and their bodies are unaffected.
+
 Direct home and parent joins in inline programs and interpreter heredocs are
 covered by [ADR 0036](0036-inline-program-outside-roots.md). Other paths built
 at runtime remain out of scope.
@@ -224,6 +296,17 @@ Known limits:
 - A script name built at runtime (`'r' + '.sh'`) is not matched with the
   command that runs it.
 - A written file run indirectly (`Makefile`, `package.json`) is not recognised.
+- The symbolic-link rule reads the folders that exist when the command is analysed, so a written path that crosses a link with `..` (`cat > link/../real/p.mjs`) normalises the link away before the walk.
+- A link created on the same line, for example by unpacking an archive, does not exist on disk yet when the folders are examined.
+- `Object.defineProperty(globalThis, 'require', …)` and `Reflect.defineProperty(…)` give require another base unnoticed.
+- A shadowed `__filename` (variable or parameter) makes the exact `createRequire(__filename)` form resolve from another base.
+- A local shadowing of `module` or of `createRequire` itself before the exact declaration is not seen.
+- A trailing expression after the exact `createRequire(import.meta.url)` that is neither a call nor a member access (`? :`, `&&`) is not noticed.
+- Parenthesised or destructuring assignment of the global (`(globalThis.require) = …`, `[globalThis.require] = …`, `({ x: globalThis.require } = …)`) is not seen.
+- A unicode-escaped declaration (`const \u0072equire = …`) is invisible to the scan, while its later `require()` calls are read as specifiers.
+- `eval("globalThis.require = …")` and `new Function(…)` rebind require unnoticed.
+- A computed key (`globalThis[\`require\`] = …`) is the same accepted limit as `globalThis['require'] = …`.
+- Known strict cases that keep the main verdict: `export class A { static { require(…) } }` with a direct call, `export { default as x } from …`, `export { default } from …`, `export * as default from …`, and U+0085 between `.` and the keyword (not valid JavaScript source).
 - `env '-Sbash -s' python3 <<EOF`, `alias python3=bash` and
   `x=$(node <<EOF ...); $x` run the body or its output unnoticed. Main already
   allows all three with `-`.
@@ -278,7 +361,55 @@ operands, `<<-` with quoted delimiters and tab-indented terminators, and the
 kept verdicts for stderr to a file, `>&2`, a pipe, redirects to the written file
 and an output redirect run later (`bash f.sh`, `./f.sh`, `node f.sh`,
 `bash < f.sh`, wrappers, `make -f`, `git apply`), and that unrelated redirects,
-quoted `>` and text readings of the output stay allowed. They cover captured subshell output, written scripts run later,
+quoted `>` and text readings of the output stay allowed. They cover the relative
+module specifiers of #161: `import`, `require`, `await import`, `export … from`
+and multiline `import` forms resolved from the folder of the written script,
+also with `2>&1`, `2>/dev/null` and a `>` output redirect on the runner, with
+`tee`, an unquoted delimiter and absolute or dot-slash written and running
+paths, and the kept blocks for specifiers that leave the project, `fs` paths, a
+specifier inside a string or a comment, `myrequire`, `obj.require`, a
+backtick-imported or runtime-built specifier, a dynamic written path (`"$F"`),
+a top-level `../` specifier and a Python heredoc. With real folders and links
+created by the tests it covers the symbolic-link rule: a linked script folder,
+a written file that already is a link, a folder that does not exist yet, and
+the matching real-folder controls, each against a specifier that resolves
+outside the working directory under the present rule. They cover the literal
+checks of the specifier scan on its uncertain path and the postfix `++`/`--`
+before an import. They cover the `require`-meaning rule: `const`, `let`,
+`function`, `class`, `async function` and `function*` declarations, destructurings
+(`const { require }`, `const { rootRequire: require }`, `const { a, require }`,
+`[require] =`), parameters and catch clauses (`(require) =>`, `(a, require) =>`,
+`function run({ require })`, `function f(require: NodeRequire)`, `for (const
+require of`, `try {} catch (require)`), assignments and object keys
+(`globalThis.require ??=`, `globalThis.require ||=`, `require ??=`,
+`global.require =`, `Object.assign(globalThis, { require: make() })`), renamed
+imports (`import { x as require }`, `import require from`, `import * as
+require`), a chained `createRequire(import.meta.url)(…)`, passing require to
+`register(require)`, the strict typed and split declarations, and a body
+holding both the exact `createRequire` form and another meaning, with the exact
+`import.meta.url`/`__filename` forms (`Module.createRequire`, spaces, trailing
+comma, multi-declaration) keeping the resolution, everyday CommonJS uses
+(`require.main`, `require.resolve`, `typeof require`, `delete require.cache`,
+`module.exports = require(…)`, property assignments of other names), a shadowed
+require with a bare specifier and with an import specifier, a private `#import`
+method, and the spread, array-spread, `export default require` and
+`export default await import` forms. They cover the methods named like the
+keywords (`db.import`, `loader.require`, `db?.import`, `import.meta.require`,
+`export default await jiti.import`, an object literal `{ from: … }`). They
+cover the export-clause-without-semicolon forms (`export {}` and `export { a }`
+followed by `require(…)`, `import(…)`, a bare import, `import x from`, `export {
+a as b, c }\nfrom`, `export * from`, `export default 1`, `export const a = 1`,
+and the kept blocks for `fs.readFileSync`, a `from` variable and a `from()` call
+after the clause), the Unicode identifier and white-space forms
+(`loader.caférequire`, `loader.caféimport`, `éimport`, NBSP, form feed, U+2028
+and U+FEFF after a dot, `requireé`), and the shebang forms (`--import` and
+`--require` with a path staying blocked, a plain shebang, `--import tsx` and a
+shebang comment with an apostrophe letting the scan continue). They cover a
+shebang line ending at LF, CR, U+2028, U+2029 and CRLF, with an unreadable first
+line and a quote in the body, `//` comments ending at those four line ends
+inside and after an export clause and in a property assignment, and a BOM before
+the shebang line. They
+cover captured subshell output, written scripts run later,
 descriptor duplication, `exec`, quoted operators and literals starting with a
 file command. They cover every interpreter heredoc form with options and
 wrappers, blocked literal bodies, unrelated and receiving executors, multiple

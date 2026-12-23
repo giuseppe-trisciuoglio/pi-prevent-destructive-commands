@@ -15,23 +15,29 @@ import { COMMAND_SEPARATORS } from "./token-segments";
 import { isEscapedOrQuotedOperator, isGluedToPrevious, isShellOperator, joinedWord, tokenSource } from "./tokenizer";
 import { scanShellWords, type ShellScan } from "./rules/shell-words";
 
+export const MAX_CANDIDATE_DIRECTORIES = 4096;
+
 export interface CwdState<T> {
 	/** Directories the shell may be in at this point. */
 	readonly cwds: readonly T[];
 	/** Every directory the current `&&` chain may have been in, `cwds` included. */
 	readonly chain: readonly T[];
+	readonly unresolved: boolean;
 }
 
 export function initialCwdState<T>(cwd: T): CwdState<T> {
-	return { cwds: [cwd], chain: [cwd] };
+	return { cwds: [cwd], chain: [cwd], unresolved: false };
 }
 
-function union<T>(a: readonly T[], b: readonly T[]): readonly T[] {
-	const result = [...a];
-	for (const item of b) {
-		if (!result.includes(item)) result.push(item);
+export function unionCandidates<T>(...lists: readonly (readonly T[])[]): readonly T[] | null {
+	const result = new Set<T>();
+	for (const list of lists) {
+		for (const item of list) {
+			if (!result.has(item) && result.size >= MAX_CANDIDATE_DIRECTORIES) return null;
+			result.add(item);
+		}
 	}
-	return result;
+	return [...result];
 }
 
 const REDIRECT_OPERATORS: ReadonlySet<string> = new Set([">", "<", ">>", "<<", "2>", "2>>"]);
@@ -307,12 +313,14 @@ export function parseCdOperands(tokens: readonly string[], index: number): CdOpe
  * ended, the directories it may have been in become candidates again.
  */
 export function atCommandStart<T>(tokens: readonly string[], index: number, state: CwdState<T>): CwdState<T> {
+	if (state.unresolved) return state;
 	const operator = controlOperatorBefore(tokens, index);
 	// A pipeline is part of its `&&` chain: `cd a && x | y` runs `y` only after the `cd`.
 	if (operator === null || operator === "&&" || operator === "|") return state;
-	if (operator === "(") return { cwds: state.cwds, chain: state.cwds };
-	const cwds = union(state.cwds, state.chain);
-	return { cwds, chain: cwds };
+	if (operator === "(") return { cwds: state.cwds, chain: state.cwds, unresolved: false };
+	const cwds = unionCandidates(state.cwds, state.chain);
+	if (cwds === null) return { ...state, unresolved: true };
+	return { cwds, chain: cwds, unresolved: false };
 }
 
 /** Whether the command ending at `end` is followed by `|| exit [n]` or `|| return [n]`. */
@@ -338,12 +346,17 @@ export function applyCd<T>(
 	state: CwdState<T>,
 	resolve: (cwd: T) => T,
 ): CwdState<T> {
-	const moved = union([], state.cwds.map(resolve));
+	if (state.unresolved) return state;
+	const moved = unionCandidates(state.cwds.map(resolve));
+	if (moved === null) return { ...state, unresolved: true };
 	const before = controlOperatorBefore(tokens, index);
 	const reached = before === null || before === ";" || before === "&&" || before === "(";
 	// `cd dir || exit`: the shell does not go on when the `cd` failed.
-	if (reached && isFollowedByExit(tokens, end)) return { cwds: moved, chain: moved };
+	if (reached && isFollowedByExit(tokens, end)) return { cwds: moved, chain: moved, unresolved: false };
 	const certain = reached && controlOperatorAfter(tokens, end) === "&&";
-	const cwds = certain ? moved : union(state.cwds, moved);
-	return { cwds, chain: union(state.chain, moved) };
+	const cwds = certain ? moved : unionCandidates(state.cwds, moved);
+	if (cwds === null) return { ...state, unresolved: true };
+	const chain = unionCandidates(state.chain, moved);
+	if (chain === null) return { ...state, unresolved: true };
+	return { cwds, chain, unresolved: false };
 }
