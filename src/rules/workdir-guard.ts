@@ -44,11 +44,13 @@ import {
 } from "../cwd-tracking";
 import { NestedVerdicts, checkReadings } from "../comments";
 import { hasBraceList, hasGlobMagic, hasShellVariable } from "./glob";
-import { hasUncertainOperators, hasShellVariable as hasTokenShellVariable, isAttachedValue, isEscapedOrQuotedOperator, isExpandableToken, isGluedToPrevious, isShellOperator, joinedWord, resetExpandableTokens, sliceTokens } from "../tokenizer";
+import { lineMayExpandQuotedTilde } from "./quoted-tilde";
+import { hasUncertainOperators, hasShellVariable as hasTokenShellVariable, isAttachedValue, isEscapedOrQuotedOperator, isExpandableToken, isGluedToPrevious, isShellOperator, joinedWord, resetExpandableTokens, sliceTokens, startsWithQuotedTilde } from "../tokenizer";
 import { classifyProgramOperands, extractProgramLiterals, isClassifiedToolCommand, interpreterLanguage, RUNS_CD, type ProgramLanguage } from "./program-operands";
 import { collectSqlInlineInputs } from "./data-store";
 import { NETWORK_GUARD_CLIENTS } from "./network-guard";
 import { collectWrittenOperands } from "./write-operands";
+import { LINE_EXECUTORS } from "./quoted-tilde";
 import { isAbsolute } from "node:path";
 import { systemPathCommandName } from "../system-path-command";
 import { COMMAND_SEPARATORS } from "../token-segments";
@@ -686,6 +688,8 @@ const TMPDIR_MENTION = /(?:^|[^\w${])TMPDIR\b/;
 /** Whether the top-level command being analysed may change `TMPDIR` (set per top-level command). */
 let tmpdirMayChange = false;
 
+let quotedTildeIsLiteral = false;
+
 /**
  * Replaces `$TMPDIR`/`${TMPDIR}` in a bash path with the value of `TMPDIR` in the environment, the
  * in-worktree scratch directory an orchestrator sets for its agents. Returns the expanded path, or a
@@ -979,6 +983,7 @@ const UNCERTAIN_CD_HINT =
 const CDPATH_ASSIGNMENT = /^CDPATH\+?=/;
 
 const SQL_COMMENT_MARKERS = /\/\*|\*\//g;
+const GLUED_SQL_STRING = /\*\/'((?:''|[^'])*)'/g;
 const GLUED_SQL_OPTION = /^--?[A-Za-z][\w-]*=?$/;
 
 function blankSqlCommentMarkers(sql: string, client: string): string {
@@ -1480,6 +1485,12 @@ function runsAsLineCommand(tokens: readonly string[], index: number): boolean {
 	return !isRedirectTarget(tokens, index) && isRunAsCommand(tokens, index);
 }
 
+function hasLineDataExecutor(tokens: readonly string[], ignored?: number): boolean {
+	return hasExecRedirect(tokens) || tokens.some((token, index) =>
+		index !== ignored && (token === "." || LINE_EXECUTORS.has(commandName(token))),
+	);
+}
+
 function isCatHereStringData(tokens: readonly string[], index: number): boolean {
 	let start = index;
 	while (start > 0 && isGluedToPrevious(tokens, start)) start--;
@@ -1490,6 +1501,7 @@ function isCatHereStringData(tokens: readonly string[], index: number): boolean 
 	return tokens[start - 2] === "<<" &&
 		tokens[start - 1] === "<" &&
 		commandHeadAt(tokens, start)?.word === "cat" &&
+		!hasLineDataExecutor(tokens) &&
 		!textOutputIsCaptured(tokens, simpleCommandStart(tokens, start), start);
 }
 
@@ -1802,6 +1814,7 @@ function checkCommandTokens(
 	const xargsPlaceholderIndices = new Set<number>();
 	const literalAssignments = new Map<string, string>();
 	let acceptsInitialAssignments = true;
+	let tildeScope = { end: 0, relative: false };
 
 	for (const entry of cursor) {
 		const { token, index: i, startsCommand } = entry;
@@ -1902,16 +1915,25 @@ function checkCommandTokens(
 			const text = blankSqlCommentMarkers(sqlInline.text, sqlInline.client);
 			if (text !== sqlInline.text) {
 				const result = forEachCwd((candidate) => checkCommandWorkdir(text, candidate, depth + 1));
+				for (const match of sqlInline.text.matchAll(GLUED_SQL_STRING)) {
+					const path = match[1]!.replaceAll("''", "'");
+					if (!isAbsolute(path)) continue;
+					const gluedPath = forEachCwd((candidate) => checkCommandPath(path, candidate, boundaryCwd, "read"));
+					if (gluedPath.dangerous) return gluedPath;
+				}
 				if (!result.dangerous) continue;
 			}
 		}
 
 		const language = programIndices.get(i);
 		if (language !== undefined && !expands) {
+			const head = commandHeadAt(tokens, i);
 			const literals = extractProgramLiterals(
 				programText(token),
 				language,
-				depth === 0 && !textOutputIsCaptured(tokens, simpleCommandStart(tokens, i), i),
+				depth === 0 &&
+					!hasLineDataExecutor(tokens, head?.index) &&
+					!textOutputIsCaptured(tokens, simpleCommandStart(tokens, i), i),
 			);
 			if (literals !== null) {
 				for (const literal of literals) {
@@ -1997,6 +2019,17 @@ function checkCommandTokens(
 		// An argument that merely reads `cd` (`echo cd a/b`) is not a directory change.
 		if ((token === "cd" || token === "pushd") && isCommandPosition(tokens, i)) {
 			const cd = parseCdOperands(tokens, i);
+			const first = tokens[i + 1];
+			const plainPushd = token !== "pushd" || (
+				cd.target !== null &&
+				cd.operands === 1 &&
+				!cd.previous &&
+				!cd.stackEntry &&
+				first !== undefined &&
+				!first.startsWith("-") &&
+				joinedWord(tokens, i + 1).end === cd.end
+			);
+			if (token === "pushd" && !plainPushd) pushdStack.length = 0;
 			if (cd.previous) {
 				return block(`"${token} -" changes to a directory that cannot be statically resolved`);
 			}
@@ -2028,7 +2061,7 @@ function checkCommandTokens(
 			}
 			const expandedTarget = expandTmpdir(expandLiteralAssignments(target, literalAssignments));
 			const literalTarget = typeof expandedTarget === "string" ? expandedTarget : target;
-			if (token === "pushd") pushdStack.push(state);
+			if (token === "pushd" && plainPushd) pushdStack.push(state);
 			const next = applyCd(tokens, i, cd.end, state, (candidate) => resolvePath(literalTarget, candidate) ?? candidate);
 			visited = [...new Set([...visited, ...next.chain])];
 			cursor.setCurrentCwd(next);
@@ -2226,9 +2259,8 @@ function checkCommandTokens(
 			}
 		}
 
-		if (depth === 0 && isCatHereStringData(tokens, i)) continue;
-
 		if (/\s/.test(token) && (token.includes("/") || RUNS_CD.test(token.replace(/\\(.)/gs, "$1")))) {
+			if (depth === 0 && isCatHereStringData(tokens, i)) continue;
 			const from = simpleCommandStart(tokens, i);
 			const to = simpleCommandEnd(tokens, i);
 			const joined = joinedWord(tokens, i);
@@ -2291,7 +2323,21 @@ function checkCommandTokens(
 		// VCS metadata protection must see it. `of=` is dd's operand prefix, not part of the path.
 		const expandedToken = expandLiteralAssignments(token, literalAssignments);
 		const writeOperand = writeTargets.has(i) && (!hasShellVariable(token) || expandedToken !== token);
-		const pathToken = writeOperand && expandedToken.startsWith("of=") ? expandedToken.slice("of=".length) : expandedToken;
+		let relativeQuotedTilde = false;
+		if (depth === 0 && quotedTildeIsLiteral && startsWithQuotedTilde(tokens, i)) {
+			if (i >= tildeScope.end) {
+				const end = simpleCommandEnd(tokens, i);
+				const relative = !simpleCommandHasExecutor(tokens, simpleCommandStart(tokens, i), end)
+					&& !PATH_SENSITIVE_COMMANDS.has(commandHeadAt(tokens, i, xargsDelegate)?.word ?? "");
+				tildeScope = { end, relative };
+			}
+			relativeQuotedTilde = tildeScope.relative;
+		}
+		const pathToken = writeOperand && expandedToken.startsWith("of=")
+			? expandedToken.slice("of=".length)
+			: relativeQuotedTilde
+				? `./${expandedToken}`
+				: expandedToken;
 		if ((looksLikePath(expandedToken) || writeOperand) && !checkedAsWord.has(i)) {
 			// `dd of=/dev/null` is a discard sink like `> /dev/null`.
 			const isDiscardSink =
@@ -2314,7 +2360,14 @@ function checkCommandTokens(
 
 const nestedVerdicts = new NestedVerdicts();
 
-export function checkCommandWorkdir(command: string, cwd: string, depth = 0, runsSubstitutions = true): CheckResult {
+export function checkCommandWorkdir(
+	command: string,
+	cwd: string,
+	depth = 0,
+	runsSubstitutions = true,
+	shellExpandsQuotedTilde = false,
+): CheckResult {
+	if (depth === 0) quotedTildeIsLiteral = !shellExpandsQuotedTilde && !lineMayExpandQuotedTilde(command);
 	return nestedVerdicts.get(depth, `${cwd}\0${runsSubstitutions}\0${command}`, () =>
 		checkReadings(command, depth, (text) => analyzeCommandWorkdir(text, cwd, depth, runsSubstitutions)),
 	);

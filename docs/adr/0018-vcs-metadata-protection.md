@@ -3,7 +3,7 @@
 - Status: accepted
 - Date: 2026-12-05
 - Author: Giuseppe Trisciuoglio
-- Issue: [#79](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/79), [#181](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/181), [#189](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/189)
+- Issue: [#79](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/79), [#181](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/181), [#188](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/188), [#189](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/189)
 
 ## Context
 
@@ -50,11 +50,11 @@ handling (readable, not writable; see
   `.hg` or `.svn` (`rm -rf .`, `rm -rf ../<cwd-name>`, `rm -rf packages/sub`
   when `packages/sub/.git` exists). Only the target itself is checked with
   `existsSync`; there is no recursive walk, so `rm -rf packages` is allowed when
-  only `packages/sub` is a repository. A glob operand is expanded against the
-  file system, one directory level per glob segment, and blocked when an
-  expansion is a repository root (`rm -rf packages/*`, `rm -rf packages/s*`,
-  `unlink packages/*`), without a dot-file rule change: `*` still does not match
-  `.git` itself, and `rm -rf dist/*`, `rm -rf packages/plain/*` stay allowed.
+  only `packages/sub` is a repository. A glob or a brace list without a glob is
+  expanded for the repository-root rule (`rm -rf packages/*`, `rm -rf
+  packages/s*`, `rm -rf {packages/sub,dist}`, `unlink packages/*`), without a
+  dot-file rule change: `*` still does not match `.git` itself, and
+  `rm -rf dist/*`, `rm -rf {dist,build}`, `rm -rf packages/plain/*` stay allowed.
   Intermediate directories of the expansion are not checked, so
   `rm -rf packages/*/node_modules` is allowed. `cp x .`, `mv a/b .`,
   `chmod -R u+w .`, `touch .` and `tar -C .` are not deletions and stay allowed.
@@ -69,17 +69,43 @@ handling (readable, not writable; see
   (`links/*/`) is treated as following the link, so a link to a repository is
   blocked. This is a cautious choice; the behaviour of `rm` for this form was not
   tested. A literal operand (`rm -rf node_modules/mylib`) is unchanged.
-- **Expansion bound.** One operand reads at most 100000 directory entries
-  (`MAX_GLOB_ENTRIES`) and examines at most 4096 matching directories
-  (`MAX_GLOB_DIRECTORIES`). Repository roots found within the bound are blocked.
-  When the bound is reached the rest is not examined and the command is allowed:
-  blocking it would stop ordinary clean-ups of large folders.
+- **Expansion bound.** One expansion budget per deletion command and per
+  possible current directory (`rm`, `rmdir`, `unlink`, `shred` and
+  unrestricted `find ... -delete`): at most 100000 directory entries read
+  (`MAX_GLOB_ENTRIES`) and 4096 matching directories examined
+  (`MAX_GLOB_DIRECTORIES`) in total, so a command with many wide operands
+  stays bounded. The walk of one expansion is a generator (`globWalk` in
+  `src/rules/path-utils.ts`) that yields after each directory entry read and
+  each directory examined and stays suspended between turns, so a resumed
+  walk continues exactly where it stopped, at any depth, with nothing read
+  twice and nothing skipped. One loop (`scanDeleteExpansions` in
+  `src/rules/path-sensitive.ts`, used by `checkPathSensitive` for the
+  deletion commands and by `checkFindDelete` for `find`) gives each
+  unfinished generator a share of the remaining budget, then goes on with
+  the unfinished ones and all that is left, until the budget or the
+  generators end; every open directory is closed in a `finally` block, also
+  when the loop stops early (`return()` on the generators). A brace word
+  without a glob, such as `dist` in `{dist,build}`, is not an expansion, uses
+  no share and is only checked literally. Repository roots found within the
+  budget are blocked, so `rm -rf wide/*/* packages/*`, `rm -rf many/* mixed/*`,
+  `rm -rf node_modules/* {dist,build,coverage,.cache}` (repository in the last
+  `node_modules` entry) and `rm -rf big/*/* dist/*` (repository in the last
+  entry of a two-level glob) stay blocked whatever the operand order, as
+  long as the expansions together fit in the budget. When the budget runs out
+  the rest is not examined and the command keeps today's verdict (allowed
+  unless another rule blocks it): blocking it would stop ordinary clean-ups
+  of large folders. An empty alternative of a brace list (`{dist,build,}`) is
+  not read as the current directory; `./{dist,build,}` still expands `./` and
+  is blocked in a repository root.
 - **`find ... -delete` start paths.** When the expression contains no test that
   restricts the matches by name or path (`-name`, `-iname`, `-path`, `-ipath`,
   `-wholename`, `-regex`, `-iregex`), the repository-root rule applies to every
   start path: `find . -delete`, `find . -type f -delete`,
   `find . -mindepth 1 -delete` and `find packages/sub -delete` are blocked in a
-  repository root. A filtered deletion stays allowed
+  repository root. Start paths are expanded like deletion operands, globs and
+  brace lists included, so `find packages/* -delete`, `find packages/s* -delete`
+  and `find packages/{sub,plain} -delete` are blocked too while
+  `find dist/* -delete` stays allowed. A filtered deletion stays allowed
   (`find . -name "*.log" -delete`); the residual risk of a match inside `.git`
   is accepted and documented here. The simple scan treats a test anywhere in the
   expression as restricting, so `find . -delete -name a` and
@@ -129,21 +155,27 @@ handling (readable, not writable; see
   write scan: every later `-exec`, `-execdir`, `-ok` and `-okdir` action is
   visited. These checks still add a block only when read access is allowed but
   write access is not, leaving unresolved operands and existing verdicts intact.
-- **Completed directory-stack pairs.** After a statically resolved `pushd`, a
-  plain `popd` reached through the same unconditional chain restores the saved
-  candidate directories for a following `&&` continuation. Thus `pushd .git &&
-  ls && popd && touch src/x` is allowed. If the pop is conditional, has operands
-  or options, or its success is not required by the following command, every
-  previously visited directory remains a candidate. `cd .git && ls || true;
-  touch src/x` remains blocked: when `cd` and `ls` succeed, `touch` really runs
-  in `.git`, so allowing it would open a gap.
+- **Completed directory-stack pairs.** After a statically resolved `pushd` with
+  exactly one plain folder and no option, a plain `popd` reached through the
+  same unconditional chain restores the saved candidate directories for a
+  following `&&` continuation. Thus `pushd .git && ls && popd && touch src/x`
+  is allowed. Any option, stack selector or missing operand clears the saved
+  entries: `pushd -n .git && popd && touch x` stays blocked because `popd`
+  enters the folder that `pushd -n` merely added to the stack. If the pop is
+  conditional, has operands or options, or its success is not required by the
+  following command, every previously visited directory remains a candidate.
+  `cd .git && ls || true; touch src/x` remains blocked: when `cd` and `ls`
+  succeed, `touch` really runs in `.git`, so allowing it would open a gap.
 - **Printed commands and here-string data.** At top level, a direct string
   argument to Node `console.debug`/`error`/`info`/`log`/`warn` is data when its
-  output is not captured, as is a literal `cat <<< ...` word. Actual interpreter
-  execution such as `execSync`, command substitutions, nested command analysis,
-  output pipes or captured files, and here-strings given to shells retain the
-  command analysis. The exemption is deliberately not inferred for nested
-  output later consumed by `bash`, `eval` or a process substitution.
+  output is not captured, as is a literal `cat <<< ...` word. The line must have
+  no shell, `eval`, `source` or other executor from the shared `LINE_EXECUTORS`
+  list, and no `exec` with a redirect; the producing interpreter itself does not
+  count as another executor. Actual interpreter execution such as `execSync`,
+  command substitutions, nested command analysis, output pipes or captured
+  files, and here-strings given to shells retain the command analysis. Thus an
+  `exec > a.sh` followed by a later shell running that file, and a function whose
+  output is evaluated, cannot use either exemption.
 - **Reason.** The block names the path and states that VCS metadata directories
   are read-only for the agent because deleting or altering them loses repository
   history.
@@ -162,12 +194,10 @@ handling (readable, not writable; see
   `cp`, redirects, `tee`, `chmod`, `truncate`, `dd` and the file tools are no
   longer covered while the workdir guard is off.
 - Symlinks are not resolved: a link pointing to `.git` is not recognized.
-- A repository root beyond the expansion bound is not detected.
-- `find` start paths with globs or braces are not expanded for the
-  repository-root rule: `find packages/* -delete`, `find packages/s* -delete` and
-  `find packages/{sub,plain} -delete` are allowed.
-- A brace list without a glob is not expanded for the repository-root rule:
-  `rm -rf packages/{sub,plain}` is allowed.
+- When the expansions of a command together need more than the one budget, a
+  repository root in the part not examined is missed, in any operand and
+  whatever the order: with more than 4096 matching folders in total,
+  `rm -rf a/* b/*` can be allowed where a budget per operand blocked it.
 - Negated name or path tests count as restricting, so
   `find . -not -name x -delete` and `find . ! -name x -delete` are allowed in a
   repository root although they reach `.git`.

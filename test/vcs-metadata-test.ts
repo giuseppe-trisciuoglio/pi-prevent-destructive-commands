@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, opendirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { checkCommand } from "../src/checker";
 import { checkCommandWorkdir, checkToolInputWorkdir } from "../src/rules/workdir-guard";
@@ -10,6 +10,8 @@ mkdirSync(join(CWD, ".git"), { recursive: true });
 mkdirSync(join(CWD, "packages", "sub", ".git"), { recursive: true });
 mkdirSync(join(CWD, "packages", "plain"), { recursive: true });
 mkdirSync(join(CWD, "dist"), { recursive: true });
+writeFileSync(join(CWD, "dist", "old.log"), "");
+mkdirSync(join(CWD, "build"), { recursive: true });
 
 const blockedByBothGates: string[] = [
 	"rm -rf .git",
@@ -93,6 +95,13 @@ const blockedByCheckerOnly: string[] = [
 	"rm -r packages/sub",
 	"unlink packages/*",
 	"shred packages/*",
+	"find packages/* -delete",
+	"find packages/s* -delete",
+	"find packages/{sub,plain} -delete",
+	"rm -rf packages/{sub,plain}",
+	"rmdir packages/{sub,plain}",
+	"unlink packages/{sub,plain}",
+	"shred packages/{sub,plain}",
 ];
 
 const blockedByWorkdirGuard: string[] = [
@@ -186,6 +195,11 @@ const allowedByBothGates: string[] = [
 	"find . -iname \"*.LOG\" -delete",
 	"find . -path ./dist -prune -delete",
 	"find dist -delete",
+	"find dist/* -delete",
+	"rm -rf {dist,build}",
+	"rm -rf dist/*",
+	"rm -rf packages/{plain,dist}",
+	"find packages/{plain,dist} -delete",
 	"find dist -mindepth 1 -delete",
 	"find node_modules -delete",
 	"git status",
@@ -308,15 +322,90 @@ populate(join(PROJECT, "dist"), 4097);
 populate(join(PROJECT, "mixed"), 4097);
 mkdirSync(join(PROJECT, "mixed", "repo", ".git"), { recursive: true });
 populateDirectories(join(PROJECT, "many"), 4097);
+for (let i = 0; i < 3000; i++) mkdirSync(join(PROJECT, "wide", `d${i}`, "x"), { recursive: true });
 populateDirectories(join(LINKED, "outside"), 2);
 mkdirSync(join(LINKED, "outside", "d0", ".git"), { recursive: true });
 
+const nodeModulesCases: Array<[string, boolean]> = [];
+const twoLevelCases: Array<[string, boolean]> = [];
+{
+	const lastEntry = (dir: string): string => {
+		let last = "";
+		const handle = opendirSync(dir);
+		for (let entry = handle.readSync(); entry !== null; entry = handle.readSync()) last = entry.name;
+		handle.closeSync();
+		return last;
+	};
+	const makeNodeModules = (folders: number): string => {
+		const dir = makeProject();
+		mkdirSync(join(dir, ".git"), { recursive: true });
+		for (const name of ["dist", "build", "coverage", "packages/app"]) mkdirSync(join(dir, name), { recursive: true });
+		for (let i = 0; i < folders; i++) mkdirSync(join(dir, "node_modules", `pkg-${i}`), { recursive: true });
+		let last = "";
+		const handle = opendirSync(join(dir, "node_modules"));
+		for (let entry = handle.readSync(); entry !== null; entry = handle.readSync()) last = entry.name;
+		handle.closeSync();
+		mkdirSync(join(dir, "node_modules", last, ".git"), { recursive: true });
+		return dir;
+	};
+	const commands = [
+		"rm -rf node_modules/* {dist,build,coverage,.cache}",
+		"rm -rf node_modules/* {dist,build,coverage,.cache,.next,.turbo,out,tmp}",
+		"rm -rf node_modules/* dist/* packages/*",
+		"rm -rf node_modules/* dist/*",
+		"rm -rf dist/* node_modules/*",
+		"rm -rf {node_modules,dist,build}/*",
+		"find node_modules/* dist/* -delete",
+		"rm -rf node_modules/*",
+	];
+	for (const folders of [1000, 2500, 3900]) {
+		const dir = makeNodeModules(folders);
+		for (const command of commands) nodeModulesCases.push([command, checkCommand(command, dir, 0, dir).dangerous]);
+		rmSync(dir, { recursive: true, force: true });
+	}
+	const makeTwoLevel = (groups: number, size: number): string => {
+		const dir = makeProject();
+		mkdirSync(join(dir, ".git"), { recursive: true });
+		for (const name of ["dist/a", "build/a", "packages/app"]) mkdirSync(join(dir, name), { recursive: true });
+		for (let g = 0; g < groups; g++) for (let i = 0; i < size; i++) mkdirSync(join(dir, "big", `g${g}`, `p${i}`), { recursive: true });
+		for (const group of ["g0", lastEntry(join(dir, "big"))]) {
+			mkdirSync(join(dir, "big", group, lastEntry(join(dir, "big", group)), ".git"), { recursive: true });
+		}
+		return dir;
+	};
+	const twoLevelCommands = [
+		"rm -rf big/*/* dist/*",
+		"rm -rf big/*/* dist/* build/*",
+		"rm -rf {big,dist,build}/*/*",
+		"rm -rf big/*/*",
+		"find big/*/* dist/* -delete",
+	];
+	for (const [groups, size] of [[1, 3000], [3, 1000]] as const) {
+		const dir = makeTwoLevel(groups, size);
+		for (const command of twoLevelCommands) twoLevelCases.push([command, checkCommand(command, dir, 0, dir).dangerous]);
+		rmSync(dir, { recursive: true, force: true });
+	}
+	const extra = makeProject();
+	mkdirSync(join(extra, ".git"), { recursive: true });
+	mkdirSync(join(extra, "dist"), { recursive: true });
+	mkdirSync(join(extra, "build"), { recursive: true });
+	check("empty brace alternative is not the current directory", checkCommand("rm -rf {dist,build,}", extra, 0, extra).dangerous, false);
+	check("{dist,build,} with ./ prefix is blocked as the current directory", checkCommand("rm -rf ./{dist,build,}", extra, 0, extra).dangerous, true);
+	rmSync(extra, { recursive: true, force: true });
+}
 const linkedCases: Array<[string, boolean]> = [
 	["rm -rf dist/*", false],
 	["rm -rf dist/*.js", false],
 	["cd dist && rm -rf *", false],
 	["rm -rf mixed/*", true],
 	["rm -rf many/*", false],
+	["rm -rf mixed/* many/*", true],
+	["rm -rf many/* mixed/*", true],
+	["find mixed/* -delete", true],
+	["find mixed/* many/* -delete", true],
+	["find many/* mixed/* -delete", true],
+	["rm -rf wide/*/* packages/*", true],
+	["rm -rf packages/* wide/*/*", true],
 	["rm -rf many/*/*", false],
 	["rm -rf node_modules/*", false],
 	["rm -f links/*", false],
@@ -336,6 +425,13 @@ const linkedCases: Array<[string, boolean]> = [
 for (const [command, expected] of linkedCases) {
 	check(`linked fixture: ${command}`, checkCommand(command, PROJECT, 0, PROJECT).dangerous, expected);
 }
+for (const [index, [command, blocked]] of nodeModulesCases.entries()) {
+	check(`node_modules last repository ${index}: ${command}`, blocked, true);
+}
+for (const [index, [command, blocked]] of twoLevelCases.entries()) {
+	check(`two-level last repository ${index}: ${command}`, blocked, true);
+}
+check("{node_modules,dist,build}/* reaches node_modules", checkCommand("rm -rf {node_modules,dist,build}/*", PROJECT, 0, PROJECT).dangerous, false);
 check("glob reaching the working directory from above", checkCommand(`rm -rf ${LINKED}/a*`, join(LINKED, "app"), 0, join(LINKED, "app")).dangerous, false);
 check("glob matching the repository working directory", checkCommand(`rm -rf ${LINKED.slice(0, -1)}*`, LINKED, 0, LINKED).dangerous, true);
 {
