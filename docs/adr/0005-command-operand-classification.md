@@ -154,6 +154,21 @@ Known limits L1 to L5 and changed verdicts M3:
   are now checked; their verdicts can change from allowed on 1.7.0 to blocked
   when the attached value names an outside path.
 
+## Amendment: shell variable sed file targets (2026-12)
+
+An inline `sed` script containing a shell expansion is still not exempted,
+but the script parser now also checks the file names it writes or reads. A
+`w`, `W`, `r` or `R` command, or the `w` flag of `s`, whose target names a
+shell variable (`$NAME`, `$1`, `${…}`) is blocked as not verifiable, also
+when the script follows a redirect or runs behind wrappers. A variable used
+elsewhere in the script keeps its previous verdict, so `sed -n "/$X/p" f`,
+`sed "/$X/d" f` and `sed "s|$X|y|;w out" f` stay allowed while
+`sed "s/a/$B/" f` stays blocked. A literal dollar from single quotes
+(`sed 'w $X' f`) or escaped inside double quotes (`sed "w \$X" f`) is not a
+shell variable and keeps its previous verdict. Scripts that follow a
+redirect still receive no new exemption, so their existing verdicts do not
+change. See issue #128.
+
 ## Consequences
 
 - Common commands that search an HTML or source file with a slash-delimited

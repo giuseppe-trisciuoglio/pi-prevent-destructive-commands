@@ -1431,6 +1431,7 @@ function parseSedAddress(
 
 const SED_SUBSTITUTION_FLAGS = "gpIiMm";
 const SED_STANDARD_STREAMS: ReadonlySet<string> = new Set(["/dev/stdin", "/dev/stdout", "/dev/stderr"]);
+const SHELL_VARIABLE_REFERENCE = /\$(?:[A-Za-z0-9_@*#?$!-]|\{|\[)/;
 
 function parseSedSubstitution(script: string, start: number): { end: number; writeTarget: string | null } | null {
 	const delimiter = script[start + 1];
@@ -1582,8 +1583,10 @@ function parseSedScript(script: string, readOnly = false): SedFileOperand[] | nu
 interface SedScriptChunk {
 	script: string;
 	index: number | null;
+	files: SedFileOperand[] | null;
 	mainExempts: boolean;
 	mainBlocks: boolean;
+	unsafeVariableTarget: boolean;
 }
 
 function parseExemptibleSedScript(tokens: readonly string[], index: number, script: string): SedFileOperand[] | null {
@@ -1694,7 +1697,7 @@ export function classifySedOperands(
 	const nonFileScriptIndices = new Set<number>();
 	const scriptFilePaths: string[] = [];
 	const fileOperands: SedFileOperand[] = [];
-	const chunks: (SedScriptChunk & { files: SedFileOperand[] | null })[] = [];
+	const chunks: SedScriptChunk[] = [];
 	let cursor = sedIndex + 1;
 	let optionsEnded = false;
 	let expressionProvided = false;
@@ -1704,6 +1707,7 @@ export function classifySedOperands(
 	let emptyBackupSuffix = false;
 	let positionalCount = 0;
 	let afterEmptyToken = false;
+	let redirectsBeforeScript = false;
 
 	const addScript = (
 		tokenIndex: number,
@@ -1713,22 +1717,40 @@ export function classifySedOperands(
 		const readOnly = isReadOnlyAddressScript(script);
 		const separate = !afterEmptyToken && (form === "positional" || form === "expression");
 		const afterOperand = positionalCount > 0;
+		const files = afterOperand || redirectsBeforeScript ? null : parseExemptibleSedScript(tokens, tokenIndex, script);
+		const word = form === "attached" ? { word: script, end: tokenIndex + 1 } : joinedWord(tokens, tokenIndex);
+		let expands = isExpandableToken(script) || hasShellVariable(script);
+		for (let k = tokenIndex + 1; k < word.end; k++) {
+			const piece = tokens[k]!;
+			expands ||= isExpandableToken(piece) || hasShellVariable(piece);
+		}
+		const unsafeVariableTarget = expands && (files ?? parseSedScript(word.word))?.some((file) => SHELL_VARIABLE_REFERENCE.test(file.path)) === true;
 		chunks.push({
 			script,
 			index: form === "attached" ? null : tokenIndex,
-			files: afterOperand ? null : parseExemptibleSedScript(tokens, tokenIndex, script),
-			mainExempts: separate && readOnly,
+			files,
+			mainExempts: separate && readOnly && !redirectsBeforeScript,
 			mainBlocks:
+				!redirectsBeforeScript &&
 				!afterEmptyToken &&
 				(form === "expression" || form === "attached") &&
 				script.startsWith("/") &&
 				!readOnly,
+			unsafeVariableTarget,
 		});
 	};
 
 	while (cursor < endIndex) {
 		const token = tokens[cursor];
-		if (token === undefined || SHELL_OPERATORS.has(token)) break;
+		if (token === undefined) break;
+		if (token === ">" || token === ">>" || token === "<" || token === "2>" || token === "2>>") {
+			redirectsBeforeScript = true;
+			cursor++;
+			if (tokens[cursor] === "&") cursor += 2;
+			else if (cursor < endIndex && !SHELL_OPERATORS.has(tokens[cursor]!)) cursor++;
+			continue;
+		}
+		if (SHELL_OPERATORS.has(token)) break;
 
 		if (expectsExpression) {
 			addScript(cursor, token, "expression");
@@ -1812,7 +1834,7 @@ export function classifySedOperands(
 			}
 
 			if (/^--e[a-z]*=./.test(token)) {
-				chunks.push({ script: "", index: null, files: null, mainExempts: false, mainBlocks: false });
+				chunks.push({ script: "", index: null, files: null, mainExempts: false, mainBlocks: false, unsafeVariableTarget: false });
 				expressionProvided = true;
 			}
 			if (/^--fi[a-z]*=./.test(token)) scriptFileProvided = true;
@@ -1848,6 +1870,10 @@ export function classifySedOperands(
 		!scriptFileProvided && !onlyOperandMayBeFile && chunks.every((chunk) => chunk.files !== null);
 	let unsafeInlineScript = false;
 	for (const chunk of chunks) {
+		if (chunk.unsafeVariableTarget) {
+			unsafeInlineScript = true;
+			continue;
+		}
 		if (allParsed && /[/\\]/.test(chunk.script)) {
 			if (chunk.index !== null) nonFileScriptIndices.add(chunk.index);
 			fileOperands.push(...chunk.files!);
