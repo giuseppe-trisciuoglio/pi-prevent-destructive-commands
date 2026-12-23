@@ -47,7 +47,7 @@ import { hasBraceList, hasGlobMagic, hasShellVariable } from "./glob";
 import { lineMayExpandQuotedTilde } from "./quoted-tilde";
 import { hasUncertainOperators, hasShellVariable as hasTokenShellVariable, isAttachedValue, isEscapedOrQuotedOperator, isExpandableToken, isGluedToPrevious, isShellOperator, joinedWord, resetExpandableTokens, sliceTokens, startsWithQuotedTilde } from "../tokenizer";
 import { classifyProgramOperands, extractProgramLiterals, isClassifiedToolCommand, interpreterLanguage, RUNS_CD, type ProgramLanguage } from "./program-operands";
-import { collectSqlInlineInputs } from "./data-store";
+import { collectSqlInlineInputs, isLaunchedSqlClient } from "./data-store";
 import { NETWORK_GUARD_CLIENTS } from "./network-guard";
 import { collectWrittenOperands } from "./write-operands";
 import { LINE_EXECUTORS } from "./quoted-tilde";
@@ -1898,7 +1898,7 @@ function checkCommandTokens(
 				for (const [index, language] of operands.programIndices) programIndices.set(index, language);
 			}
 		}
-		if (SQL_CLIENTS[token] !== undefined && isRunAsCommand(tokens, i) && !sqlInlineClients.has(i)) {
+		if (SQL_CLIENTS[token] !== undefined && (isRunAsCommand(tokens, i) || isLaunchedSqlClient(tokens, i)) && !sqlInlineClients.has(i)) {
 			sqlInlineClients.add(i);
 			for (const input of collectSqlInlineInputs(tokens, i)) {
 				sqlInlineIndices.set(input.index, { client: token, text: input.text });
