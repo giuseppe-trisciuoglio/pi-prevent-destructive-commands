@@ -185,6 +185,21 @@ The extra reading that replaces quoted texts with a placeholder would join a
 the same command written with `$'\x0a'` or `$'\012'` is blocked although its
 target is literal.
 
+Known limits around `$'\n'`, tracked in
+[#192](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/192).
+The text taken out of a substitution loses the `$` of `$'\n'`:
+
+- A literal `w` or `r` file, then `$'\n'` and a later variable, is blocked
+  inside `$(...)`, backticks and `<(...)`
+  (`v=$(sed '1r a'$'\n'"s|a|$X|" f)`). Two `-e` options or a real newline
+  inside the quotes stay allowed.
+- The same `sed` line outside a substitution can be blocked when a heredoc
+  follows on the same line
+  (`sed '1r a'$'\n'"s|a|$X|" f; python3 <<'PY'` with `print(10 / 4)` in the
+  body).
+- In a double-quoted substitution, a variable target after `$'\n'` is still not
+  checked (`echo "$(sed "s|a|$X|"$'\n'"1w $X" f)"` is allowed).
+
 Known limits, where a variable target stays allowed:
 
 - Scripts the parser does not read completely: `sed "s/a/b/e;w $X" f`,
