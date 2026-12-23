@@ -395,16 +395,6 @@ function isDescriptorBeforeRedirect(tokens: readonly string[], j: number): boole
 		&& gluedToNext(tokens, j);
 }
 
-function isInputRedirect(tokens: readonly string[], j: number): boolean {
-	const token = tokens[j];
-	return (token === "<" || token === "<<") && isRedirectOperator(tokens, j);
-}
-
-function previousArgumentIsOption(args: readonly string[]): boolean {
-	const previous = args[args.length - 1];
-	return previous !== undefined && previous.startsWith("-");
-}
-
 function skipRedirect(tokens: readonly string[], j: number): number {
 	let k = j + 1;
 	while (k < tokens.length && isRedirectionContinuation(tokens, k)) k++;
@@ -436,16 +426,6 @@ function clientArguments(tokens: readonly string[], start: number): string[] {
 			continue;
 		}
 		if (isShellOperator(tokens, k) && !isRedirectOperator(tokens, k) && !isProcessSubstitutionHead(tokens, k)) break;
-		if (previousArgumentIsOption(args) && isDescriptorBeforeRedirect(tokens, k)) {
-			args.push(token, tokens[k + 1]!);
-			k += 2;
-			continue;
-		}
-		if (previousArgumentIsOption(args) && isInputRedirect(tokens, k) && !isProcessSubstitutionHead(tokens, k)) {
-			args.push(token);
-			k++;
-			continue;
-		}
 		if (isDescriptorBeforeRedirect(tokens, k)) {
 			k = skipRedirect(tokens, k + 1);
 			continue;

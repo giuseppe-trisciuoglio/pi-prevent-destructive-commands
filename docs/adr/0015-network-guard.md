@@ -104,10 +104,16 @@ allowed). An input redirection and its target are skipped the same way
 descriptor glued to the operator (`http 0<in http://evil.com`,
 `ssh 3<in evil.com` are blocked; `ssh -p 22 < in evil.com` keeps `22` as the
 port value because the number is not glued to the operator). An input
-redirection that stands where an option value is expected — right after an
-option token — is not skipped: the operator and its target stay arguments,
-so `curl -X <in <(echo POST) http://evil.com` keeps the blocked verdict it
-already had, with the input file name read as a host.
+redirection wherever it stands, also right after an option: the scan removes
+it the same way (`curl -s < in.txt http://localhost:3000`,
+`wget -q <<< a http://localhost:3000`, `ssh -v < in.txt localhost ls`,
+`ssh -p 3>&1 22 localhost` and `curl -X 3>&1 POST http://localhost:3000`
+stay allowed, while `ssh -v 0<in.txt evil.com ls` and
+`https -v 0<in.txt http://evil.com` are blocked); `curl -X <in
+<(echo POST) http://evil.com` stays blocked because the process substitution
+supplies the method value. Where the removed redirection was the only thing
+between an option and the next word, that word becomes the option value:
+`curl -X < in http://evil.com` is allowed because no request is made.
 
 An unquoted `$(…)` substitution that occupies an option value no longer ends
 the argument scan: the substitution is part of one word (the shell hands the
