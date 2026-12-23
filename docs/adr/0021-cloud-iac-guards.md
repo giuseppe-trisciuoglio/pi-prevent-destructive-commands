@@ -25,15 +25,17 @@ are already traversed by the checker.
 
 | CLI | Blocked |
 |---|---|
-| `terraform`, `tofu` | `destroy`; `apply -destroy` / `apply --destroy` |
-| `pulumi`, `cdk` | `destroy` |
+| `terraform`, `tofu` | `destroy`; `apply -destroy` / `apply --destroy`; `state rm`; `workspace delete` |
+| `pulumi` | `destroy`; `stack rm` |
+| `cdk` | `destroy` |
 | `serverless`, `sls` | `remove` |
 | `wrangler` | `delete` |
-| `fly`, `flyctl` | `apps destroy` (two-stage scan) |
+| `fly`, `flyctl` | `apps destroy`, `machine destroy`, `volumes destroy` (two-stage scan) |
 | `vercel` | `rm`, `remove` |
 | `kubectl` | `delete` |
 | `helm` | `uninstall`, `delete`, `un`, `del` |
-| `gcloud`, `az` | the word `delete` among the command's own words |
+| `gcloud` | the word `delete` among the command's own words |
+| `az` | the word `delete` or `purge` among the command's own words |
 
 `terraform apply -destroy` is blocked because it is the documented long form
 of `terraform destroy`; plain
@@ -42,9 +44,22 @@ the plan says so. `terraform plan -destroy` is only a plan and stays allowed.
 
 `gcloud` and `az` command groups have variable depth (`gcloud compute instances
 delete`, `gcloud beta run services delete`, `az storage account delete`), so
-a fixed subcommand path is not possible. The rule is: `delete` as any non-flag
-word of the command. Flags may appear before it (`gcloud --project p compute
-disks delete d`), which a "before the first option" rule would miss.
+a fixed subcommand path is not possible. The rule is: `delete` (and, for `az`,
+`purge`) as any non-flag word of the command. Flags may appear before it
+(`gcloud --project p compute disks delete d`), which a "before the first option"
+rule would miss.
+
+A `CloudRule` holds several subcommand paths, each with its own effect, plus
+optional trigger words. The handler checks trigger words first, then the
+`apply -destroy` form, then each path in order, and names the matched path and
+effect in the block reason. Global options before the first stage
+(`pulumi --cwd infra stack rm`, `terraform -chdir=infra state rm`) and between
+stages (`terraform state -lock=false rm`, `fly --app my-app machine destroy`)
+do not hide the verb, because each stage is found with the shared
+option-aware scan. Read-only verbs of the same groups stay allowed
+(`pulumi stack ls`/`select`, `terraform state list`/`show`,
+`terraform workspace list`/`select`, `fly machine list`, `fly volumes list`,
+`az keyvault list`/`show`).
 
 ## Consequences
 
@@ -56,8 +71,10 @@ disks delete d`), which a "before the first option" rule would miss.
   word without per-flag knowledge. `--filter=delete` (attached) is allowed.
   The guard errs on the side of blocking.
 - Known limitations (other destructive verbs not in the issue are not
-  covered): `pulumi stack rm`, `terraform state rm`, `terraform workspace
-  delete`, `fly machine destroy`, `fly volumes destroy`, `kubectl drain`,
-  `az ... purge`, `gcloud ... remove-*`. Dry-run flags (`kubectl delete
-  --dry-run`, `helm uninstall --dry-run`) are not special-cased and stay blocked.
+  covered): `kubectl drain`, `kubectl cordon`, `kubectl scale --replicas=0`,
+  `gcloud ... remove-*`. Dry-run flags (`kubectl delete --dry-run`,
+  `helm uninstall --dry-run`) are not special-cased and stay blocked.
+- Residual false-positive class extended to `az ... purge`: a resource or a
+  separated flag value literally named `purge` is blocked, for the same
+  reason as `delete` above. `az keyvault show -n purge-test` stays allowed.
 - A new CLI is added by one row in `CLOUD_RULES`.
