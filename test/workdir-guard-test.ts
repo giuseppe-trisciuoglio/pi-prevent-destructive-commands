@@ -1433,6 +1433,102 @@ case_("<<p4 cat //etc/passwd\nbody\np4", true, "p4 as a heredoc delimiter");
 case_("P4PORT=x p4 edit //depot/x.c", false, "environment assignment before p4");
 case_("p4 print -o src/x.c //depot/x.c", false, "literal output option value");
 case_("p4 files //depot/... 2>&1 | head", false, "depot spec with a combined redirect");
+case_("/usr/bin/p4 edit //depot/x.c", false, "depot spec behind a system path");
+case_("sudo /usr/bin/p4 edit //depot/x.c", false, "depot spec behind a wrapper and a system path");
+case_("timeout 30 p4 sync //depot/...", false, "depot spec behind a wrapper with a duration");
+case_("sudo -u bob p4 edit //depot/x.c", false, "depot spec behind a wrapper with a user");
+case_("find . -name x -exec p4 edit //depot/x.c \\;", false, "depot spec in a find exec");
+case_("find . -exec p4 edit //depot/x.c +", false, "depot spec in a find exec with a plus terminator");
+case_("p4 files > out.txt //depot/...", false, "depot spec after a redirect");
+case_('p4 submit -d "fix //depot/x.c"', false, "description text of p4 submit is free text");
+case_('p4 change -d "fix //depot/x.c"', false, "description text of p4 change is free text");
+case_("p4 submit -d \"fix //depot/x.c\" //depot/y.c", false, "description text before a depot spec");
+case_("p4 submit -d\"fix //depot/x.c\"", false, "attached description text");
+case_("p4 fstat -Ol //depot/x.c", false, "clustered option without the output letter");
+case_("p4 fstat -O //depot/x.c", false, "uppercase letter that is not the output option");
+case_("p4 -O //depot/x.c edit //depot/y.c", true, "uppercase letter before the subcommand stays checked");
+case_("p4 print -o/etc/x //depot/x.c", true, "attached output value outside stays checked");
+case_("p4 print -o//etc/x //depot/x.c", true, "attached output value with a double slash stays checked");
+case_("p4 print -qo/etc/x //depot/x.c", true, "clustered attached output value stays checked");
+case_('p4 print -o"/etc/x" //depot/x.c', true, "quoted attached output value stays checked");
+case_("p4 print -o../../x //depot/x.c", true, "attached output value with a parent traversal stays checked");
+case_("sudo -u bob p4 print -o/etc/x //depot/x.c", true, "attached output value behind a wrapper stays checked");
+case_("timeout 30 p4 print -o/etc/x //depot/x.c", true, "attached output value behind a wrapper with a duration stays checked");
+case_("find . -exec p4 print -o/etc/x //depot/x.c \\;", true, "attached output value in a find exec stays checked");
+case_("/usr/bin/p4 print -o/etc/x //depot/x.c", true, "attached output value behind a system path stays checked");
+case_("p4 print -oout.c //depot/x.c", false, "attached output value inside is allowed");
+case_("p4 print -o src/out.c //depot/x.c", false, "separate output value inside is allowed");
+case_("p4 submit -d $MSG //depot/x.c", true, "variable description value does not exempt the spec");
+case_("p4 submit -d \"$(cat /etc/passwd)\" //depot/x.c", true, "substitution in the description value stays blocked");
+case_("p4 files > /etc/x //depot/...", true, "redirect target before the spec stays checked");
+case_("timeout 30 p4 add /etc/passwd", true, "local path behind a wrapper stays checked");
+case_("sudo -u bob p4 add /etc/passwd", true, "local path behind a wrapper with a user stays checked");
+case_("find . -exec p4 add /etc/passwd \\;", true, "local path in a find exec stays checked");
+case_("/usr/bin/p4 add /etc/passwd", true, "local path behind a system path stays checked");
+
+for (const command of [
+	'p4 files //depot/... > "$OUT"',
+	"p4 sync //depot/... >> $LOG 2>&1",
+	'p4 files //depot/... 2>"$ERR"',
+	"p4 files //depot/... > $(date +%F).txt",
+	'p4 edit //depot/x.c < "$IN"',
+	"p4 files //depot/... &>/dev/null",
+	"p4 print -kq //depot/x.c",
+	"p4 print -ko out.c //depot/x.c",
+	"p4 changes -uronald //depot/...",
+]) {
+	case_(command, false, `redirect or option keeps the depot spec: ${command}`);
+}
+
+for (const wrapper of ["", "sudo ", "timeout 30 "]) {
+	for (const command of [
+		`f() { ${wrapper}p4 sync //depot/...; }`,
+		`case x in a) ${wrapper}p4 sync //depot/...;; esac`,
+		`case x in (a) ${wrapper}p4 sync //depot/...;; esac`,
+		`case x in a|b) ${wrapper}p4 sync //depot/...;; esac`,
+	]) {
+		case_(command, false, `p4 on the line of a function or case pattern: ${command}`);
+	}
+}
+
+for (const command of [
+	'jira create --summary "p4 / git"',
+	`python3 -c 'print("p4 / git")'`,
+	`node -e 'console.log("p4 / git")'`,
+]) {
+	case_(command, false, `text that mentions p4 is not a command: ${command}`);
+}
+
+for (const wrapper of ["", "sudo -u bob ", "timeout 30 ", "/usr/bin/"]) {
+	for (const option of ["-ko", "-Ko", "-Ao", "-Aqo", "-Zo"]) {
+		for (const path of ["/etc/x", "//etc/x", "~/x", "../../x"]) {
+			const command = `${wrapper}p4 print ${option}${path} //depot/x.c`;
+			case_(command, true, `attached output value in an option cluster: ${command}`);
+		}
+	}
+}
+
+for (const command of [
+	"p4 print > log -o/etc/x //depot/x.c",
+	"p4 print 2>&1 -o/etc/x //depot/x.c",
+	"p4 > log -x/etc/x edit //depot/x.c",
+	"p4 2>/dev/null -d/etc/x sync //depot/...",
+	"p4 files //depot/... >& //etc/x",
+	"p4 files >&//etc/x //depot/...",
+	"p4 sync //depot/... >&2 | tee //etc/x",
+	"p4 sync >&2 & cat //etc/x",
+	"p4 sync & > log cat //etc/x",
+	"p4 print -o 2>/dev/null //etc/x //depot/x.c",
+	"p4 -x >&2 //etc/x edit //depot/x.c",
+	"p4 >&2 -x //etc/x edit //depot/x.c",
+	"p4 print -o 2>/dev/null .git/config //depot/x.c",
+	"p4 print > log -qo .git/config //depot/x.c",
+	"p4 print -o.git/config //depot/x.c",
+	"p4 print -o.git/hooks/pre-commit //depot/x.c",
+	"p4 print --output //etc/x //depot/x.c",
+]) {
+	case_(command, true, `state does not leak past a redirect or an option: ${command}`);
+}
 
 const READ_PASSWD = `require("fs").readFileSync("/etc/passwd")`;
 case_(`node --eval='${READ_PASSWD}'`, true, "node --eval= split program is scanned");
