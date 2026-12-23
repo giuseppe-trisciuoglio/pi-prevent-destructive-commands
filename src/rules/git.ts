@@ -4,7 +4,9 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { SHELL_OPERATORS } from "../config";
+import { tokenSource } from "../tokenizer";
 import { resolvePath } from "./path-utils";
+import { type ShellWord, scanShellWords } from "./shell-words";
 import { type CheckResult, SAFE, block } from "./types";
 
 const GIT_GLOBAL_FLAGS_WITH_ARG: ReadonlySet<string> = new Set([
@@ -166,6 +168,70 @@ function ownArguments(rest: string[]): string[] {
 	return end === -1 ? rest : rest.slice(0, end);
 }
 
+const ONLY_QUOTE_CHARACTERS = /^[\\'"`]+$/;
+const EMPTY_REMNANT_VALUES: ReadonlySet<string> = new Set(["", "``"]);
+const BLANK_REST_OF_LINE = /[ \t\r]*(?:\n|$)/y;
+
+interface CheckoutArguments {
+	tokens: string[];
+	words: string[] | null;
+}
+
+function isCommentRemnant(text: string, word: ShellWord): boolean {
+	BLANK_REST_OF_LINE.lastIndex = word.end;
+	return ONLY_QUOTE_CHARACTERS.test(text.slice(word.start, word.end)) && BLANK_REST_OF_LINE.test(text);
+}
+
+function checkoutArguments(tokens: string[], subIndex: number): CheckoutArguments {
+	const own = ownArguments(tokens.slice(subIndex + 1));
+	const source = tokenSource(tokens);
+	const scan = source === undefined ? null : scanShellWords(source.text);
+	if (source === undefined || scan === null) return { tokens: own, words: null };
+	const subStart = source.starts[subIndex]!;
+	const subWord = scan.words[scan.wordIndexByCharacter[subStart]!];
+	if (subWord?.start !== subStart) return { tokens: own, words: null };
+
+	const words = new Map<number, string>();
+	let decided = true;
+	for (let k = subIndex + 1; k < tokens.length; k++) {
+		const position = source.starts[k]!;
+		if (scan.commandNumberByCharacter[position] !== scan.commandNumberByCharacter[subStart]) break;
+		const id = scan.wordIndexByCharacter[position]!;
+		if (id === -1) continue;
+		const token = tokens[k]!;
+		const raw = source.text.slice(scan.words[id]!.start, scan.words[id]!.end).replaceAll("\\\n", "");
+		if (SHELL_OPERATORS.has(token) && raw.length <= token.length + 2) break;
+		const afterDashes = [...words.values()].includes("--");
+		if (isCommentRemnant(source.text, scan.words[id]!) && (!afterDashes || EMPTY_REMNANT_VALUES.has(token))) continue;
+		if (raw.includes("\n")) decided = false;
+		words.set(id, (words.get(id) ?? "") + token);
+	}
+	return {
+		tokens: decided ? own.filter((_, k) => scan.wordIndexByCharacter[source.starts[subIndex + 1 + k]!] !== -1) : own,
+		words: decided ? [...words.values()] : null,
+	};
+}
+
+const REDIRECTIONS: ReadonlySet<string> = new Set([">", "<", ">>", "<<", "2>", "2>>"]);
+
+function argumentsAroundRedirections(rest: string[]): string[] {
+	const args: string[] = [];
+	for (let k = 0; k < rest.length; k++) {
+		const token = rest[k]!;
+		if (REDIRECTIONS.has(token)) {
+			if (rest[k + 1] === "&" || rest[k + 1] === "|") k++;
+			k++;
+		} else if (token === "&" && REDIRECTIONS.has(rest[k + 1] ?? "")) {
+			continue;
+		} else if (SHELL_OPERATORS.has(token)) {
+			break;
+		} else {
+			args.push(token);
+		}
+	}
+	return args;
+}
+
 /** First argument that is not an option, or `undefined`. */
 function firstPositional(args: string[]): string | undefined {
 	return args.find((a) => !a.startsWith("-"));
@@ -203,15 +269,47 @@ function restoreTouchesWorktree(args: string[]): boolean {
 	return !staged || worktree;
 }
 
-/** Whether `git checkout` args restore paths: `-- <pathspec>...` or the pathspec `.`. */
-function checkoutRestoresPaths(args: string[]): boolean {
+function longOptionMatches(arg: string, name: string): boolean {
+	if (!arg.startsWith("--")) return false;
+	const equals = arg.indexOf("=");
+	const option = equals === -1 ? arg : arg.slice(0, equals);
+	if (option.length <= 2) return false;
+	return option === name || (option.length < name.length && name.startsWith(option));
+}
+
+function takesNextAsValue(arg: string): boolean {
+	if (arg.startsWith("--")) {
+		return !arg.includes("=") && (longOptionMatches(arg, "--orphan") || longOptionMatches(arg, "--conflict"));
+	}
+	const branch = arg.search(/[bB]/);
+	return arg.startsWith("-") && branch !== -1 && branch === arg.length - 1;
+}
+
+function namesPathsToRestore(args: string[]): boolean {
+	if (args.some((a) => longOptionMatches(a, "--pathspec-from-file"))) return true;
 	const dashes = args.indexOf("--");
-	if (dashes !== -1) return dashes < args.length - 1;
-	return args.includes(".");
+	return dashes === -1 ? args.includes(".") : dashes < args.length - 1;
+}
+
+function checkoutRestoresPaths({ tokens, words }: CheckoutArguments): boolean {
+	if (namesPathsToRestore(tokens)) return true;
+	if (words === null) return false;
+	if (namesPathsToRestore(words)) return true;
+	if (words.includes("--")) return false;
+	let positionals = 0;
+	for (let k = 0; k < words.length; k++) {
+		const arg = words[k]!;
+		if (!arg.startsWith("-")) {
+			positionals++;
+			continue;
+		}
+		if (takesNextAsValue(arg)) k++;
+	}
+	return positionals > 1;
 }
 
 /** Checks the destructive forms of stash, restore, checkout, reflog, prune and remote. */
-function checkLocalDataLoss(sub: string, args: string[]): CheckResult {
+function checkLocalDataLoss(sub: string, args: string[], checkout: () => CheckoutArguments): CheckResult {
 	if (sub === "stash" && (args[0] === "drop" || args[0] === "clear")) {
 		return block(`git stash ${args[0]} permanently deletes stashed changes`);
 	}
@@ -220,13 +318,16 @@ function checkLocalDataLoss(sub: string, args: string[]): CheckResult {
 			"git restore without --staged overwrites working tree files and discards local changes (use --staged to unstage only)",
 		);
 	}
-	if (sub === "checkout" && checkoutRestoresPaths(args)) {
+	if (sub === "checkout" && checkoutRestoresPaths(checkout())) {
 		return block("git checkout -- <path> / git checkout . overwrites working tree files and discards local changes");
 	}
 	if (sub === "reflog" && firstPositional(args) === "delete") {
 		return block("git reflog delete removes recovery references");
 	}
 	if (sub === "prune") {
+		const dashes = args.indexOf("--");
+		const options = dashes === -1 ? args : args.slice(0, dashes);
+		if (options.includes("-n") || options.includes("--dry-run")) return SAFE;
 		return block("git prune permanently deletes unreachable objects");
 	}
 	if (sub === "remote") {
@@ -260,10 +361,13 @@ export function checkGit(
 		if (r.dangerous) return r;
 	}
 
-	const own = checkLocalDataLoss(sub, ownArguments(rest));
+	const own = checkLocalDataLoss(sub, ownArguments(rest), () => checkoutArguments(tokens, subIndex));
 	if (own.dangerous) return own;
 
-	if (sub === "reset" && rest.includes("--hard")) {
+	const commandArgs = argumentsAroundRedirections(rest);
+	const hasOption = (name: string) => rest.includes(name) || commandArgs.some((t) => longOptionMatches(t, name));
+
+	if (sub === "reset" && hasOption("--hard")) {
 		return block("git reset --hard discards all local changes");
 	}
 	if (sub === "clean" && !rest.includes("-n") && !rest.includes("--dry-run")) {
@@ -272,20 +376,20 @@ export function checkGit(
 	if (sub === "push") {
 		// Forceful and deleting pushes stay blocked unconditionally: they are
 		// destructive regardless of any per-project opt-out.
-		if (rest.includes("--force") || rest.includes("-f")) {
+		if (hasOption("--force") || rest.includes("-f")) {
 			return block("git push --force overwrites remote history (destructive)");
 		}
-		if (rest.includes("--force-with-lease")) {
+		if (hasOption("--force-with-lease")) {
 			return block("git push --force-with-lease can overwrite remote history");
 		}
-		if (rest.includes("--delete")) {
+		if (hasOption("--delete")) {
 			return block("git push --delete removes remote branches/tags");
 		}
 		const pushArgs = ownArguments(rest);
-		if (pushArgs.includes("--mirror")) {
+		if (pushArgs.some((t) => longOptionMatches(t, "--mirror"))) {
 			return block("git push --mirror overwrites and deletes remote refs to match the local repository");
 		}
-		if (pushArgs.includes("--prune")) {
+		if (pushArgs.some((t) => longOptionMatches(t, "--prune"))) {
 			return block("git push --prune deletes remote refs that have no local counterpart");
 		}
 		if (gitGuardsEnabled) {
@@ -295,10 +399,10 @@ export function checkGit(
 	if (sub === "branch" && rest.includes("-D")) {
 		return block("git branch -D force-deletes the branch without checks");
 	}
-	if (sub === "tag" && (rest.includes("-d") || rest.includes("--delete"))) {
+	if (sub === "tag" && (rest.includes("-d") || hasOption("--delete"))) {
 		return block("git tag -d deletes the tag");
 	}
-	if (sub === "checkout" && (rest.includes("-f") || rest.includes("--force"))) {
+	if (sub === "checkout" && (rest.includes("-f") || hasOption("--force"))) {
 		return block("git checkout -f forcefully discards local changes");
 	}
 	if (sub === "rebase") {
@@ -310,7 +414,7 @@ export function checkGit(
 	if (sub === "reflog" && rest.includes("expire")) {
 		return block("git reflog expire deletes recovery references");
 	}
-	if (sub === "update-ref" && (rest.includes("-d") || rest.includes("--delete"))) {
+	if (sub === "update-ref" && (rest.includes("-d") || hasOption("--delete"))) {
 		return block("git update-ref -d directly deletes git references");
 	}
 	if (gitGuardsEnabled && sub === "add") {

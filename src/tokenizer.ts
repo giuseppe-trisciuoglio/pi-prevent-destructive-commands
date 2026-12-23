@@ -59,6 +59,12 @@ export function isAttachedToParenthesis(tokens: readonly string[], index: number
 	return tokensAfterParenthesis.get(tokens)?.has(index) ?? false;
 }
 
+const tokenSources = new WeakMap<readonly string[], { text: string; starts: number[] }>();
+
+export function tokenSource(tokens: readonly string[]): { text: string; starts: readonly number[] } | undefined {
+	return tokenSources.get(tokens);
+}
+
 export function isEscapedOrQuotedOperator(tokens: readonly string[], index: number): boolean {
 	return escapedOrQuotedOperators.get(tokens)?.has(index) ?? false;
 }
@@ -102,6 +108,8 @@ export function sliceTokens(tokens: readonly string[], start: number, end?: numb
 			map.set(result, new Set([...source].filter((index) => index >= start && index < limit).map((index) => index - start)));
 		}
 	}
+	const origin = tokenSources.get(tokens);
+	if (origin !== undefined) tokenSources.set(result, { text: origin.text, starts: origin.starts.slice(start, limit) });
 	return result;
 }
 
@@ -131,6 +139,9 @@ export function tokenize(input: string): string[] {
 	escapedOrQuotedOperators.set(tokens, escapedOrQuoted);
 	const afterParenthesis = new Set<number>();
 	tokensAfterParenthesis.set(tokens, afterParenthesis);
+	const starts: number[] = [];
+	tokenSources.set(tokens, { text: input, starts });
+	let currentStart = 0;
 	let current = "";
 	let i = 0;
 	/** Whether the last pushed token ends exactly at `input[i]`. */
@@ -146,6 +157,7 @@ export function tokenize(input: string): string[] {
 				escapedOrQuoted.add(tokens.length);
 				uncertainOperators.add(tokens);
 			}
+			starts.push(currentStart);
 			tokens.push(current);
 			current = "";
 			return true;
@@ -154,7 +166,10 @@ export function tokenize(input: string): string[] {
 	}
 
 	function append(text: string) {
-		if (current === "") currentGlued = adjacent;
+		if (current === "") {
+			currentGlued = adjacent;
+			currentStart = i;
+		}
 		current += text;
 	}
 
@@ -164,6 +179,7 @@ export function tokenize(input: string): string[] {
 		if (SHELL_OPERATORS.has(twoChar)) {
 			if (twoChar === "2>" && (current !== "" || adjacent || input[i - 1] === ")")) uncertainOperators.add(tokens);
 			flush();
+			starts.push(i);
 			tokens.push(twoChar);
 			i += 2;
 			adjacent = false;
@@ -172,6 +188,7 @@ export function tokenize(input: string): string[] {
 		const oneChar = input[i];
 		if (SHELL_OPERATORS.has(oneChar)) {
 			flush();
+			starts.push(i);
 			tokens.push(oneChar);
 			if (oneChar === ")" && /^\S/.test(characterAfter(i))) afterParenthesis.add(tokens.length);
 			i++;
@@ -237,6 +254,7 @@ export function tokenize(input: string): string[] {
 			const startsWord = current === "";
 			if (isAttached) attached.add(tokens.length + 1);
 			if (flush()) adjacent = true;
+			const quoteStart = i;
 			let segment = readQuoted();
 			let value = segment.text;
 			let expands = segment.expands;
@@ -270,6 +288,7 @@ export function tokenize(input: string): string[] {
 				escapedOrQuoted.add(tokens.length);
 				uncertainOperators.add(tokens);
 			}
+			starts.push(quoteStart);
 			tokens.push(value);
 			adjacent = true;
 			continue;
@@ -288,6 +307,7 @@ export function tokenize(input: string): string[] {
 			flush();
 			adjacent = false;
 			if (ch === "\n" && tokens.length > 0 && !(NEWLINE_CONTINUES_AFTER.has(tokens[tokens.length - 1]!) && isShellOperator(tokens, tokens.length - 1))) {
+				starts.push(i);
 				tokens.push(";");
 			}
 			i++;
