@@ -42,7 +42,7 @@ import {
 } from "../cwd-tracking";
 import { NestedVerdicts, checkReadings } from "../comments";
 import { hasBraceList, hasGlobMagic, hasShellVariable } from "./glob";
-import { hasUncertainOperators, hasShellVariable as hasTokenShellVariable, isAttachedValue, isEscapedOrQuotedOperator, isExpandableToken, isGluedToPrevious, isShellOperator, joinedWord, resetExpandableTokens, sliceTokens } from "../tokenizer";
+import { hasUncertainOperators, hasShellVariable as hasTokenShellVariable, isAttachedValue, isEscapedOrQuotedOperator, isExpandableToken, isGluedToPrevious, isShellOperator, joinedWord, resetExpandableTokens, sliceTokens, tokenSource } from "../tokenizer";
 import { classifyProgramOperands, extractProgramLiterals, isClassifiedToolCommand, interpreterLanguage, RUNS_CD, type ProgramLanguage } from "./program-operands";
 import { collectSqlInlineInputs } from "./data-store";
 import { NETWORK_GUARD_CLIENTS } from "./network-guard";
@@ -447,30 +447,60 @@ const PERFORCE_REDIRECT_OPERATORS: ReadonlySet<string> = new Set([
 	"<<",
 ]);
 
+const PERFORCE_FLAGS = "GIVahstqkKA";
+
 const PERFORCE_DESCRIPTION_SUBCOMMANDS: ReadonlySet<string> = new Set(["submit", "change"]);
 
-function isPerforceCommandAt(tokens: readonly string[], index: number): boolean {
-	const token = tokens[index]!;
-	if (token !== "p4" && !(token.startsWith("/") && systemPathCommandName(token) === "p4")) return false;
-	if (isGluedToPrevious(tokens, index) || isGluedToPrevious(tokens, index + 1)) return false;
-	const head = commandHeadAt(tokens, index);
-	if (head === null || head.index !== index) return false;
-	if (head.word !== "p4" && systemPathCommandName(head.word) !== "p4") return false;
-	if (!runsAsCommandWord(tokens, index)) return false;
+function isWrappedPerforceCommandAt(tokens: readonly string[], index: number): boolean {
 	const start = simpleCommandStart(tokens, index);
 	for (let k = start; k < index; k++) {
 		const prefix = tokens[k]!;
 		if (ASSIGNMENT_PREFIX.test(prefix) || isGluedToPrevious(tokens, k)) continue;
 		if (prefix === "" || isExpandableToken(prefix) || hasTokenShellVariable(prefix) || prefix.includes("`")) return false;
 	}
+	if (tokens[index] !== "p4") return runsAsCommandWord(tokens, index);
+	if (start > 0 && isEscapedOrQuotedOperator(tokens, start - 1)) return false;
+	if (tokens[start - 1] === "(" && tokens[start - 2]?.endsWith("=")) return false;
+	return isWrappedCommandWord(tokens, index) && !hasNonRunningOption(tokens, start, index);
+}
+
+function isPerforceCommandAt(tokens: readonly string[], index: number): boolean {
+	const token = tokens[index]!;
+	if (token !== "p4" && systemPathCommandName(token) !== "p4") return false;
+	if (isGluedToPrevious(tokens, index) || isGluedToPrevious(tokens, index + 1)) return false;
 	const before = tokens[index - 1];
 	if (before !== undefined && PERFORCE_REDIRECT_OPERATORS.has(before)) return false;
 	if (before === "|" && index >= 2 && PERFORCE_REDIRECT_OPERATORS.has(tokens[index - 2]!)) return false;
 	if (before === "&" && index >= 2 && PERFORCE_REDIRECT_OPERATORS.has(tokens[index - 2]!)) return false;
-	return true;
+	return (token === "p4" && isCommandPosition(tokens, index)) || isWrappedPerforceCommandAt(tokens, index);
+}
+
+function touchesNextToken(tokens: readonly string[], index: number): boolean {
+	const starts = tokenSource(tokens)?.starts;
+	return starts !== undefined && starts[index]! + tokens[index]!.length === starts[index + 1];
+}
+
+function redirectionEnd(tokens: readonly string[], index: number): number | null {
+	const bothStreams = tokens[index] === "&" && touchesNextToken(tokens, index) && /^>>?$/.test(tokens[index + 1] ?? "");
+	const operator = bothStreams ? index + 1 : index;
+	if (!PERFORCE_REDIRECT_OPERATORS.has(tokens[operator]!) || isEscapedOrQuotedOperator(tokens, operator)) return null;
+	let target = operator + 1;
+	if (touchesNextToken(tokens, operator) && ["&", "|", "<", ">"].includes(tokens[target]!)) target++;
+	if (target >= tokens.length || SHELL_OPERATORS.has(tokens[target]!)) return target;
+	return joinedWord(tokens, target).end;
+}
+
+function isRedirectionDescriptor(tokens: readonly string[], index: number): boolean {
+	return (
+		/^\d+$/.test(tokens[index]!) &&
+		!isGluedToPrevious(tokens, index) &&
+		touchesNextToken(tokens, index) &&
+		PERFORCE_REDIRECT_OPERATORS.has(tokens[index + 1]!)
+	);
 }
 
 const PERFORCE_DEPOT_SPEC = /^\/\/[A-Za-z0-9 _./@#,%*+=:~-]*$/;
+const PERFORCE_OUTPUT_CLUSTER = /^-([A-Za-np-z]*)o(.*)$/s;
 
 export function collectPerforceDepotSpecIndices(tokens: string[]): Set<number> {
 	const indices = new Set<number>();
@@ -480,55 +510,45 @@ export function collectPerforceDepotSpecIndices(tokens: string[]): Set<number> {
 	let subcommand: string | null = null;
 	let skipNext = false;
 	let skipNextExempt = false;
-	let redirectPending = false;
+	let redirected = false;
 	let plain = true;
 	let current = new Set<number>();
-	const commitCurrent = () => {
+	const endCommand = () => {
 		if (plain) for (const index of current) indices.add(index);
 		current = new Set<number>();
 		plain = true;
+		inPerforce = false;
+		inGlobalOptions = false;
 		subcommand = null;
+		skipNext = false;
 		skipNextExempt = false;
-		redirectPending = false;
+		redirected = false;
 	};
 	for (let i = 0; i < tokens.length; i++) {
 		const token = tokens[i]!;
+		if (inPerforce) {
+			const end = redirectionEnd(tokens, i);
+			if (end !== null) {
+				if (skipNext) endCommand();
+				redirected = true;
+				i = end - 1;
+				continue;
+			}
+			if (isRedirectionDescriptor(tokens, i)) continue;
+		}
 		if (SHELL_OPERATORS.has(token)) {
-			if (inPerforce && token === "&" && tokens[i - 1] === ">" && tokens[i + 1] !== undefined) {
-				skipNext = false;
-				skipNextExempt = false;
-				redirectPending = true;
-				continue;
-			}
-			if (inPerforce && token === "&" && tokens[i + 1] !== undefined && /^[12]?>>?$/.test(tokens[i + 1]!)) {
-				skipNext = true;
-				skipNextExempt = false;
-				redirectPending = true;
-				continue;
-			}
-			if (inPerforce && PERFORCE_REDIRECT_OPERATORS.has(token)) {
-				skipNext = true;
-				skipNextExempt = false;
-				redirectPending = true;
-				continue;
-			}
-			if (inPerforce && redirectPending && (token === "&" || token === "|")) continue;
-			commitCurrent();
-			inPerforce = false;
-			inGlobalOptions = false;
-			skipNext = WRITE_REDIRECT_OPERATORS.has(token) || token === "<";
+			endCommand();
 			continue;
 		}
 		if (!inPerforce) {
 			if (isPerforceCommandAt(tokens, i)) {
-				commitCurrent();
+				endCommand();
 				inPerforce = true;
 				inGlobalOptions = true;
 			}
 			continue;
 		}
 		if (isGluedToPrevious(tokens, i)) {
-			redirectPending = false;
 			if (token.includes("$") || token.includes("{") || token.includes("`")) plain = false;
 			continue;
 		}
@@ -537,21 +557,16 @@ export function collectPerforceDepotSpecIndices(tokens: string[]): Set<number> {
 		const wordHasSubstitution = Array.from({ length: end - i }, (_, k) => tokens[i + k]!).some(
 			(fragment) => fragment.includes("$") || fragment.includes("{") || fragment.includes("`"),
 		);
-		if (skipNext) {
+		if (wordHasSubstitution) {
+			plain = false;
 			skipNext = false;
-			redirectPending = false;
-			if (skipNextExempt) {
-				skipNextExempt = false;
-				if (wordHasSubstitution || hasTokenShellVariable(word)) plain = false;
-				else for (let k = i; k < end; k++) current.add(k);
-			} else {
-				if (wordHasSubstitution) plain = false;
-				if (hasTokenShellVariable(word)) plain = false;
-			}
+			skipNextExempt = false;
 			continue;
 		}
-		if (wordHasSubstitution || hasTokenShellVariable(word)) {
-			plain = false;
+		if (skipNext) {
+			if (skipNextExempt) for (let k = i; k < end; k++) current.add(k);
+			skipNext = false;
+			skipNextExempt = false;
 			continue;
 		}
 		if (!inGlobalOptions && subcommand !== null && PERFORCE_DESCRIPTION_SUBCOMMANDS.has(subcommand) && /^-[A-Za-z]+$/.test(token)) {
@@ -578,15 +593,23 @@ export function collectPerforceDepotSpecIndices(tokens: string[]): Set<number> {
 			token.length > 2 &&
 			!token.startsWith("--") &&
 			PERFORCE_GLOBAL_VALUE_OPTIONS.has(token.slice(0, 2));
-		if (attachedGlobalValue) continue;
-		const outputOption =
-			!inGlobalOptions &&
-			token.startsWith("-") &&
-			!token.startsWith("--") &&
-			!token.includes("=") &&
-			token.indexOf("o", 1) > 0;
-		if (outputOption) {
-			if (token.indexOf("o", 1) === token.length - 1) skipNext = true;
+		if (attachedGlobalValue) {
+			if (redirected && attachedValueNeedsCheck(token.slice(2))) endCommand();
+			continue;
+		}
+		if (OUTPUT_LONG_OPTIONS.has(token)) {
+			skipNext = true;
+			continue;
+		}
+		const output = inGlobalOptions ? null : PERFORCE_OUTPUT_CLUSTER.exec(token);
+		if (output !== null) {
+			const flags = output[1]!;
+			const value = output[2]!;
+			const readable = [...flags].every((flag) => PERFORCE_FLAGS.includes(flag));
+			if (redirected && token !== "-o") endCommand();
+			else if (value === "") skipNext = true;
+			else if (!readable && attachedValueNeedsCheck(value)) plain = false;
+			else if (value.includes("/") || value.startsWith(".")) skipNext = true;
 			continue;
 		}
 		if (inGlobalOptions && PERFORCE_GLOBAL_VALUE_OPTIONS.has(token)) {
@@ -605,7 +628,7 @@ export function collectPerforceDepotSpecIndices(tokens: string[]): Set<number> {
 			for (let k = i; k < end; k++) current.add(k);
 		}
 	}
-	commitCurrent();
+	endCommand();
 	return indices;
 }
 
@@ -795,7 +818,6 @@ interface AttachedPathOptionSpec {
 	flags?: string;
 	directories?: string;
 	subcommand?: string;
-	globalOnly?: boolean;
 	globalOptionsOnly?: ReadonlySet<string>;
 	archiveModes?: boolean;
 }
@@ -824,7 +846,7 @@ const ATTACHED_PATH_OPTIONS: ReadonlyMap<string, AttachedPathOptionSpec> = new M
 	["awk", { options: new Map([["f", "read"]]) }],
 	["make", { options: new Map([["f", "read"]]), flags: "BLRSbdeiknpqrstvw" }],
 	["xargs", { options: new Map([["a", "read"]]), flags: "0oprtx" }],
-	["p4", { options: new Map([["x", "read"], ["d", "read"], ["o", "redirect"]]), flags: "GIVahstq", globalOptionsOnly: new Set(["x", "d"]) }],
+	["p4", { options: new Map([["x", "read"], ["d", "read"], ["o", "redirect"]]), flags: PERFORCE_FLAGS, globalOptionsOnly: new Set(["x", "d"]) }],
 	["tar", { options: new Map([["f", "read"]]), flags: "ABGJMOPRSUWZacdhijklmnoprtuvwxz", archiveModes: true }],
 ]);
 
@@ -865,19 +887,13 @@ function clusterPathOption(tokens: readonly string[], index: number, xargsDelega
 	const dashOptions = token.startsWith("-") && !token.startsWith("--");
 	const head = commandHeadAt(tokens, index, xargsDelegate && simpleCommandStart(tokens, index) === 0);
 	if (head === null) return null;
-	const spec = ATTACHED_PATH_OPTIONS.get(head.word);
+	const spec = ATTACHED_PATH_OPTIONS.get(systemPathCommandName(head.word) === "p4" ? "p4" : head.word);
 	if (spec === undefined) return null;
 	if (!dashOptions) {
 		if (spec.archiveModes !== true || index !== head.index + 1 || !/^[A-Za-z]+$/.test(token)) return null;
 		if (![...token].every((letter) => spec.options.has(letter) || spec.flags?.includes(letter) === true)) return null;
 	}
 	if (spec.subcommand !== undefined && tokens[head.index + 1] !== spec.subcommand) return null;
-	if (spec.globalOnly) {
-		for (let k = head.index + 1; k < index; k++) {
-			if (PERFORCE_GLOBAL_VALUE_OPTIONS.has(tokens[k]!)) k++;
-			else if (!tokens[k]!.startsWith("-")) return null;
-		}
-	}
 	let position = dashOptions ? 1 : 0;
 	while (position < token.length && !spec.options.has(token[position]!) && spec.flags?.includes(token[position]!)) position++;
 	const option = token[position];
@@ -1386,7 +1402,7 @@ export function runsAsCommandWord(tokens: readonly string[], index: number): boo
 export function normalizeSystemCommandWords(tokens: string[]): string[] {
 	for (let i = 0; i < tokens.length; i++) {
 		const name = systemPathCommandName(tokens[i]!);
-		if (name === null || !isKnownCommandWord(name)) continue;
+		if (name === null || (name !== "p4" && !isKnownCommandWord(name))) continue;
 		if (isGluedToPrevious(tokens, i) || isGluedToPrevious(tokens, i + 1) || !runsAsCommandWord(tokens, i)) continue;
 		if (tokens.slice(simpleCommandStart(tokens, i), i).includes("parallel")) continue;
 		tokens[i] = name;
@@ -1500,7 +1516,6 @@ const COMMAND_RUNNERS: ReadonlySet<string> = new Set(["doas", "busybox", "chroot
 
 export function isKnownCommandWord(word: string): boolean {
 	return (
-		word === "p4" ||
 		COMMAND_RUNNERS.has(word) ||
 		DIRECTORY_COMMANDS.has(word) ||
 		FILE_READING_COMMANDS.has(word) ||

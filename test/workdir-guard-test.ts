@@ -1338,6 +1338,70 @@ case_("sudo -u bob p4 add /etc/passwd", true, "local path behind a wrapper with 
 case_("find . -exec p4 add /etc/passwd \\;", true, "local path in a find exec stays checked");
 case_("/usr/bin/p4 add /etc/passwd", true, "local path behind a system path stays checked");
 
+for (const command of [
+	'p4 files //depot/... > "$OUT"',
+	"p4 sync //depot/... >> $LOG 2>&1",
+	'p4 files //depot/... 2>"$ERR"',
+	"p4 files //depot/... > $(date +%F).txt",
+	'p4 edit //depot/x.c < "$IN"',
+	"p4 files //depot/... &>/dev/null",
+	"p4 print -kq //depot/x.c",
+	"p4 print -ko out.c //depot/x.c",
+	"p4 changes -uronald //depot/...",
+]) {
+	case_(command, false, `redirect or option keeps the depot spec: ${command}`);
+}
+
+for (const wrapper of ["", "sudo ", "timeout 30 "]) {
+	for (const command of [
+		`f() { ${wrapper}p4 sync //depot/...; }`,
+		`case x in a) ${wrapper}p4 sync //depot/...;; esac`,
+		`case x in (a) ${wrapper}p4 sync //depot/...;; esac`,
+		`case x in a|b) ${wrapper}p4 sync //depot/...;; esac`,
+	]) {
+		case_(command, false, `p4 on the line of a function or case pattern: ${command}`);
+	}
+}
+
+for (const command of [
+	'jira create --summary "p4 / git"',
+	`python3 -c 'print("p4 / git")'`,
+	`node -e 'console.log("p4 / git")'`,
+]) {
+	case_(command, false, `text that mentions p4 is not a command: ${command}`);
+}
+
+for (const wrapper of ["", "sudo -u bob ", "timeout 30 ", "/usr/bin/"]) {
+	for (const option of ["-ko", "-Ko", "-Ao", "-Aqo", "-Zo"]) {
+		for (const path of ["/etc/x", "//etc/x", "~/x", "../../x"]) {
+			const command = `${wrapper}p4 print ${option}${path} //depot/x.c`;
+			case_(command, true, `attached output value in an option cluster: ${command}`);
+		}
+	}
+}
+
+for (const command of [
+	"p4 print > log -o/etc/x //depot/x.c",
+	"p4 print 2>&1 -o/etc/x //depot/x.c",
+	"p4 > log -x/etc/x edit //depot/x.c",
+	"p4 2>/dev/null -d/etc/x sync //depot/...",
+	"p4 files //depot/... >& //etc/x",
+	"p4 files >&//etc/x //depot/...",
+	"p4 sync //depot/... >&2 | tee //etc/x",
+	"p4 sync >&2 & cat //etc/x",
+	"p4 sync & > log cat //etc/x",
+	"p4 print -o 2>/dev/null //etc/x //depot/x.c",
+	"p4 -x >&2 //etc/x edit //depot/x.c",
+	"p4 >&2 -x //etc/x edit //depot/x.c",
+	"p4 print -o 2>/dev/null .git/config //depot/x.c",
+	"p4 print > log -qo .git/config //depot/x.c",
+	"p4 print -o.git/config //depot/x.c",
+	"p4 print -o.git/hooks/pre-commit //depot/x.c",
+	"p4 print --output //etc/x //depot/x.c",
+]) {
+	case_(command, true, `state does not leak past a redirect or an option: ${command}`);
+}
+
 const READ_PASSWD = `require("fs").readFileSync("/etc/passwd")`;
 case_(`node --eval='${READ_PASSWD}'`, true, "node --eval= split program is scanned");
 case_(`node --print='${READ_PASSWD}'`, true, "node --print= split program is scanned");
