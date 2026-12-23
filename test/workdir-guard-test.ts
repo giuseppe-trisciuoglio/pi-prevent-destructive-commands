@@ -7,6 +7,8 @@ import { type CheckResult } from "../src/rules/types";
 import { joinedProgramOutsideRoot } from "../src/rules/program-operands";
 import { performance } from "node:perf_hooks";
 import { hasLinearScaling } from "./helpers";
+import { mkdirSync, rmSync, symlinkSync } from "node:fs";
+import { join } from "node:path";
 
 const CWD = "/home/user/projects/demo";
 
@@ -2354,6 +2356,240 @@ case_(`cat > f.mjs <<-'EOF'
 fs.rmSync('/etc/x')
 EOF
 node f.mjs`, true, "an outside path in the tab-stripping heredoc stays blocked");
+const heredocWrittenProbe = (body: string, rest: string) => `cat > tmp/work/probe.mjs <<'EOF'\n${body}\nEOF\n${rest}`;
+const writtenScriptTo = (written: string, body: string, rest: string) => `cat > ${written} <<'EOF'\n${body}\nEOF\n${rest}`;
+for (const body of [
+	"import { launch } from '../../tools/play.mjs';",
+	"require('../../tools/play.mjs');",
+	"await import('../../tools/play.mjs');",
+	"export * from '../../tools/play.mjs';",
+	"import {\n  launch,\n} from '../../tools/play.mjs';",
+]) {
+	for (const run of ["node tmp/work/probe.mjs", "node tmp/work/probe.mjs 2>&1", "node tmp/work/probe.mjs > out.txt"]) {
+		case_(heredocWrittenProbe(body, run), false, `a relative module specifier resolves from the folder of the written script: ${body.split("\n")[0]} | ${run}`);
+	}
+}
+for (const body of [
+	"import { launch } from '../../../other/x.mjs';",
+	"require('../../../other/x.mjs');",
+	"await import('../../../other/x.mjs');",
+	"export * from '../../../other/x.mjs';",
+]) {
+	for (const run of ["node tmp/work/probe.mjs", "node tmp/work/probe.mjs 2>&1", "node tmp/work/probe.mjs > out.txt"]) {
+		case_(heredocWrittenProbe(body, run), true, `a relative module specifier that leaves the project stays blocked: ${body.split("\n")[0]} | ${run}`);
+	}
+}
+for (const run of ["node tmp/work/probe.mjs", "node tmp/work/probe.mjs 2>&1", "node tmp/work/probe.mjs > out.txt"]) {
+	case_(heredocWrittenProbe("import fs from 'fs';\nfs.readFileSync('../../tools/x')", run), true, `a path given to an fs function is still resolved from the working directory: ${run}`);
+	case_(heredocWrittenProbe("const note = \"import x from '../../../outside/a.mjs'\";", run), true, `a specifier written inside a string literal stays a checked literal: ${run}`);
+	case_(heredocWrittenProbe("myrequire('../../../outside/b.mjs');", run), true, `another function named like require keeps the present verdict: ${run}`);
+	case_(heredocWrittenProbe("obj.require('../../../outside/c.mjs');", run), true, `require as a property keeps the present verdict: ${run}`);
+	case_(heredocWrittenProbe("const s = '../../tools/play.mjs';\nrequire(s);", run), true, `a specifier built at runtime keeps the present verdict: ${run}`);
+}
+case_(heredocWrittenProbe("// import x from '../../../outside/d.mjs'\nconst a = 1;", "node tmp/work/probe.mjs"), true, "a specifier written inside a comment keeps the present verdict");
+case_(heredocWrittenProbe("import { x } from '../../.git/config.mjs';", "node tmp/work/probe.mjs"), false, "a specifier resolving inside the project is read like any project file");
+case_(heredocWrittenProbe("import { x } from '../../../.git/config.mjs';", "node tmp/work/probe.mjs"), true, "a specifier resolving into VCS metadata outside the project stays blocked");
+case_("cat > \"$F\" <<'EOF'\nimport { launch } from '../../tools/play.mjs';\nEOF\nnode \"$F\"", true, "a script written to a dynamic path keeps the present verdict");
+case_(`cat > ${CWD}/tmp/work/probe.mjs <<'EOF'\nimport { launch } from '../../tools/play.mjs';\nEOF\nnode tmp/work/probe.mjs`, false, "an absolute written path still matches the running script");
+case_(writtenScriptTo("tmp/work/probe.mjs", "import { launch } from '../../tools/play.mjs';", `node ${CWD}/tmp/work/probe.mjs`), false, "a written script run by its absolute path keeps the specifier resolution");
+case_(writtenScriptTo("./tmp/work/probe.mjs", "import { launch } from '../../tools/play.mjs';", "node ./tmp/work/probe.mjs"), false, "a dot-slash written path keeps the specifier resolution");
+case_(`tee tmp/work/probe.mjs <<'EOF'\nimport { launch } from '../../tools/play.mjs';\nEOF\nnode tmp/work/probe.mjs`, false, "a script written by tee keeps the specifier resolution");
+case_(`tee tmp/work/probe.mjs <<'EOF'\nrequire('../../../other/x.mjs');\nEOF\nnode tmp/work/probe.mjs`, true, "an outside specifier written by tee stays blocked");
+case_(`cat > tmp/work/probe.mjs <<EOF\nimport { launch } from '../../tools/play.mjs';\nEOF\nnode tmp/work/probe.mjs`, false, "an unquoted delimiter with a plain body keeps the specifier resolution");
+case_(writtenScriptTo("probe.mjs", "import { x } from '../outside.mjs';", "node probe.mjs"), true, "a specifier resolving above the working directory of a top-level script stays blocked");
+case_(heredocWrittenProbe("import { x } from './sib.mjs';\nimport helper from '../helpers/h.mjs';", "node tmp/work/probe.mjs"), false, "specifiers inside the project folder stay allowed");
+case_(`cat > tmp/work/probe.py <<'EOF'\nimport os\nos.system('rm -rf /etc')\nEOF\npython3 tmp/work/probe.py`, true, "a Python heredoc keeps the shell analysis");
+case_(`node --input-type=module <<'EOF'\nimport x from '../../../outside/s.mjs';\nconsole.log(x)\nEOF`, true, "a stdin program keeps resolving specifiers from the working directory");
+const requireBody = (head: string, specifier: string) => writtenScriptTo("tmp/work/probe.mjs", `${head}\nrequire('${specifier}');`, "node tmp/work/probe.mjs");
+for (const head of [
+	"const require = createRequire(path.resolve('package.json'));",
+	"const require = createRequire(base);",
+	"import module from 'node:module';\nconst require = module.createRequire(base);",
+	"import { createRequire as make } from 'node:module';\nconst require = make(base);",
+	"const load = (require) => {\n  return null;\n};",
+	"globalThis.require = makeRequire();",
+	"let require;\nrequire = makeRequire();",
+	"function require(p) {\n  return p;\n}",
+	"const require = createRequire(import.meta.url);\n{\nconst require = createRequire(base);",
+	"import { x as require } from './local.mjs';",
+	"class require {}",
+]) {
+	case_(requireBody(head, "../sibling/index.js"), true, `a require given its own meaning keeps the present rule: ${head.split("\n")[0]}`);
+}
+for (const head of [
+	"const require = createRequire(import.meta.url);",
+	"const require = createRequire( import.meta.url );",
+	"const require = createRequire(__filename);",
+	"const require = createRequire(__filename,);",
+	"const require = module.createRequire(import.meta.url);",
+]) {
+	case_(requireBody(head, "../tools/play.mjs"), false, `a require bound to the script itself keeps the specifier resolution: ${head}`);
+}
+case_(writtenScriptTo("tmp/work/probe.mjs", "const { a } = require('../tools/play.mjs');", "node tmp/work/probe.mjs"), false, "a plain global require call keeps the specifier resolution");
+case_(writtenScriptTo("tmp/work/probe.mjs", "const require = createRequire(path.resolve('package.json'));\nrequire('zod');", "node tmp/work/probe.mjs"), false, "a shadowed require with a bare specifier stays allowed");
+case_(writtenScriptTo("tmp/work/probe.mjs", "const require = createRequire(base);\nimport { x } from '../tools/play.mjs';", "node tmp/work/probe.mjs"), false, "a shadowed require does not affect import specifiers");
+case_(writtenScriptTo("tmp/work/probe.mjs", "this.#import('../../data.csv');", "node tmp/work/probe.mjs"), true, "a private method named like import keeps the present rule");
+for (const body of [
+	"import { db } from './db.mjs'\nconst here = import.meta.dirname\nawait db.import('../../data.csv')",
+	"export {}\nawait db.import('../../data.csv')",
+	"export default loader.require('../../data.csv');",
+	"export default db?.import('../../data.csv');",
+	"import.meta.require('../sibling/x')",
+	"export { a }\nthis.#import('../../data.csv')",
+	"export default { from: '../../data.csv' }",
+]) {
+	case_(writtenScriptTo("tmp/work/probe.mjs", body, "node tmp/work/probe.mjs"), true, `a method named like import or require keeps the present rule: ${body.split("\n").pop()}`);
+}
+const requireUse = (head: string, specifier: string) => writtenScriptTo("tmp/work/probe.mjs", `${head}\nrequire('${specifier}')`, "node tmp/work/probe.mjs");
+for (const head of [
+	"process.exitCode = 1",
+	"module.exports = { p }",
+	"this.count = 0",
+	"p.a.b = c",
+	"if (require.main === module) p.run()",
+	"console.log(require.resolve('zod'))",
+	"if (typeof require === 'undefined') p.run()",
+	"delete require.cache[k]",
+	"exports.a = require('../tools/play.mjs').a",
+	"import Module from 'node:module'\nconst require = Module.createRequire(import.meta.url)",
+	"const require = createRequire(import.meta.url), b = 1",
+]) {
+	case_(requireUse(head, "../tools/play.mjs"), false, `an everyday require use keeps the specifier resolution: ${head.split("\n")[0]}`);
+}
+case_(writtenScriptTo("tmp/work/probe.mjs", "module.exports = require('../tools/play.mjs')", "node tmp/work/probe.mjs"), false, "a require call as a module export value keeps the specifier resolution");
+for (const head of [
+	"const { a, require } = makeEnv(process.cwd())",
+	"const { rootRequire: require } = makeEnv()",
+	"const { require } = makeEnv()",
+	"function run({ require }) { require('../sibling/index.js') }",
+	"const f = ({ require, log }) => 1",
+	"const f = (a, require) => 1",
+	"function f(require: NodeRequire) {}",
+	"globalThis.require ??= createRequire(path.resolve('package.json'))",
+	"globalThis.require ||= make()",
+	"require ??= make()",
+	"Object.assign(globalThis, { require: make() })",
+	"const require = createRequire(import.meta.url)('./make.cjs')(process.cwd())",
+	"const require = createRequire(import.meta.url), b = 1\n{ let require = make() }",
+	"[require] = [make()]",
+	"for (const require of all) {}",
+	"try {} catch (require) {}",
+	"global.require = make()",
+	"import require from './make.mjs'",
+	"import * as require from './make.mjs'",
+	"async function require(p) {}",
+	"function* require(p) {}",
+	"const require: NodeRequire = createRequire(import.meta.url)",
+	"let require\nrequire = createRequire(import.meta.url)",
+	"register(require)",
+]) {
+	case_(requireUse(head, "../sibling/index.js"), true, `a require with a meaning of its own keeps the present rule: ${head.split("\n")[0]}`);
+}
+for (const body of [
+	"export {}\nrequire('../tools/play.mjs')",
+	"export {};\nrequire('../tools/play.mjs');",
+	"export {}\nimport('../tools/play.mjs')",
+	"export {}\nimport '../tools/play.mjs'",
+	"export { a }\nimport x from '../tools/play.mjs'",
+	"export { a as b, c }\nfrom '../tools/play.mjs'",
+	"export * from '../tools/play.mjs'",
+	"export default 1\nrequire('../tools/play.mjs')",
+	"export const a = 1\nrequire('../tools/play.mjs')",
+]) {
+	case_(writtenScriptTo("tmp/work/probe.mjs", body, "node tmp/work/probe.mjs"), false, `an export clause without a semicolon leaves the rest to the normal scan: ${body.split("\n")[0]}`);
+}
+for (const body of [
+	"export {}\nfs.readFileSync('../../data.csv')",
+	"export { a }\nconst from = '../../data.csv'",
+	"export {}\nfrom('../../data.csv')",
+]) {
+	case_(writtenScriptTo("tmp/work/probe.mjs", body, "node tmp/work/probe.mjs"), true, `a path after a finished export clause keeps the present rule: ${body.split("\n")[1]!.split("(")[0]}`);
+}
+for (const body of [
+	"const d = loader.caf\u00e9require('../../data.csv')",
+	"const d = loader.caf\u00e9import('../../data.csv')",
+	"const \u00e9import = (p) => p\n\u00e9import('../../tools/play.mjs')",
+	"const p = obj.\u00a0require('../../data.csv')",
+	"const p = db.\u00a0import('../../data.csv')",
+	"const p = obj.\frequire('../../tools/play.mjs')",
+	"const p = obj.\u2028require('../../data.csv')",
+	"const p = obj?.\u00a0require('../../data.csv')",
+	"const p = obj.\ufeffrequire('../../data.csv')",
+	"const p = obj.require\u00e9('../../data.csv')",
+]) {
+	case_(writtenScriptTo("tmp/work/probe.mjs", body, "node tmp/work/probe.mjs"), true, `a unicode identifier or white space keeps the present rule: ${body.split("(")[0]}`);
+}
+for (const body of [
+	"#!/usr/bin/env -S node --import '../../data.csv'\nconst x = 1",
+	"#!/usr/bin/env -S node --require '../../data.csv'\nconst x = 1",
+]) {
+	case_(writtenScriptTo("tmp/work/probe.mjs", body, "node tmp/work/probe.mjs"), true, `a path on the shebang line keeps the present rule: ${body.split(" ")[3]}`);
+}
+for (const body of [
+	"#!/usr/bin/env node\nrequire('../tools/play.mjs')",
+	"#!/usr/bin/env node\nimport x from '../tools/play.mjs'",
+	"#!/usr/bin/env -S node --import tsx\nrequire('../tools/play.mjs')",
+	"#!/usr/bin/env node # it's\nimport x from '../tools/play.mjs'",
+]) {
+	case_(writtenScriptTo("tmp/work/probe.mjs", body, "node tmp/work/probe.mjs"), false, `a shebang line without a path lets the scan continue: ${body.split("\n")[1]!.slice(0, 20)}`);
+}
+for (const lineEnd of ["\n", "\r", "\u2028", "\u2029", "\r\n"]) {
+	case_(writtenScriptTo("tmp/work/probe.mjs", `#!/usr/bin/env node${lineEnd}require('../tools/play.mjs')`, "node tmp/work/probe.mjs"), false, `a shebang line ends at any JavaScript line end: allowed, ${JSON.stringify(lineEnd)}`);
+	case_(writtenScriptTo("tmp/work/probe.mjs", `#!/usr/bin/env node${lineEnd}require('../../../other/x.mjs')`, "node tmp/work/probe.mjs"), true, `a shebang line ends at any JavaScript line end: blocked, ${JSON.stringify(lineEnd)}`);
+	case_(writtenScriptTo("tmp/work/probe.mjs", `#!/usr/bin/env node # don't${lineEnd}require('../tools/play.mjs')`, "node tmp/work/probe.mjs"), false, `an unreadable shebang line keeps the body scan: allowed, ${JSON.stringify(lineEnd)}`);
+	case_(writtenScriptTo("tmp/work/probe.mjs", `#!/usr/bin/env node # don't${lineEnd}require('../../../other/x.mjs')`, "node tmp/work/probe.mjs"), true, `an unreadable shebang line keeps the body scan: blocked, ${JSON.stringify(lineEnd)}`);
+	case_(writtenScriptTo("tmp/work/probe.mjs", `#!/usr/bin/env node${lineEnd}const re = /['"]/; require('../../../other/x.mjs')`, "node tmp/work/probe.mjs"), true, `a quote in the body after any shebang line end stays blocked, ${JSON.stringify(lineEnd)}`);
+	case_(writtenScriptTo("tmp/work/probe.mjs", `export { a } // c${lineEnd}require('../tools/play.mjs')`, "node tmp/work/probe.mjs"), false, `a comment ends at any JavaScript line end: allowed, ${JSON.stringify(lineEnd)}`);
+	case_(writtenScriptTo("tmp/work/probe.mjs", `export { a } // c${lineEnd}require('../../../other/x.mjs')`, "node tmp/work/probe.mjs"), true, `a comment ends at any JavaScript line end: blocked, ${JSON.stringify(lineEnd)}`);
+	case_(writtenScriptTo("tmp/work/probe.mjs", `globalThis.require // c${lineEnd} = createRequire(path.resolve('package.json'))\nrequire('../sibling/index.js')`, "node tmp/work/probe.mjs"), true, `a comment ends at any JavaScript line end for property assignments, ${JSON.stringify(lineEnd)}`);
+}
+case_(writtenScriptTo("tmp/work/probe.mjs", "\ufeff#!/usr/bin/env -S node --import '../../../other/x.mjs'\nconst x = 1", "node tmp/work/probe.mjs"), true, "a BOM before the shebang line keeps the path check on it");
+case_(writtenScriptTo("tmp/work/probe.mjs", "\ufeff#!/usr/bin/env node\nrequire('../tools/play.mjs')", "node tmp/work/probe.mjs"), false, "a BOM before the shebang line lets the body scan continue: allowed");
+case_(writtenScriptTo("tmp/work/probe.mjs", "\ufeff#!/usr/bin/env node\nrequire('../../../other/x.mjs')", "node tmp/work/probe.mjs"), true, "a BOM before the shebang line lets the body scan continue: blocked");
+for (const body of [
+	"const c = { ...require('../tools/play.mjs') };",
+	"const c = [...require('../tools/play.mjs')];",
+	"export default require('../tools/play.mjs');",
+	"export default await import('../tools/play.mjs');",
+]) {
+	case_(writtenScriptTo("tmp/work/probe.mjs", body, "node tmp/work/probe.mjs"), false, `a spread or default-export specifier resolves from the written folder: ${body.split("=").pop()!.trim()}`);
+}
+case_(writtenScriptTo("tmp/work/probe.mjs", "const p = i++ / 2;\nimport { launch } from '../../tools/play.mjs';", "node tmp/work/probe.mjs"), false, "a postfix increment before the import keeps the specifier resolution");
+case_(writtenScriptTo("tmp/work/probe.mjs", "const p = i-- / 2;\nimport { launch } from '../../tools/play.mjs';", "node tmp/work/probe.mjs"), false, "a postfix decrement before the import keeps the specifier resolution");
+case_(writtenScriptTo("tmp/work/probe.mjs", "const re = /re;\nrequire('../../../outside/u.mjs');", "node tmp/work/probe.mjs"), true, "an unreadable import shape keeps every literal checked");
+
+const linkBase = join(process.cwd(), ".tmp-workdir-guard-161");
+rmSync(linkBase, { recursive: true, force: true });
+const project = join(linkBase, "project");
+const outside = join(linkBase, "outside");
+mkdirSync(join(project, "real"), { recursive: true });
+mkdirSync(outside, { recursive: true });
+symlinkSync(outside, join(project, "link"), "dir");
+symlinkSync(join(outside, "x.mjs"), join(project, "dup.mjs"), "file");
+const runInProject = (command: string) => checkCommandWorkdir(command, project);
+let linkChecksPassed = 0;
+let linkChecksFailed = 0;
+const linkCase = (command: string, expectBlocked: boolean, note: string) => {
+	const blocked = runInProject(command).dangerous;
+	const ok = blocked === expectBlocked;
+	if (ok) linkChecksPassed++;
+	else linkChecksFailed++;
+	console.log(`${ok ? "PASS" : "FAIL"} ${note}`);
+	if (!ok) console.error(`  ${command}\n  expected blocked=${expectBlocked}, got blocked=${blocked}`);
+};
+linkCase("cat > real/p.mjs <<'EOF'\nimport { launch } from '../tools/play.mjs';\nEOF\nnode real/p.mjs", false, "a real folder below the working directory keeps the specifier resolution");
+linkCase("mkdir -p fresh; cat > fresh/p.mjs <<'EOF'\nimport { launch } from '../tools/play.mjs';\nEOF\nnode fresh/p.mjs", false, "a folder that does not exist yet is not a link");
+linkCase("cat > link/p.mjs <<'EOF'\nimport { x } from '../x.mjs';\nEOF\nnode link/p.mjs", true, "a script folder that is a symbolic link keeps the present verdict");
+linkCase("cat > link/p.mjs <<'EOF'\nimport { x } from '../../tools/play.mjs';\nEOF\nnode link/p.mjs", true, "a specifier through a linked folder resolving outside stays blocked");
+linkCase("cat > dup.mjs <<'EOF'\nimport { x } from '../../tools/play.mjs';\nEOF\nnode dup.mjs", true, "a written file that already is a symbolic link keeps the present verdict");
+linkCase("cat > plain.mjs <<'EOF'\nimport { x } from './tools/play.mjs';\nEOF\nnode plain.mjs", false, "a plain top-level written file keeps the specifier resolution");
+const mainVerdictForLinkSpecifier = checkPathInsideWorkdir("../x.mjs", project, project, "read").dangerous;
+if (mainVerdictForLinkSpecifier) linkChecksPassed++;
+else linkChecksFailed++;
+console.log(`${mainVerdictForLinkSpecifier ? "PASS" : "FAIL"} the linked-folder specifier resolves outside the working directory under the present rule`);
+rmSync(linkBase, { recursive: true, force: true });
+passed += linkChecksPassed;
+failed += linkChecksFailed;
 for (const execute of ["bash f.sh", "./f.sh", "node f.sh", "bash < f.sh"]) {
 	case_(`cat > f.mjs <<'EOF'
 const a = 7 / 2;

@@ -901,11 +901,438 @@ export function joinedProgramOutsideRoot(program: string, language: "js" | "pyth
 
 const URL_WITH_OUTSIDE_PATH = /^(?=[\s\S]*:\/\/)[\s\S]*(?:^|\s)(?:\/|~|\.\.(?:\/|\s|$))/;
 
-export function simpleProgramLiterals(program: string, language: "js" | "python"): string[] | null {
+interface ModuleSpecifierToken {
+	value: string;
+	start: number;
+	end: number;
+	kind: "require" | "import";
+}
+
+interface SpecifierScan {
+	tokens: ModuleSpecifierToken[];
+	shadowed: boolean;
+}
+
+const DECLARING_REQUIRE: ReadonlySet<string> = new Set(["const", "let", "var", "function", "class"]);
+
+export interface ProgramLiterals {
+	literals: string[];
+	specifiers: string[];
+}
+
+const JS_WORD_CHARACTER = /[$_\p{ID_Continue}\u200C\u200D]/u;
+const JS_WHITE_SPACE = /\s/;
+
+function wordStarts(program: string, index: number): boolean {
+	const point = program.codePointAt(index)!;
+	return JS_WORD_CHARACTER.test(String.fromCodePoint(point));
+}
+
+function identifierEnd(program: string, index: number): number {
+	let end = index;
+	let i = index;
+	while (i < program.length) {
+		const point = program.codePointAt(i)!;
+		if (!JS_WORD_CHARACTER.test(String.fromCodePoint(point))) break;
+		i += point > 0xffff ? 2 : 1;
+		end = i;
+	}
+	return end;
+}
+
+const NON_EXPRESSION_ENDING_WORDS: ReadonlySet<string> = new Set([
+	"return", "typeof", "new", "delete", "void", "throw", "do", "else", "case", "yield",
+]);
+
+function lineEndIndex(program: string, index: number): number {
+	for (let i = index; i < program.length; i++) {
+		const code = program.charCodeAt(i);
+		if (code === 10 || code === 13 || code === 8232 || code === 8233) return i;
+	}
+	return program.length;
+}
+
+function skipSpacesAndComments(program: string, index: number): number | null {
+	let i = index;
+	while (i < program.length) {
+		const character = program[i]!;
+		if (JS_WHITE_SPACE.test(character)) {
+			i++;
+			continue;
+		}
+		if (character === "/" && program[i + 1] === "/") {
+			const end = lineEndIndex(program, i);
+			i = end < program.length ? end + 1 : program.length;
+			continue;
+		}
+		if (character === "/" && program[i + 1] === "*") {
+			const end = program.indexOf("*/", i + 2);
+			if (end < 0) return null;
+			i = end + 2;
+			continue;
+		}
+		return i;
+	}
+	return i;
+}
+
+function quotedStringEnd(program: string, index: number): number | null {
+	const quote = program[index]!;
+	let i = index + 1;
+	while (i < program.length) {
+		const character = program[i]!;
+		if (character === "\\") {
+			i += 2;
+			continue;
+		}
+		if (character === quote) return i + 1;
+		if (character === "\n") return null;
+		i++;
+	}
+	return null;
+}
+
+function plainQuotedValue(program: string, index: number): { value: string; end: number } | null {
+	const quote = program[index];
+	if (quote !== "'" && quote !== '"') return null;
+	const end = quotedStringEnd(program, index);
+	if (end === null) return null;
+	const raw = program.slice(index + 1, end - 1);
+	if (raw.includes("\\")) return null;
+	return { value: raw, end };
+}
+
+function regexEnd(program: string, index: number): number | null {
+	let inClass = false;
+	let i = index + 1;
+	while (i < program.length) {
+		const character = program[i]!;
+		if (character === "\\") {
+			i += 2;
+			continue;
+		}
+		if (character === "\n") return null;
+		if (inClass) {
+			if (character === "]") inClass = false;
+		} else if (character === "[") {
+			inClass = true;
+		} else if (character === "/") {
+			i = identifierEnd(program, i + 1);
+			return i;
+		}
+		i++;
+	}
+	return null;
+}
+
+function recordIfRelative(value: string, start: number, end: number, scan: SpecifierScan, kind: "require" | "import"): void {
+	if (value.startsWith("./") || value.startsWith("../")) scan.tokens.push({ value, start, end, kind });
+}
+
+function specifierArgument(program: string, start: number, scan: SpecifierScan, kind: "require" | "import"): number | null {
+	const at = skipSpacesAndComments(program, start);
+	if (at === null) return null;
+	const quote = program[at];
+	if (quote !== "'" && quote !== '"') return at;
+	const value = plainQuotedValue(program, at);
+	if (value === null) return null;
+	const after = skipSpacesAndComments(program, value.end);
+	if (after === null) return null;
+	const closing = program[after];
+	if (closing !== "," && closing !== ")") return value.end;
+	recordIfRelative(value.value, at, value.end, scan, kind);
+	return value.end;
+}
+
+function templateEnd(program: string, index: number, scan: SpecifierScan): number | null {
+	let i = index + 1;
+	while (i < program.length) {
+		const character = program[i]!;
+		if (character === "\\") {
+			i += 2;
+			continue;
+		}
+		if (character === "`") return i + 1;
+		if (character === "$" && program[i + 1] === "{") {
+			const end = scanCodeAt(program, i + 2, "}", scan);
+			if (end === null) return null;
+			i = end + 1;
+			continue;
+		}
+		i++;
+	}
+	return null;
+}
+
+function fromScan(program: string, start: number, scan: SpecifierScan): number | null {
+	let i = start;
+	let closed = false;
+	while (i < program.length) {
+		const character = program[i]!;
+		if (JS_WHITE_SPACE.test(character)) {
+			i++;
+			continue;
+		}
+		if (character === "/" && (program[i + 1] === "/" || program[i + 1] === "*")) {
+			const skipped = skipSpacesAndComments(program, i);
+			if (skipped === null) return null;
+			i = skipped;
+			continue;
+		}
+		if (character === "'" || character === '"') {
+			const end = quotedStringEnd(program, i);
+			if (end === null) return null;
+			i = end;
+			continue;
+		}
+		if (wordStarts(program, i)) {
+			const j = identifierEnd(program, i);
+			const word = program.slice(i, j);
+			if (closed && word !== "from") return i;
+			if (word === "require") scan.shadowed = true;
+			if (word === "from") {
+				const quoteAt = skipSpacesAndComments(program, j);
+				if (quoteAt === null) return null;
+				const quote = program[quoteAt];
+				if (quote === "'" || quote === '"') {
+					const value = plainQuotedValue(program, quoteAt);
+					if (value === null) return null;
+					recordIfRelative(value.value, quoteAt, value.end, scan, "import");
+					return value.end;
+				}
+				return i;
+			}
+			if (word === "default" || word === "await") return i;
+			i = j;
+			continue;
+		}
+		if (character === "}") {
+			closed = true;
+			i++;
+			continue;
+		}
+		if (character !== "{" && character !== "," && character !== "*") return i;
+		i++;
+	}
+	return program.length;
+}
+
+function createRequireScriptBaseFollows(program: string, index: number): boolean {
+	let i = skipSpacesAndComments(program, index);
+	if (i === null) return false;
+	if (program.startsWith("module", i) || program.startsWith("Module", i)) {
+		i = skipSpacesAndComments(program, i + 6);
+		if (i === null || program[i] !== ".") return false;
+		i = skipSpacesAndComments(program, i + 1);
+	}
+	if (i === null || !program.startsWith("createRequire", i)) return false;
+	i = skipSpacesAndComments(program, i + "createRequire".length);
+	if (i === null || program[i] !== "(") return false;
+	i = skipSpacesAndComments(program, i + 1);
+	if (i === null) return false;
+	if (program.startsWith("__filename", i)) {
+		i += "__filename".length;
+	} else if (program.startsWith("import", i)) {
+		i = skipSpacesAndComments(program, i + "import".length);
+		if (i === null || program[i] !== ".") return false;
+		i = skipSpacesAndComments(program, i + 1);
+		if (i === null || !program.startsWith("meta", i)) return false;
+		i = skipSpacesAndComments(program, i + "meta".length);
+		if (i === null || program[i] !== ".") return false;
+		i = skipSpacesAndComments(program, i + 1);
+		if (i === null || !program.startsWith("url", i)) return false;
+		i += "url".length;
+	} else {
+		return false;
+	}
+	i = skipSpacesAndComments(program, i);
+	if (i === null) return false;
+	if (program[i] === ",") i = skipSpacesAndComments(program, i + 1);
+	if (i === null || program[i] !== ")") return false;
+	i = skipSpacesAndComments(program, i + 1);
+	if (i === null) return true;
+	return program[i] !== "(" && program[i] !== ".";
+}
+
+function propertyAssignmentFollows(program: string, index: number): boolean {
+	const at = skipSpacesAndComments(program, index);
+	if (at === null) return false;
+	const character = program[at]!;
+	if (character === "=" && program[at + 1] !== "=" && program[at + 1] !== ">") return true;
+	return (character === "?" || character === "|" || character === "&" || character === "+" || character === "-" || character === "*" || character === "/" || character === "^")
+		&& (program[at + 1] === character || program[at + 1] === "=");
+}
+
+function scanWord(
+	program: string,
+	word: string,
+	end: number,
+	previous: string,
+	lastWord: string,
+	scan: SpecifierScan,
+): number | null {
+	if (previous === "." || previous === "#") {
+		if (word === "require" && propertyAssignmentFollows(program, end)) scan.shadowed = true;
+		return end;
+	}
+	if (word === "require") {
+		const open = skipSpacesAndComments(program, end);
+		if (open === null) return null;
+		const character = program[open]!;
+		if (DECLARING_REQUIRE.has(lastWord)) {
+			if (character === "=" && program[open + 1] !== "=" && program[open + 1] !== ">" && createRequireScriptBaseFollows(program, open + 1)) return end;
+			scan.shadowed = true;
+			return end;
+		}
+		if (lastWord === "typeof") return end;
+		if (character === "(") return specifierArgument(program, open + 1, scan, "require");
+		if (character === "." || (character === "?" && program[open + 1] === ".")) return end;
+		if (character === "=" && program[open + 1] === "=") return end;
+		scan.shadowed = true;
+		return end;
+	}
+	if (word === "import") {
+		const open = skipSpacesAndComments(program, end);
+		if (open === null) return null;
+		const character = program[open];
+		if (character === "(") return specifierArgument(program, open + 1, scan, "import");
+		if (character === "'" || character === '"') {
+			const value = plainQuotedValue(program, open);
+			if (value === null) return null;
+			recordIfRelative(value.value, open, value.end, scan, "import");
+			return value.end;
+		}
+		return fromScan(program, open, scan);
+	}
+	if (word === "export") {
+		const open = skipSpacesAndComments(program, end);
+		if (open === null) return null;
+		return fromScan(program, open, scan);
+	}
+	return end;
+}
+
+function scanCodeAt(program: string, start: number, stop: string | null, scan: SpecifierScan): number | null {
+	let i = start;
+	let expressionEnds = false;
+	let previous = "";
+	let lastWord = "";
+	let braceDepth = 0;
+	while (i < program.length) {
+		const character = program[i]!;
+		if (stop !== null && character === stop && braceDepth === 0) return i;
+		if (JS_WHITE_SPACE.test(character)) {
+			i++;
+			continue;
+		}
+		if (character === "\\") {
+			i += 2;
+			expressionEnds = false;
+			continue;
+		}
+		if (character === "/" && program[i + 1] === "/") {
+			const end = lineEndIndex(program, i);
+			if (end >= program.length) return program.length;
+			i = end + 1;
+			continue;
+		}
+		if (character === "/" && program[i + 1] === "*") {
+			const end = program.indexOf("*/", i + 2);
+			if (end < 0) return null;
+			i = end + 2;
+			continue;
+		}
+		if (character === "'" || character === '"') {
+			const end = quotedStringEnd(program, i);
+			if (end === null) return null;
+			i = end;
+			expressionEnds = true;
+			previous = character;
+			continue;
+		}
+		if (character === "`") {
+			const end = templateEnd(program, i, scan);
+			if (end === null) return null;
+			i = end;
+			expressionEnds = true;
+			previous = character;
+			continue;
+		}
+		if (character === "/") {
+			if (expressionEnds) {
+				i++;
+				expressionEnds = false;
+				previous = character;
+				continue;
+			}
+			const end = regexEnd(program, i);
+			if (end === null) return null;
+			i = end;
+			expressionEnds = true;
+			previous = character;
+			continue;
+		}
+		if (wordStarts(program, i)) {
+			const j = identifierEnd(program, i);
+			const word = program.slice(i, j);
+			const after = scanWord(program, word, j, previous, lastWord, scan);
+			if (after === null) return null;
+			i = after;
+			expressionEnds = !NON_EXPRESSION_ENDING_WORDS.has(word);
+			previous = program[j - 1]!;
+			lastWord = word;
+			continue;
+		}
+		if (character === "." && program.startsWith("...", i)) {
+			i += 3;
+			expressionEnds = false;
+			previous = "";
+			continue;
+		}
+		if ((character === "+" || character === "-") && expressionEnds && program[i + 1] === character) {
+			i += 2;
+			previous = character;
+			continue;
+		}
+		if (character === "{" && stop !== null) braceDepth++;
+		if (character === "}" && stop !== null && braceDepth > 0) braceDepth--;
+		i++;
+		expressionEnds = character === ")" || character === "]";
+		previous = character;
+	}
+	return program.length;
+}
+
+function relativeModuleSpecifiers(program: string): ModuleSpecifierToken[] | null {
+	const scan: SpecifierScan = { tokens: [], shadowed: false };
+	if (scanCodeAt(program, 0, null, scan) === null) return null;
+	return scan.shadowed ? scan.tokens.filter((token) => token.kind === "import") : scan.tokens;
+}
+
+export function simpleProgramLiterals(program: string, language: "js" | "python"): ProgramLiterals | null {
 	if (SHELL_ANALYSIS_TRIGGERS.some((trigger) => trigger.test(program))) return null;
 	if (language === "js" && (JS_COMMENT_QUOTE.test(program) || JS_NESTED_TEMPLATE.test(program))) return null;
-	const literals = extractProgramLiterals(program, language);
-	if (literals?.some((literal) => URL_WITH_OUTSIDE_PATH.test(literal))) return null;
-	const changesDirectory = literals?.some((literal) => literal.split("\n").some((line) => RUNS_CD.test(line.trim())));
-	return changesDirectory ? null : literals;
+	const shebangLiterals: string[] = [];
+	if (language === "js" && (program.startsWith("#!") || program.startsWith("\ufeff#!"))) {
+		const lineEnd = lineEndIndex(program, program.startsWith("#!") ? 2 : 3);
+		const firstLine = program.slice(0, lineEnd);
+		const found = extractProgramLiterals(firstLine, "js");
+		if (found !== null) shebangLiterals.push(...found);
+		program = lineEnd < program.length ? program.slice(lineEnd + 1) : "";
+	}
+	const specifierTokens = language === "js" ? relativeModuleSpecifiers(program) : [];
+	let masked = program;
+	const specifiers: string[] = [];
+	if (specifierTokens !== null) {
+		for (const token of [...specifierTokens].reverse()) {
+			masked = masked.slice(0, token.start) + " ".repeat(token.end - token.start) + masked.slice(token.end);
+		}
+		for (const token of specifierTokens) specifiers.push(token.value);
+	}
+	const literals = extractProgramLiterals(masked, language);
+	if (literals === null) return null;
+	if (literals.some((literal) => URL_WITH_OUTSIDE_PATH.test(literal))) return null;
+	const changesDirectory = literals.some((literal) => literal.split("\n").some((line) => RUNS_CD.test(line.trim())));
+	if (changesDirectory) return null;
+	return { literals: [...shebangLiterals, ...literals], specifiers };
 }
