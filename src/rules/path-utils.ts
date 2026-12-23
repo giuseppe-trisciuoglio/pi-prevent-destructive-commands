@@ -229,9 +229,17 @@ export function isRepositoryRoot(resolved: string): boolean {
 const MAX_GLOB_DIRECTORIES = 4096;
 const MAX_GLOB_ENTRIES = 100_000;
 
-interface GlobBudget {
+export interface GlobBudget {
 	directories: number;
 	entries: number;
+}
+
+export function createGlobBudget(): GlobBudget {
+	return { directories: MAX_GLOB_DIRECTORIES, entries: MAX_GLOB_ENTRIES };
+}
+
+export function isGlobBudgetExhausted(budget: GlobBudget): boolean {
+	return budget.directories <= 0 || budget.entries <= 0;
 }
 
 function isDirectoryEntry(path: string, followSymlink: boolean): boolean {
@@ -264,6 +272,7 @@ function* matchingDirectories(
 			const entry = directory.readSync();
 			if (entry === null) return;
 			budget.entries--;
+			yield "tick";
 			if (!globSegmentMatchesEntry(segment, entry.name)) continue;
 			const path = join(base, entry.name);
 			if (entry.isDirectory() || (followSymlinks && entry.isSymbolicLink() && isDirectoryEntry(path, true))) yield path;
@@ -273,34 +282,59 @@ function* matchingDirectories(
 	}
 }
 
-export function findGlobDirectory(
+function* walkGlobDirectory(
+	base: string,
+	segments: readonly string[],
+	depth: number,
+	trailingSlash: boolean,
+	canContain: (directory: string) => boolean,
+	matches: (directory: string) => boolean,
+	budget: GlobBudget,
+): Generator<string> {
+	const last = depth === segments.length - 1;
+	for (const path of matchingDirectories(base, segments[depth]!, !last || trailingSlash, budget)) {
+		if (path === "tick") {
+			yield "tick";
+			continue;
+		}
+		if (!canContain(path)) continue;
+		if (budget.directories <= 0) return;
+		budget.directories--;
+		if (last) {
+			if (matches(path)) {
+				yield path;
+				return;
+			}
+			yield "tick";
+			continue;
+		}
+		yield* walkGlobDirectory(path, segments, depth + 1, trailingSlash, canContain, matches, budget);
+		if (budget.directories <= 0 || budget.entries <= 0) return;
+	}
+}
+
+export function globWalk(
 	p: string,
 	resolveCwd: string,
 	canContain: (directory: string) => boolean,
 	matches: (directory: string) => boolean,
-): string | null {
-	const { prefix, rest } = splitGlobPattern(expandTilde(p));
-	const resolvedPrefix = resolvePath(prefix, resolveCwd);
-	if (resolvedPrefix === null || !canContain(resolvedPrefix)) return null;
-	const segments = rest.split("/").filter((segment) => segment !== "" && segment !== ".");
-	const trailingSlash = rest.endsWith("/");
-	const budget: GlobBudget = { directories: MAX_GLOB_DIRECTORIES, entries: MAX_GLOB_ENTRIES };
-	const visit = (base: string, depth: number): string | null => {
-		const last = depth === segments.length - 1;
-		for (const path of matchingDirectories(base, segments[depth]!, !last || trailingSlash, budget)) {
-			if (!canContain(path)) continue;
-			if (budget.directories <= 0) return null;
-			budget.directories--;
-			if (last) {
-				if (matches(path)) return path;
-				continue;
-			}
-			const found = visit(path, depth + 1);
-			if (found !== null) return found;
+	budget: GlobBudget,
+): Generator<string> {
+	return (function* (): Generator<string> {
+		const { prefix, rest } = splitGlobPattern(expandTilde(p));
+		const resolvedPrefix = resolvePath(prefix, resolveCwd);
+		if (resolvedPrefix === null || !canContain(resolvedPrefix)) {
+			yield "tick";
+			return;
 		}
-		return null;
-	};
-	return segments.length === 0 ? null : visit(resolvedPrefix, 0);
+		const segments = rest.split("/").filter((segment) => segment !== "" && segment !== ".");
+		if (segments.length === 0) {
+			if (matches(resolvedPrefix)) yield resolvedPrefix;
+			yield "tick";
+			return;
+		}
+		yield* walkGlobDirectory(resolvedPrefix, segments, 0, rest.endsWith("/"), canContain, matches, budget);
+	})();
 }
 
 function checkGlobBoundary(
