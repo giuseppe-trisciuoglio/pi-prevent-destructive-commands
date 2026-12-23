@@ -190,6 +190,7 @@ function subcommandArguments(tokens: string[], subIndex: number): SubcommandArgu
 		const hasNewline = own.some((token) => token.includes("\n"));
 		return own.filter((token, k) => {
 			if (token === "") return false;
+			if (token.startsWith("\n") || token.startsWith("\r\n")) return false;
 			if (token === "." && !hasNewline && isGluedToPrevious(tokens, subIndex + 1 + k)) return false;
 			return true;
 		});

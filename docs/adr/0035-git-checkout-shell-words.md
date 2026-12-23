@@ -22,7 +22,8 @@ longer carry that information.
 `src/rules/shell-words.ts` scans the command line and gives every character its
 shell word, if any, and its simple command. It follows quotes, `$'...'`,
 backslashes, backticks, `${...}`, `$(...)`, process substitutions, comments,
-redirects and separators.
+redirects and separators. The scan remembers the last text and its result, so
+a long command line with many git commands is scanned once.
 
 The tokenizer keeps its token list and additionally records the source text and
 the start position of each token (`tokenSource`). Only the git guard reads it,
@@ -34,7 +35,10 @@ an empty word or quote remnant after `--` does not count either.
 `--pathspec-from-file` is checked on the shell words and on the leading tokens
 of the words, so a quoted option is still seen. Other git subcommands use the
 same words for restore, prune and branch options; when the words are not
-available, the tokens decide.
+available, the tokens decide. A trailing `--` under `xargs` or `parallel` is
+blocked only when the git command is the command that delegation runs, up to
+the first separator, newline or closing parenthesis; `xargs -I` and `xargs -J`
+replace the placeholder instead of appending paths and stay allowed.
 
 `CommentScanner` in `src/comments.ts` follows the same syntax but reports
 comment and quote spans, not words, and stays unchanged. So do the other guards.
@@ -52,10 +56,13 @@ does not count. A `.` token at the start of a shell word still blocks
   (`git checkout v"$MAJOR"."$MINOR"` is allowed).
 - A path after a redirect or after `$(...)` is counted
   (`git checkout HEAD 2>/dev/null a.ts` is blocked).
-- `git checkout --` with a trailing `--` is blocked when delegated by `xargs`
-  or `parallel`, because the paths come from standard input.
+- `git checkout --` with a trailing `--` is blocked when the git command is
+the one delegated by `xargs` or `parallel`, because the paths come from
+standard input; later commands in the same chain and `xargs -I` / `-J`
+replacement forms stay allowed.
 - A comment after `--` and an empty word after `--` no longer block
-  (`git checkout main -- # it's a note`, `git checkout -- ""`).
+  (`git checkout main -- # it's a note`, `git checkout -- ""`), also when
+another line follows the comment.
 - The shell syntax is now scanned in one more place, which has to stay in line
   with the tokenizer and `CommentScanner`.
 
@@ -68,7 +75,11 @@ does not count. A `.` token at the start of a shell word still blocks
   (ADR 0033). A final word made only of quote characters and backslashes is
   therefore not counted, so `git checkout main '`'` stays allowed. After `--`
   an empty word and an empty backtick pair are left out, so a comment with
-  quotes after `--` no longer blocks.
+  quotes after `--` no longer blocks, also when followed by another line.
+- Artificial forms still allowed although main blocks them: `git checkout
+  ${DIR:-"."}`, `git checkout "$(echo ".")"`, `git checkout $'.'`,
+  `git restore --pathspec-from-file --source -W --st`, and
+  `git prune --expire 2>/dev/null -n`.
 - Where the `git` word itself sits inside a substitution, the rule applies only
   to the separate analysis of that substitution (ADR 0032).
 
