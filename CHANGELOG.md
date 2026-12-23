@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The package contents test now reads the output of both npm 11 and npm 12: `npm pack --json` returns an array in npm 11 and an object keyed by package name in npm 12. The test still fails when a file outside the allowed list enters the package. See issue #140.
 - Cloud guard: second-level destructive verbs are now blocked: `pulumi stack rm`, `terraform`/`tofu` `state rm` and `workspace delete`, `fly`/`flyctl` `machine destroy` and `volumes destroy`, and any `az ... purge` (matched like `az ... delete`). Global options before or between the stages do not hide them (`pulumi --cwd infra stack rm prod`, `terraform -chdir=infra state rm x`, `fly --app my-app machine destroy abc`); the block reason names the matched path. Read-only verbs of the same groups (`pulumi stack ls`/`select`, `terraform state list`/`show`, `terraform workspace list`/`select`, `fly machine list`, `fly volumes list`, `az keyvault list`/`show`) stay allowed, as does `terraform plan -destroy`. See issue #103 and `docs/adr/0021-cloud-iac-guards.md`.
 
 - An apostrophe inside nested quotes no longer hides the commands that follow: `echo "$(echo "it's")"; git reset --hard`, `msg="$(printf "it's %s" 5)"; docker compose down -v`, `x="${y:-"it's"}"; git reset --hard`, ``echo "`echo "it's"`"; git reset --hard`` and `gh pr comment 5 --body $'It doesn\'t work' && git reset --hard`
