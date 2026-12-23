@@ -1892,6 +1892,11 @@ case_('PGPASSWORD=x psql -c "/* x */ SELECT 1"', false, "SQL block comment after
 case_("bash -c 'psql -c \"/* x */ SELECT 1\"'", false, "SQL block comment in a nested shell is not a glob");
 case_('psql -c "COPY t FROM \'/etc/passwd\'"', true, "absolute path in SQL stays blocked");
 case_('psql -c "/* c */ COPY t TO \'/etc/x\'"', true, "absolute path after a block comment stays blocked");
+case_('psql -c "COPY t FROM/* c */\'/etc/passwd\'"', true, "quoted absolute path glued to a block comment stays blocked");
+case_('mysql -e "SELECT 1 INTO OUTFILE/* c */\'/etc/x\'"', true, "MySQL quoted absolute path glued to a block comment stays blocked");
+case_('sqlite3 app.db "SELECT/* c */\'/etc/passwd\'"', true, "sqlite3 quoted absolute path glued to a block comment stays blocked");
+case_(`psql -c "SELECT/* c */'${CWD}/data.sql'"`, false, "quoted inside path glued to a block comment stays allowed");
+case_('psql -c "SELECT/* c */\'/tmp/data.sql\'"', false, "quoted temp path glued to a block comment stays allowed");
 case_('sqlite3 app.db ".read /etc/x.sql"', true, "sqlite3 include path stays blocked");
 case_('mysql -e "/*! SELECT 1 INTO OUTFILE \'/etc/x\' */"', true, "MySQL conditional comment content stays visible");
 case_('mysql -e "/*!50000 SELECT 1 INTO OUTFILE \'/etc/x\' */"', true, "versioned MySQL conditional comment content stays visible");
