@@ -327,6 +327,20 @@ EOF`,
 		note: `a data filter after the pipe keeps the literal scan: ${filter}`,
 	})),
 	{
+		command: `python3 <<'EOF' | python3 -m json.tool --sort-keys
+print(1 / 2)
+EOF`,
+		expectBlocked: false,
+		note: "json.tool with its own options keeps the literal scan",
+	},
+	{
+		command: `python3 <<'EOF' | python3 -B -m json.tool
+print(1 / 2)
+EOF`,
+		expectBlocked: false,
+		note: "an interpreter option before the json.tool module keeps the literal scan",
+	},
+	{
 		command: `node <<'EOF' | sed -n 1,5p
 10 / 4
 EOF`,
@@ -374,6 +388,146 @@ rm -rf /etc
 EOF`,
 		expectBlocked: true,
 		note: "a sed script that writes a file keeps the shell verdict",
+	},
+	{
+		command: `python3 <<'EOF' | sed 's/a/b/e'
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "the s///e flag keeps the shell verdict",
+	},
+	{
+		command: `python3 <<'EOF' | awk '{system($0)}'
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "an awk program that runs commands keeps the shell verdict",
+	},
+	{
+		command: `python3 <<'EOF' | awk '{print | "sh"}'
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "an awk program that pipes into a shell keeps the shell verdict",
+	},
+	{
+		command: `python3 <<'EOF' | awk '{print $0 | "bash"}'
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "an awk program that pipes a line into bash keeps the shell verdict",
+	},
+	{
+		command: `python3 <<'EOF' | awk '{while (getline) print}'
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "an awk program with getline keeps the shell verdict",
+	},
+	{
+		command: `python3 <<'EOF' | awk '{print > "r.sh"}'
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "an awk program with output redirection keeps the shell verdict",
+	},
+	{
+		command: `python3 <<'EOF' | awk 'BEGIN {@x = 1; print}'
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "an awk program with an @ directive keeps the shell verdict",
+	},
+	{
+		command: `python3 <<'EOF' | python3 -c 'exec(input())'
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "an interpreter with inline code that reads the pipe keeps the shell verdict",
+	},
+	{
+		command: `python3 <<'EOF' | python3 -c 'import os,sys; os.system(sys.stdin.read())'
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "an interpreter with inline code that runs the pipe keeps the shell verdict",
+	},
+	{
+		command: `node <<'EOF' | node -e 'eval(require("fs").readFileSync(0, "utf8"))'
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "node -e reading the pipe keeps the shell verdict",
+	},
+	{
+		command: `python3 <<'EOF' | python3 run.py
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "an interpreter script operand keeps the shell verdict",
+	},
+	{
+		command: `node <<'EOF' | node run.js
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "a node script operand keeps the shell verdict",
+	},
+	{
+		command: `python3 <<'EOF' | python3 -m code
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "an unknown module keeps the shell verdict",
+	},
+	{
+		command: `python3 <<'EOF' | python3 -m pdb
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "a module that reads its input as commands keeps the shell verdict",
+	},
+	{
+		command: `python3 <<'EOF' | python3 -i x.py
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "an interactive interpreter keeps the shell verdict",
+	},
+	{
+		command: `python3 <<'EOF' | python3 /dev/stdin
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "a script operand from stdin keeps the shell verdict",
+	},
+	{
+		command: `node <<'EOF' | node /dev/stdin
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "a node script operand from stdin keeps the shell verdict",
+	},
+	{
+		command: `python3 <<'EOF' | python3 -m timeit
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "another module keeps the shell verdict",
+	},
+	{
+		command: `python3 <<'EOF' | python3 -m json.tool --bogus
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "an unknown json.tool option keeps the shell verdict",
+	},
+	{
+		command: `python3 <<'EOF' | python3 -m json.tool f.json
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "a json.tool file operand keeps the shell verdict",
 	},
 	{
 		command: `tee r.sh <<'EOF' | python3

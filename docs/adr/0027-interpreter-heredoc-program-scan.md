@@ -48,19 +48,29 @@ A body is simple when all of these hold:
   captured. An unrelated executor (`python3 - <<EOF && sed -n 1p a.txt`) does
   not disable it.
 - A command in the same pipeline after the interpreter that cannot run its
-  stdin as code does not disable the scan (#147): an interpreter whose program
-  comes from its arguments (`python3 -m json.tool`, `node script.js`; an
-  unknown option that could take a value keeps the previous verdict), a `sed`
-  whose statically known script parses and touches no file (`sed -n 1,5p`,
-  `sed 's/1/2/'`; `-f` and a script with `w`, `r` or a write target keep the
-  previous verdict), an `awk` with an inline program (the operand tables of
-  `src/rules/program-operands.ts`; `-f prog.awk` keeps the previous verdict),
-  and `jq`, whose filter is read as the first static positional operand or,
-  when the filter cannot be told statically, whenever none of its operands
-  names an executor command. A shell, an interpreter reading the pipe as a
-  program (`python3`, `python3 -`, `node -`), `xargs` and `tee` followed by an
-  execution keep the previous verdict, as do `sed`, `awk` or `jq` stages whose
-  other operands name an executor (`jq --args .`, `sed 's/1/2/' bash`).
+  stdin as code does not disable the scan (#147):
+  `python3 -m json.tool` with its own options (`--sort-keys`, `--compact`,
+  `--json-lines`, `--no-ensure-ascii`, `--no-infer-ascii`, `--tab`, `--indent`;
+  interpreter flags such as `-B` and `-u`, attached `-mjson.tool`), and no
+  other interpreter form: any other `-m` module (`python3 -m pdb`,
+  `python3 -m timeit`), `-c` (`python3 -c 'exec(input())'`), `node -e`, a
+  script operand (`python3 run.py`, `node run.js`, `python3 /dev/stdin`) and
+  `-i` keep the previous verdict, because a program in the arguments does not
+  mean the input is not run. A `sed` filter keeps the scan when its statically
+  known script parses and touches no file (`sed -n 1,5p`, `sed 's/1/2/'`); the
+  `e` command, the `s///e` flag, `-f` and a script with `w`, `r` or a write
+  target keep the previous verdict. An `awk` filter keeps the scan only with a
+  static inline program that has no `system`, no `getline`, no pipes, no
+  output redirections and no `@` directives (a `>` is read as a redirection
+  without parsing, so comparisons keep the previous verdict too;
+  `awk '{system($0)}'`,
+  `awk '{print | "sh"}'`, `awk '{while (getline) print}'` and `awk -f
+  prog.awk` keep the previous verdict). `jq` keeps the scan with its filter
+  operand, or when the filter cannot be told statically, whenever none of its
+  operands names an executor command. A shell, an interpreter reading the pipe
+  as a program (`python3`, `python3 -`, `node -`), `xargs` and `tee` followed
+  by an execution keep the previous verdict, as do `sed`, `awk` or `jq` stages
+  whose other operands name an executor (`jq --args .`, `sed 's/1/2/' bash`).
 - No later shell, interpreter or path command names a file that the program
   text mentions (`bash r.sh`, `./r.sh`, `source r.sh`, `bash < r.sh`), and no
   later shell runs a variable or glob path.
@@ -201,8 +211,12 @@ followed by Node on a newline, `&&` or `;`, harmless executor arguments,
 unrelated shell scripts, matching interpreter literal scans, normalised and
 input-redirect script paths, repeated file mentions, control flow, grouping and
 pipelines. They cover the data filters after the pipe (#147): the three
-pipelines of the issue through both guards, `sed 's/1/2/'`, `awk '{print}'` and
-Node receivers, and the kept verdicts for `python3`, `python3 -`, `xargs rm`,
-`jq --args .`, `awk -f prog.awk` and a `sed` script that
-writes a file, while `jq -f prog.jq` keeps its already allowed verdict. The full `npm test` and `npm run typecheck` verify that existing
+pipelines of the issue through both guards, `sed 's/1/2/'`, `awk '{print}'`,
+`json.tool` with its own options and Node receivers, and the kept verdicts for
+`python3`, `python3 -`, `xargs rm`, `jq --args .`, `awk -f prog.awk`, a `sed`
+script that writes a file, the `s///e` flag, `awk` programs with `system`,
+pipes, `getline`, redirections and `@` directives, `-c`, `node -e`, interpreter
+script operands, `python3 -m pdb` and other `-m` modules, `-i`,
+`python3 /dev/stdin`, `node /dev/stdin`, unknown and value-taking `json.tool`
+options, while `jq -f prog.jq` keeps its already allowed verdict. The full `npm test` and `npm run typecheck` verify that existing
 allowed commands retain their verdict.

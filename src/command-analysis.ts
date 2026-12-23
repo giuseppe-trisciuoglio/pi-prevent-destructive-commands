@@ -1232,11 +1232,18 @@ function sedScriptFilterIsReadOnly(command: ParsedSimpleCommand, tokens: readonl
 }
 
 const AWK_COMMANDS: ReadonlySet<string> = new Set(["awk", "gawk", "mawk", "nawk"]);
+const AWK_DYNAMIC_PROGRAM = /\bsystem\b|\bgetline\b|\||>|@/;
 
-function awkProgramIsInline(command: ParsedSimpleCommand, tokens: readonly string[]): boolean {
+function awkProgramIsStatic(command: ParsedSimpleCommand, tokens: readonly string[]): boolean {
 	if (command.wordIndex < 0) return false;
 	const classification = classifyProgramOperands(tokens, command.wordIndex);
-	return classification !== null && classification.programIndices.size > 0;
+	if (classification === null || classification.programIndices.size === 0) return false;
+	for (const index of classification.programIndices.keys()) {
+		const program = tokens[index]!;
+		if (program === "" || isGluedToPrevious(tokens, index) || isExpandableToken(program) || hasShellVariable(program)) return false;
+		if (AWK_DYNAMIC_PROGRAM.test(program)) return false;
+	}
+	return true;
 }
 
 const JQ_NO_VALUE_OPTIONS: ReadonlySet<string> = new Set([
@@ -1279,9 +1286,66 @@ function jqStaticProgramPosition(command: ParsedSimpleCommand, tokens: readonly 
 
 function harmlessStdinFilter(command: ParsedSimpleCommand, tokens: readonly string[]): boolean {
 	if (command.word === "sed") return sedScriptFilterIsReadOnly(command, tokens);
-	if (command.word !== null && AWK_COMMANDS.has(command.word)) return awkProgramIsInline(command, tokens);
+	if (command.word !== null && AWK_COMMANDS.has(command.word)) return awkProgramIsStatic(command, tokens);
 	if (command.word === "jq") return jqProgramIsInline(command, tokens);
 	return false;
+}
+
+const PYTHON_JSON_VALUELESS_LETTERS = "BEIObqSsuv";
+const JSON_TOOL_VALUELESS_OPTIONS: ReadonlySet<string> = new Set([
+	"--sort-keys", "--compact", "--json-lines", "--no-ensure-ascii", "--no-infer-ascii", "--tab",
+]);
+
+function jsonToolReadsStdinAsData(command: ParsedSimpleCommand): boolean {
+	let moduleFollows = false;
+	let moduleSeen = false;
+	let optionsEnded = false;
+	for (let cursor = 0; cursor < command.argEntries.length; cursor++) {
+		const token = command.argEntries[cursor]!.token;
+		if (!optionsEnded && token === "--") {
+			optionsEnded = true;
+			continue;
+		}
+		if (moduleSeen) {
+			if (optionsEnded || !token.startsWith("-") || token.length === 1) return false;
+			if (JSON_TOOL_VALUELESS_OPTIONS.has(token)) continue;
+			if (token === "--indent") {
+				cursor++;
+				continue;
+			}
+			return false;
+		}
+		if (!optionsEnded && token.startsWith("-") && token.length > 1) {
+			if (token === "-m") {
+				moduleFollows = true;
+				continue;
+			}
+			if (token.startsWith("-m")) {
+				if (token.slice(2) !== "json.tool") return false;
+				moduleSeen = true;
+				continue;
+			}
+			if (token.startsWith("--")) return false;
+			const letters = token.slice(1);
+			for (let k = 0; k < letters.length; k++) {
+				if ("WXx".includes(letters[k]!)) {
+					if (k + 1 !== letters.length) return false;
+					cursor++;
+					break;
+				}
+				if (!PYTHON_JSON_VALUELESS_LETTERS.includes(letters[k]!)) return false;
+			}
+			continue;
+		}
+		if (moduleFollows) {
+			if (token !== "json.tool") return false;
+			moduleFollows = false;
+			moduleSeen = true;
+			continue;
+		}
+		return false;
+	}
+	return moduleSeen;
 }
 
 function capturesGroupOutput(tokens: readonly string[]): boolean {
@@ -1342,7 +1406,7 @@ function scanStdinProgram(tokens: readonly string[], bodies: readonly string[]):
 			continue;
 		}
 		if (jsOrPythonProgram(command) !== null) {
-			if (jsOrPythonProgram(command)!.input !== "other") return null;
+			if (jsOrPythonProgram(command)!.language !== "python" || !jsonToolReadsStdinAsData(command)) return null;
 			continue;
 		}
 		const dataFilter = harmlessStdinFilter(command, tokens);
