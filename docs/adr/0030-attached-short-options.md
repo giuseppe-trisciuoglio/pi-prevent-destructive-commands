@@ -86,12 +86,22 @@ The command word is also recognised when written with a system path
 (`/usr/bin/curl`): the option table is looked up through the basename, and the
 path form of the command word itself is not checked as a file operand, so
 `/usr/bin/curl -so /dev/null URL` is allowed while `/usr/bin/curl -so/etc/x URL`
-is blocked. The normalisation applies only to multi-segment absolute paths whose
-basename is a command the guard knows, so a single-segment form such as
-`/script` keeps its previous verdict and a path-shaped argument is never
-rewritten. Destructive rules keyed on the command word (path-sensitive
-commands, git, power commands, SQL clients) apply to the basename too, so
-`/usr/bin/psql -c 'DROP TABLE x' db` stays blocked.
+is blocked. The directories are a closed list (`/bin`, `/sbin`, `/usr/bin`,
+`/usr/sbin`, `/usr/local/bin`, `/usr/local/sbin`, `/opt/homebrew/bin`,
+`/opt/homebrew/sbin`), compared with the exact directory of the word, so a word
+containing `..` is never accepted and no other absolute path is normalised
+(`/Users/other/evil/ls`, `/Volumes/usb/git status`, `/etc/x/python3 a.py` and
+`/usr/bin/../../Users/other/node a.js` keep their previous verdict). The helper
+lives in one place so the workdir guard, the destructive checker, the SQL
+client reader, the program-operand classifier, the heredoc analysis and the
+network and GitHub-API rules all read the same command word; a path-shaped
+argument is never rewritten because the helper only applies in command
+position to a known command. Destructive rules keyed on the command word
+(path-sensitive commands, git, power commands, SQL clients) apply to the
+basename too, so `/usr/bin/psql -c 'DROP TABLE x' db` stays blocked, and the
+network and GitHub-API rules recognise a system-path client, so
+`/usr/bin/curl http://evil.com` and `/usr/bin/ssh evil.com` stay blocked with
+the network reason while `/usr/bin/curl http://localhost` is allowed.
 
 `tar` also accepts its options without a dash as the first argument
 (`tar czf /dev/null src`). The first argument after `tar` is read as an
@@ -129,11 +139,30 @@ Known limits:
 - a redirection before the option (`2>/dev/null curl -o/etc/x`,
   `curl URL 2>&1 -o/etc/x`);
 - `go -C dir build -o=...` and `go test -o=...` are outside the table.
-- a command word with a single-segment system path (`/script`) keeps the
-  previous verdict instead of being read as the basename;
-- `flock`'s first operand is its lock file, not the command, so attached
-  options of the command behind `flock` are not found.
+- a command word under a path that is not a system directory (`/Users/other/evil/ls`,
+  `/etc/x/python3`, `/usr/bin/../../Users/other/node`) keeps the text of the whole
+  command line and the previous verdict; the directories are a closed list
+  (`/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, `/usr/local/sbin`,
+  `/opt/homebrew/bin`, `/opt/homebrew/sbin`) compared with the exact directory, so
+  a word with `..` is never accepted; a single-segment form such as `/script` also
+  keeps its previous verdict;
+- `flock` is followed past the lock file that is its first operand: `flock l cp -t/etc a`,
+  `flock -n l cp -t/etc a` and `flock -w 5 l cp -t/etc a` are blocked, while
+  `flock l sed 's|../../../../x|y|' f`, `flock l npm test` and `flock -n l -c 'npm test'`
+  keep their verdict.
 
 Issue #143 covered the wrappers of this ADR together with system-path command
 words and old-style `tar` options. `docker exec`, `parallel`, `npx` and the
-compilers without a list of valueless letters are issue #190.
+compilers without a list of valueless letters are issue #190. `flock` is
+followed past the lock file that is its first operand, so `flock l cp -t/etc a`
+is blocked while `flock l sed 's|../../../../x|y|' f` stays allowed; the list
+of system directories stays closed.
+
+## Extension (#143)
+
+- Date: 2026-12-23
+- System directories are a closed list, compared exactly; a word with `..` is
+  never accepted. `flock` is followed past its lock file: `flock l cp -t/etc a`
+  blocked, `flock l sed 's|../../../../x|y|' f`, `flock l npm test` and
+  `flock -n l -c 'npm test'` keep their verdict.
+- `docker exec`, `parallel`, `npx`, compilers and `flock -c` remain out of scope.
