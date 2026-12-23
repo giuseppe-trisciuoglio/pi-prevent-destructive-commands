@@ -483,10 +483,25 @@ function segmentStart(tokens: readonly string[], i: number): number {
 	return start;
 }
 
+const ANY_REDIRECT: ReadonlySet<string> = new Set([...REDIRECT_OPERATORS, "<", "<<"]);
+
+function redirectionEnd(tokens: readonly string[], start: number, end: number): number {
+	let j = /^\d+$/.test(tokens[start]!) && ANY_REDIRECT.has(tokens[start + 1]!) && isGluedToPrevious(tokens, start + 1) ? start + 1 : start;
+	if (!ANY_REDIRECT.has(tokens[j]!)) return start;
+	j++;
+	while (tokens[j] === "<" || tokens[j] === "&") j++;
+	j++;
+	while (j < end && isGluedToPrevious(tokens, j) && !isShellOperator(tokens, j)) j++;
+	return Math.min(j, end);
+}
+
 function commandWord(tokens: readonly string[], start: number, end: number): number {
 	let j = start;
 	while (j < end) {
-		if (COMMAND_WORD_PREFIXES.has(tokens[j]!)) {
+		const afterRedirection = redirectionEnd(tokens, j, end);
+		if (afterRedirection > j) {
+			j = afterRedirection;
+		} else if (COMMAND_WORD_PREFIXES.has(tokens[j]!)) {
 			j++;
 		} else if (/^[A-Za-z_][A-Za-z0-9_]*\+?=/.test(tokens[j]!)) {
 			j++;
@@ -524,6 +539,9 @@ function isArgumentOfLauncher(tokens: readonly string[], head: number, i: number
 	const wrapper = SQL_WRAPPER_LAUNCHERS.get(name);
 	const specs = SQL_CLIENT_LAUNCHERS.get(name) ?? (wrapper === undefined ? [] : [wrapper]);
 	const words = launcherWords(tokens, head + 1);
+	for (let j = head + 1; j < i; j++) {
+		if (ANY_REDIRECT.has(tokens[j]!) && isShellOperator(tokens, j)) return false;
+	}
 	if (wrapper === undefined) words.push({ index: tokens.length, text: "\0" });
 	const commands = specs.flatMap((spec) => startedCommands(words, { ...spec, unknownOptions: "stop" }));
 	return (
@@ -579,17 +597,37 @@ function hasUnreadableFlow(tokens: readonly string[]): boolean {
 	});
 }
 
+function redirectsInput(tokens: readonly string[], i: number): boolean {
+	for (let k = segmentStart(tokens, i), end = clientEnd(tokens, i + 1); k < end; k++) {
+		if (tokens[k] === "<" && isShellOperator(tokens, k) && (k < i || tokens[k - 1] !== "<<")) return true;
+	}
+	return false;
+}
+
+function mayHandInputToClient(tokens: readonly string[], k: number): boolean {
+	const token = tokens[k]!;
+	const isShell = SHELL_COMMANDS.has(token.slice(token.lastIndexOf("/") + 1));
+	const namesClient = mentionsClient(token);
+	const isScriptPath = token.includes("/") && token.endsWith(".sh");
+	if (!isShell && !namesClient && !isScriptPath) return false;
+	const readsInString = namesClient && token.includes("<");
+	if (!namesClient && !isScriptPath) {
+		const rest = tokens.slice(k + 1, clientEnd(tokens, k + 1));
+		if (rest.some((word) => /^-[a-z]*c$/.test(word)) && !rest.some(isExpansion)) return false;
+	}
+	return (readsInString || redirectsInput(tokens, k)) && !isArgumentWord(tokens, k, false);
+}
+
 function canReadWrittenText(tokens: readonly string[], i: number): boolean {
 	const spec = SQL_CLIENTS[tokens[i]!]!;
 	const end = clientEnd(tokens, i + 1);
 	const inputs = parseSqlInputs(tokens, i + 1, end, spec);
 	if (inputs.informational) return false;
-	const head = tokens[commandWord(tokens, segmentStart(tokens, i), i)];
 	const launcher = findLaunchedCommands(tokens).get(i);
 	return (
 		inputs.files.length > 0 ||
-		head === "xargs" ||
-		head === "find" ||
+		redirectsInput(tokens, i) ||
+		tokens.slice(segmentStart(tokens, i), i).some((token) => token === "xargs" || token === "find" || token === "parallel") ||
 		isPipedInto(tokens, i) ||
 		(launcher !== undefined && isPipedInto(tokens, launcher)) ||
 		tokens.slice(i + 1, end).some((token) => token.startsWith("--defaults") || isExpansion(token)) ||
@@ -599,6 +637,8 @@ function canReadWrittenText(tokens: readonly string[], i: number): boolean {
 }
 
 export function sqlHeredocBodies(tokens: readonly string[], bodies: readonly string[]): readonly string[] {
+	if (!tokens.some((token) => SQL_CLIENTS[token] !== undefined)) return [];
+	if (tokens.some((_, k) => mayHandInputToClient(tokens, k))) return bodies;
 	const clients = tokens.flatMap((token, i) => (SQL_CLIENTS[token] !== undefined && !isArgumentWord(tokens, i, false) ? [i] : []));
 	if (clients.length === 0) return [];
 	const heredocs = tokens.flatMap((token, k) => (token === "<<" && tokens[k + 1] !== "<" ? [k] : []));

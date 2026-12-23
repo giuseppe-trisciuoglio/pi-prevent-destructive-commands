@@ -52,8 +52,12 @@ a client (`docker exec -i mariadb sh -c 'mariadb app' < drop.sql`).
 
 A heredoc is read as SQL when a client is in the same pipeline, or when a client on
 the line reads something that may be the written text (a file, a pipe, an include,
-`--defaults-file`, `PSQLRC`, `xargs`). With a group, loop, `if`, substitution or
-`exec` on the line, any client counts.
+`--defaults-file`, `PSQLRC`, `xargs`). An input redirect counts wherever it stands in
+the client's simple command, also before a wrapper or launcher
+(`<x.sql sudo -u postgres psql`). It also counts on a shell that reads a script, a
+script path ending in `.sh` or a quoted text naming a client (`sh run.sh < x.sql`,
+`bash -c 'mysql app < x.sql'`), when the line also holds a client name as a word. With
+a group, loop, `if`, substitution or `exec` on the line, any client counts.
 
 ### redis-cli
 
@@ -122,6 +126,9 @@ and on word boundaries, the statement classes:
   (`docker run -i mariadb < drop.sql`), is allowed: the image's entrypoint is not known.
 - `docker exec mariadb $CMD -e "DROP TABLE t"` reads `mariadb` as the container and is
   allowed, as the same line with `db` is.
+- A heredoc written to a file and fed to a client named only inside a quoted string
+  (`bash -c 'mysql app' < x.sql`) is not read as SQL, as before. The same holds for a
+  script that is neither run by a shell nor named `*.sh`.
 - The classifier is intentionally small; it adds no dependency.
 
 ### Known limitations

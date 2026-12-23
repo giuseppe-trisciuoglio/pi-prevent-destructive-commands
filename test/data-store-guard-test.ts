@@ -459,6 +459,39 @@ for (const name of ["mariadb", "mysql", "psql"]) {
 	for (const command of runsAsClient.map(forClient)) check(`client word as command: ${JSON.stringify(command)}`, blocked(command), true);
 }
 
+const restore = (reader: string) => `cat > schema.sql ${body}\n${reader}`;
+const inputReaders = [
+	"<schema.sql Q",
+	"0<schema.sql Q",
+	"<schema.sql sudo -u postgres Q",
+	"sudo <schema.sql Q",
+	"env <schema.sql Q",
+	"A=b <schema.sql Q",
+	"<schema.sql docker exec -i db Q",
+	"docker exec -i db <schema.sql Q",
+	"<schema.sql kubectl exec -i pod -- Q",
+	"2>/dev/null <schema.sql Q",
+	"<$F Q",
+	"Q < <(cat schema.sql)",
+	"exec <schema.sql; Q",
+	"<<<'source schema.sql' Q",
+	"<schema.sql bash -c 'Q'; @ --version",
+	"bash -c 'Q < schema.sql'; @ --version",
+	"sh run.sh < schema.sql && @ --version",
+];
+const inputElsewhere = [
+	"<schema.sql wc -l; docker compose up -d @",
+	"<schema.sql docker exec -i @ cat",
+	"wc -l < schema.sql && docker logs @",
+	"<schema.sql grep -c DROP; @ --version",
+	"<schema.sql docker run --rm -i @ cat",
+];
+for (const [client, name] of [["mariadb app", "mariadb"], ["mysql app", "mysql"], ["psql -d app", "psql"], ["sqlite3 app.db", "sqlite3"]] as const) {
+	const forClient = (reader: string) => restore(reader.replace("Q", () => client).replaceAll("@", name));
+	for (const command of inputReaders.map(forClient)) check(`input redirect to client: ${JSON.stringify(command)}`, blocked(command), true);
+	for (const command of inputElsewhere.map(forClient)) check(`input redirect elsewhere: ${JSON.stringify(command)}`, blocked(command), false);
+}
+
 for (const name of ["mariadb", "mysql"]) {
 	for (const sql of ["/*M!100100 DROP TABLE t */", "/*M! DROP TABLE t */", "/*M!100100 TRUNCATE TABLE t */", "/*M!100100 DELETE FROM t */"]) {
 		for (const command of [`${name} -e "${sql}"`, `docker exec db ${name} app -e "${sql}"`, `${name} app <<< "${sql}"`, `${name} app <<'SQL'\n${sql};\nSQL`]) {
