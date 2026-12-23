@@ -364,9 +364,15 @@ export const NETWORK_GUARD_CLIENTS: ReadonlySet<string> = new Set([
 	"rsync",
 ]);
 
-export const COMMAND_STRING_OPTIONS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
-	["flock", new Set(["-c", "--command"])],
-	["env", new Set(["-S", "--split-string"])],
+export interface CommandStringOptionSpec {
+	long: ReadonlySet<string>;
+	short: string;
+	shortValueLetters: string;
+}
+
+export const COMMAND_STRING_OPTIONS: ReadonlyMap<string, CommandStringOptionSpec> = new Map([
+	["flock", { long: new Set(["--command"]), short: "c", shortValueLetters: "wE" }],
+	["env", { long: new Set(["--split-string"]), short: "S", shortValueLetters: "auCP" }],
 ]);
 
 /**

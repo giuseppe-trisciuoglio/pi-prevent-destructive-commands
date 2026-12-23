@@ -73,6 +73,7 @@ import { COMMAND_SEPARATORS } from "./token-segments";
 import { isExpandableToken, isShellOperator, joinedWord, sliceTokens } from "./tokenizer";
 import { classifyProgramOperands, interpreterLanguage } from "./rules/program-operands";
 import { programCalls } from "./rules/program-calls";
+import { isCommandWordBehindPrefixes } from "./rules/command-words";
 
 export type { CheckResult };
 
@@ -190,9 +191,19 @@ function isJsOrPython(command: string): boolean {
 }
 
 function commandStringOperands(tokens: readonly string[], index: number): string[] {
-	const options = COMMAND_STRING_OPTIONS.get(tokens[index]!);
-	if (options === undefined) return [];
+	const spec = COMMAND_STRING_OPTIONS.get(tokens[index]!);
+	if (spec === undefined) return [];
 	const strings: string[] = [];
+	const consume = (word: string, end: number, cursor: number): number => {
+		if (word === "") return cursor;
+		strings.push(word);
+		return Math.max(end, cursor + 1);
+	};
+	const nextWord = (cursor: number): { word: string; end: number } => {
+		if (isShellOperator(tokens, cursor)) return { word: "", end: cursor };
+		const operand = joinedWord(tokens, cursor);
+		return { word: operand.word, end: operand.end };
+	};
 	let optionsEnded = false;
 	for (let j = index + 1; j < tokens.length && !isShellOperator(tokens, j);) {
 		const afterRedirect = redirectionEndAt(tokens, j);
@@ -206,22 +217,48 @@ function commandStringOperands(tokens: readonly string[], index: number): string
 			j++;
 			continue;
 		}
-		const equals = token.indexOf("=");
-		const option = !optionsEnded && equals > 0 ? token.slice(0, equals) : token;
-		if (!optionsEnded && options.has(option)) {
-			if (equals > 0) {
-				const { word } = joinedWord(tokens, j);
-				const value = word.slice(equals + 1);
-				if (value !== "") strings.push(value);
-				j++;
+		if (!optionsEnded && token.startsWith("--")) {
+			const equals = token.indexOf("=");
+			const option = equals > 0 ? token.slice(0, equals) : token;
+			if (spec.long.has(option)) {
+				if (equals > 0) {
+					const { word } = joinedWord(tokens, j);
+					const value = word.slice(equals + 1);
+					if (value !== "") strings.push(value);
+					j++;
+					continue;
+				}
+				const operand = nextWord(j + 1);
+				j = consume(operand.word, operand.end, j + 1);
 				continue;
 			}
-			const operand = joinedWord(tokens, j + 1);
-			if (operand.word !== "" && !isShellOperator(tokens, j + 1)) {
-				strings.push(operand.word);
-				j = operand.end;
-				continue;
+			j++;
+			continue;
+		}
+		if (!optionsEnded && token.startsWith("-") && token !== "-") {
+			const letters = token.slice(1);
+			let cursor = j + 1;
+			for (let k = 0; k < letters.length; k++) {
+				const letter = letters[k]!;
+				if (letter === spec.short) {
+					const attached = letters.slice(k + 1);
+					if (attached !== "") {
+						strings.push(attached);
+						cursor = j + 1;
+					} else {
+						const operand = nextWord(j + 1);
+						cursor = consume(operand.word, operand.end, j + 1);
+					}
+					break;
+				}
+				if (spec.shortValueLetters.includes(letter)) {
+					const attached = letters.slice(k + 1);
+					cursor = attached !== "" ? j + 1 : nextWord(j + 1).end;
+					break;
+				}
 			}
+			j = cursor;
+			continue;
 		}
 		j++;
 	}
@@ -435,7 +472,7 @@ export function checkTokens(
 			return SAFE;
 		};
 
-		if ((startsCommand || (followsShellKeyword(tokens, i) && isJsOrPython(token))) && !suppressProgramShellRules) {
+		if ((startsCommand || (followsShellKeyword(tokens, i) && isJsOrPython(token)) || (isJsOrPython(token) && isCommandWordBehindPrefixes(tokens, i))) && !suppressProgramShellRules) {
 			const operands = classifyProgramOperands(tokens, i);
 			if (operands !== null) {
 				for (const [index, language] of operands.programIndices) {

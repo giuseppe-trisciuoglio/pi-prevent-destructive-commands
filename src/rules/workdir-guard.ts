@@ -1310,16 +1310,34 @@ function runsAsLineCommand(tokens: readonly string[], index: number): boolean {
 	return !isRedirectTarget(tokens, index) && isRunAsCommand(tokens, index);
 }
 
+const lineDataScans = new WeakMap<readonly string[], { exec: Uint8Array; redirect: Uint8Array; executor: Uint8Array }>();
+
+function lineDataScan(tokens: readonly string[]): { exec: Uint8Array; redirect: Uint8Array; executor: Uint8Array } {
+	const cached = lineDataScans.get(tokens);
+	if (cached !== undefined) return cached;
+	const length = tokens.length;
+	const exec = new Uint8Array(length + 1);
+	const redirect = new Uint8Array(length + 1);
+	const executor = new Uint8Array(length + 1);
+	for (let index = length - 1; index >= 0; index--) {
+		const token = tokens[index]!;
+		exec[index] = (exec[index + 1]! || (token === "exec" && !isRedirectTarget(tokens, index) && isCommandPosition(tokens, index)) ? 1 : 0);
+		redirect[index] = (redirect[index + 1]! || ANY_REDIRECT_OPERATORS.has(token) ? 1 : 0);
+		executor[index] = (executor[index + 1]! || token === "." || LINE_EXECUTORS.has(commandName(token)) ? 1 : 0);
+	}
+	const scan = { exec, redirect, executor };
+	lineDataScans.set(tokens, scan);
+	return scan;
+}
+
 function hasLineDataExecutor(tokens: readonly string[], ignored?: number, scanFrom?: number): boolean {
 	if (scanFrom === undefined) {
 		return hasExecRedirect(tokens) || tokens.some((token, index) =>
 			index !== ignored && (token === "." || LINE_EXECUTORS.has(commandName(token))),
 		);
 	}
-	const rest = sliceTokens(tokens, scanFrom);
-	return hasExecRedirect(rest) || rest.some((token, index) =>
-		index !== 0 && (token === "." || LINE_EXECUTORS.has(commandName(token))),
-	);
+	const scan = lineDataScan(tokens);
+	return (scan.exec[scanFrom + 1] === 1 && scan.redirect[scanFrom] === 1) || scan.executor[scanFrom + 1] === 1;
 }
 
 function isCatHereStringData(tokens: readonly string[], index: number): boolean {
@@ -1634,6 +1652,8 @@ function checkCommandTokens(
 	boundaryCwd: string,
 	allowXargsPlaceholders = false,
 	xargsDelegate = false,
+	delegatedOutputIsData = false,
+	delegatedCommand = false,
 ): CheckResult {
 	if (depth > MAX_NESTING_DEPTH) {
 		return block(
@@ -1760,7 +1780,7 @@ function checkCommandTokens(
 		if (
 			startsCommand ||
 			(!suppressProgramMetadataRules && followsShellKeyword(tokens, i) && ["js", "python"].includes(interpreterLanguage(token) ?? "")) ||
-			(["js", "python"].includes(interpreterLanguage(token) ?? "") && isCommandWordBehindPrefixes(tokens, i))
+			((isClassifiedToolCommand(token) || token === "deno") && isCommandWordBehindPrefixes(tokens, i, xargsDelegate || delegatedCommand))
 		) {
 			const operands = classifyProgramOperands(tokens, i);
 			if (operands !== null) {
@@ -1813,7 +1833,7 @@ function checkCommandTokens(
 			const literals = extractProgramLiterals(
 				program,
 				language,
-				depth === 0 &&
+				(depth === 0 || delegatedOutputIsData) &&
 					!hasLineDataExecutor(tokens, i, simpleCommandStart(tokens, i) === i ? undefined : i) &&
 					!textOutputIsCaptured(tokens, simpleCommandStart(tokens, i), i),
 			);
@@ -2085,8 +2105,9 @@ function checkCommandTokens(
 						if (tokens[j] === "{}" || tokens[j] === "--replace={}") xargsPlaceholderIndices.add(j);
 					}
 				}
+				const outputIsData = (depth === 0 || delegatedOutputIsData) && !textOutputIsCaptured(tokens, simpleCommandStart(tokens, i), i);
 				const r = forEachCwd((candidate) =>
-					checkCommandTokens(delegate, candidate, depth + 1, boundaryCwd, allowPlaceholders, token === "xargs"),
+					checkCommandTokens(delegate, candidate, depth + 1, boundaryCwd, allowPlaceholders, token === "xargs", outputIsData, true),
 				);
 				if (r.dangerous) return r;
 			}

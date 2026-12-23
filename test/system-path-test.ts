@@ -102,6 +102,11 @@ const blocked = [
 	"sudo -u root flock l -c 'git push'",
 	"/usr/bin/timeout \"$N\" curl https://example.com",
 	"2>/dev/null /usr/bin/env python3 -c 'import shutil; shutil.rmtree(\"..\")'",
+	"/usr/bin/env node -e 'execSync(\"git reset --hard\")'",
+	"/usr/bin/env -iS 'git reset --hard'",
+	"/usr/bin/env ruby -e 'File.delete(\"/etc/x\")'",
+	"/usr/bin/env python3 -c 'open(\"/etc/x\",\"w\")'",
+	"/usr/bin/xargs -n 1 python3 -c 'open(\"/etc/x\",\"w\")'",
 ];
 
 const allowed = [
@@ -132,6 +137,12 @@ const allowed = [
 	"/usr/bin/env -S 'FOO=1 node a.js'",
 	"sudo /usr/bin/env python3 a.py",
 	"nice -n 5 /usr/bin/env node -e 'console.log(1)'",
+	"/usr/bin/env node -e 'execSync(\"git status\")'",
+	"/usr/bin/env ruby -e 'puts 1'",
+	"/usr/bin/env perl -e 'print 1'",
+	"/usr/bin/env awk '{print $1 / 2}' f.txt",
+	"/usr/bin/env grep '/api/' src",
+	"/usr/bin/env -iS 'node a.js'",
 ];
 
 for (const command of blocked) check(`blocks: ${JSON.stringify(command)}`, verdict(command).dangerous, true);

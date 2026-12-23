@@ -3248,6 +3248,43 @@ case_("echo > f node -e 'console.log(\"/x\")'", false, "an interpreter that is o
 case_("xargs node -e 'console.log(1)'", false, "delegation keeps its own recursion");
 case_("find . -name '*.js' -exec node -e 'console.log(1)' \\;", false, "find -exec keeps its own recursion");
 
+for (const wrapper of ["", "env ", "sudo ", "sudo -u root ", "timeout 5 ", "nice -n 5 ", "X=1 ", "2>/dev/null ", "command ", "exec ", "builtin ", "/usr/bin/env "]) {
+	case_(`${wrapper}ruby -e 'File.delete("/etc/x")'`, true, `ruby program behind wrapper is blocked: ${wrapper}`);
+	case_(`${wrapper}ruby -e 'puts 1'`, false, `harmless ruby program behind wrapper stays allowed: ${wrapper}`);
+	case_(`${wrapper}perl -e 'unlink "/etc/x"'`, true, `perl program behind wrapper is blocked: ${wrapper}`);
+	case_(`${wrapper}perl -e 'print 1'`, false, `harmless perl program behind wrapper stays allowed: ${wrapper}`);
+	case_(`${wrapper}awk '{print $1 / 2}' f.txt`, false, `harmless awk program behind wrapper stays allowed: ${wrapper}`);
+	case_(`${wrapper}awk '/x/ {print}' f.txt`, false, `harmless awk pattern behind wrapper stays allowed: ${wrapper}`);
+	case_(`${wrapper}grep '/api/' src`, false, `harmless grep pattern behind wrapper stays allowed: ${wrapper}`);
+}
+
+case_("for f in a b; do > out.txt python3 -c 'open(\"/etc/x\",\"w\")'; done", true, "output redirect after do does not hide the inline program");
+case_("{ > out.txt node -e 'fs.rmSync(\"/etc/x\")'; }", true, "output redirect after a group brace does not hide the inline program");
+case_("for f in a b; do > out.txt python3 -c 'x = 10 // 3; print(x)'; done", false, "harmless program after an output redirect in a loop stays allowed");
+case_("{ > out.txt node -e 'console.log(1)'; }", false, "harmless program after an output redirect in a group stays allowed");
+case_("for f in a b; do 2>/dev/null python3 -c 'open(\"/etc/x\",\"w\")'; done", true, "stderr redirect after do does not hide the inline program");
+case_("for f in a b; do > out.txt awk '{print $1 / 2}' f.txt; done", false, "harmless awk program after an output redirect in a loop stays allowed");
+case_("> python3 -c 'open(\"/etc/x\",\"w\")'", true, "redirect target is checked like the plain form");
+case_("> python3 -c 'x = 10 // 3; print(x)'", false, "an interpreter word that is a redirect target is not run");
+case_("sudo > out.txt node -e 'fs.rmSync(\"/etc/x\")'", true, "redirect target word is skipped and the wrapper command is still found");
+
+for (const prefix of ["xargs ", "xargs -n 1 ", "xargs -n1 ", "xargs -I{} ", "parallel ", "parallel -j2 ", "find . -exec ", "find . -name '*.js' -exec "]) {
+	const suffix = prefix.startsWith("find") ? " \\;" : "";
+	case_(`${prefix}python3 -c 'open(\"/etc/x\",\"w\")'${suffix}`, true, `inline program behind a delegate is blocked: ${prefix}`);
+	case_(`${prefix}python3 -c 'import shutil; shutil.rmtree("..")'${suffix}`, true, `inline program behind a delegate is blocked: ${prefix}`);
+	case_(`${prefix}node -e 'fs.rmSync(\"/etc/x\")'${suffix}`, true, `inline program behind a delegate is blocked: ${prefix}`);
+	case_(`${prefix}node -e 'const re=/^[a-z]+[0-9]/; console.log(re.test("a1"))'${suffix}`, false, `harmless inline program behind a delegate stays allowed: ${prefix}`);
+	case_(`${prefix}python3 -c 'x = 10 // 3; print(x)'${suffix}`, false, `harmless inline program behind a delegate stays allowed: ${prefix}`);
+	case_(`${prefix}ruby -e 'File.delete(\"/etc/x\")'${suffix}`, true, `ruby program behind a delegate is blocked: ${prefix}`);
+}
+
+case_("xargs -I{} node -e 'console.log(\"{}\")' < f", false, "printed placeholder literal behind xargs is data like the plain program");
+case_("xargs -n 1 python3 -c 'open(\"/etc/x\",\"w\")'", true, "xargs options do not hide the inline program");
+case_("xargs node -e 'console.log(\"/x\")'", false, "printed path behind xargs is data like the plain program");
+case_("for f in a b; do ruby -e 'File.delete(\"/etc/x\")'; done", true, "ruby program in a loop is checked like at a command start");
+case_("then awk '{print $1 / 2}' f.txt", false, "harmless awk program after a shell keyword stays allowed");
+case_("time ruby -e 'File.delete(\"/etc/x\")'", true, "ruby program behind time is blocked");
+
 for (const [label, separator] of [[";", ";"], ["newline", "\n"], ["||", " || "]] as const) {
 	const command = Array.from({ length: 50 }, (_, index) => `cd d${index}`).join(separator);
 	const started = performance.now();

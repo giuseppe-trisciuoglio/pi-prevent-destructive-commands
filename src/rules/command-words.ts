@@ -386,23 +386,29 @@ function segmentStart(tokens: readonly string[], index: number): number {
 
 const REDIRECTION_OPERATORS: ReadonlySet<string> = new Set([">", ">>", "<", "<<", "2>", "2>>"]);
 
-export function isCommandWordBehindPrefixes(tokens: readonly string[], index: number): boolean {
-	if (index >= tokens.length) return false;
-	const first = firstWordAfterRedirections(tokens, segmentStart(tokens, index));
-	for (let k = first; k < index; k++) {
-		const token = tokens[k]!;
-		if (DELEGATION_COMMANDS.has(token) || token === "find") return false;
+function redirectionStartBefore(tokens: readonly string[], index: number): number {
+	for (let start = index - 1; start >= 0 && !isSimpleCommandSeparator(tokens, start); start--) {
+		if (!REDIRECTION_OPERATORS.has(tokens[start]!) || isEscapedOrQuotedOperator(tokens, start)) continue;
+		if (redirectionEndAt(tokens, start) > index) return start;
 	}
+	return -1;
+}
+
+export function isCommandWordBehindPrefixes(tokens: readonly string[], index: number, xargsDelegate = false): boolean {
+	if (index >= tokens.length) return false;
 	let view = tokens;
 	let target = index;
 	for (let steps = 0; steps <= tokens.length; steps++) {
 		if (firstWordAfterRedirections(view, segmentStart(view, target)) === target) return true;
-		const head = commandHeadAt(view, target);
+		const head = commandHeadAt(view, target, xargsDelegate);
 		if (head === null || head.index > target) return false;
-		if (head.index === target) return true;
-		if (!REDIRECTION_OPERATORS.has(view[head.index]!) || isEscapedOrQuotedOperator(view, head.index)) return false;
-		const next = firstWordAfterRedirections(view, head.index);
-		if (next <= head.index || next > target) return false;
+		if (head.index === target) return redirectionStartBefore(view, target) < 0;
+		const redirect = REDIRECTION_OPERATORS.has(view[head.index]!) && !isEscapedOrQuotedOperator(view, head.index)
+			? head.index
+			: redirectionStartBefore(view, head.index);
+		if (redirect < 0) return false;
+		const next = firstWordAfterRedirections(view, redirect);
+		if (next <= redirect || next > target) return false;
 		view = sliceTokens(view, next);
 		target -= next;
 	}

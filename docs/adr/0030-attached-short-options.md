@@ -152,35 +152,63 @@ Known limits:
 
 ## Extension (#213)
 
-- Date: 2026-12-23
+- Date: 2026-12-23 (second pass after the functional review: program calls, redirects after
+  keywords, delegates with options, short-option clusters, other classified tools and
+  linear scan cost)
 - Scope: inline programs and command strings behind the wrappers.
 
 The inline-program analysis of the workdir guard (the `-c`/`-e` operand of `node` and
-`python3`, with the write-path, shell-call and home/parent-join checks) now runs for every
-interpreter the wrapper reader finds as the command of its simple command, not only at a
-command start or after a shell keyword. The reader looks through the wrappers and their
-option tables, variable assignments and redirections in any order (`X=1 2>/dev/null env
-node -e …`, `sudo -u root 2>/dev/null node -e …`), also after a shell keyword, and accepts
-a variable or substitution as the duration of `timeout` (`timeout "$N" curl …`), which the
-network guard uses to find the client it protects. Redirections are peeled with the shared
-redirect reader of `src/rules/args.ts`, and delegation (`xargs`, `parallel`, `find -exec`)
-keeps its own recursion: an interpreter behind it is not analysed twice. The flags that
-decide whether printed output is data (`console.log("/x")`) scan the tokens after the
-command word, so a prefix cannot change them; a redirect in the prefix counts like the same
-redirect written after the command.
+`python3`, with the write-path, shell-call and home/parent-join checks) and the destructive
+checker's program calls (`execSync`, `os.system`, `subprocess` with `shell=True`) now run for
+every interpreter the wrapper reader (`commandHeadAt` in `src/rules/command-words.ts`) finds
+as the command of its simple command, not only at a command start or after a shell keyword.
+The same reader also classifies the program or pattern operands of the other tools the guard
+already knows (`awk`, `grep`/`rg`/`ag`, `ruby`, `perl` and `deno eval`), so `env awk '{print
+$1 / 2}' f.txt`, `env grep '/api/' src` and `ruby -e 'File.delete("/etc/x")'` behind a prefix
+get the verdict of the plain command (allowed, allowed, blocked).
+
+The reader looks through the wrappers and their option tables, variable assignments and
+redirections in any order (`X=1 2>/dev/null env node -e …`, `sudo -u root 2>/dev/null node -e
+…`), also after a shell keyword (`do`, `else`, `{`), and accepts a variable or substitution as
+the duration of `timeout` (`timeout "$N" curl …`), which the network guard uses to find the
+client it protects. Redirections are peeled with the shared redirect reader of
+`src/rules/args.ts`: a redirect written after a keyword or a group brace (`for f in a b; do >
+out.txt python3 -c …; done`, `{ > out.txt node -e …; }`) counts like one at the line start,
+and a word that is only a redirect target (`> python3 -c …`) is not taken for the command.
+
+Delegation (`xargs`, `parallel`, `find -exec`) is read with its own options: `commandHeadAt`
+skips them through the same option table, both in the outer token list and in the delegate
+the delegation recurses into (the workdir guard passes the delegate's leading options down,
+and the checker finds the command from the outer list). So `xargs -n 1 python3 -c
+'open("/etc/x","w")'`, `find . -exec python3 -c 'open("/etc/x","w")' \;` and `xargs -n 1
+node -e 'execSync("git reset --hard")'` are blocked like the plain commands, while harmless
+programs behind a delegate (`xargs node -e 'const re=/^[a-z]+\d$/; …'`, `xargs python3 -c 'x
+= 10 // 3; print(x)'`, `xargs -I{} node -e 'console.log("{}")' < f`) are allowed like the
+plain program. The flag that decides whether printed output is data (`console.log("/x")`) is
+taken from the delegation's own command for a delegate, so a delegate does not turn printed
+data into a path; the tokens that feed the `exec`/line-executor tests are scanned after the
+command word with a cached suffix scan, so a command with many lines or many prefix words
+grows linearly (3000 lines of `X=1 node -e …`: 68 ms against 69 ms on the previous release;
+3000 lines of `sudo -u a nice -n 5 node -e …`: 124 ms against 157 ms).
 
 The destructive checker treats the command strings of `flock -c` / `--command` and
 `env -S` / `--split-string` like a `bash -c` script: the string is analysed as a command,
 wherever the option stands in the simple command, behind a wrapper, an assignment or a
-redirect, and in the system-path form. Harmless strings keep their verdict
-(`flock l -c 'npm test'`, `env -S 'node a.js'`).
+redirect, and in the system-path form. Short options written in one cluster are read letter
+by letter with the wrapper's option table, so `env -iS 'git reset --hard'` and `flock -nc
+'rm -rf ..' l` are blocked, an attached value (`env -S'git reset --hard'`) is read, and a
+letter that takes a value before the command letter (`env -uS …`) consumes the rest of the
+cluster as its value. Harmless strings keep their verdict (`flock l -c 'npm test'`,
+`env -iS 'node a.js'`).
 
-Known limits: an `-S`/`-c` inside a short-option cluster (`env -iS`, `flock -nc`) keeps the
-previous verdict, the string value is read only when it follows the option as its own word
-or an attached long form (`--command=…`), and a delegation or `find -exec` in the prefix
-leaves the interpreter to the delegation's own recursion.
+Known limits: a command not listed in `WRAPPER_COMMANDS` is not followed (`chronic python3 -c
+…` keeps its previous verdict); the separate value of a `parallel` option outside the xargs
+option table (`parallel -j 2 python3 -c …`, where `-j` is not a value letter there) is read
+as the command word, so the program behind it keeps the previous verdict; `xargs -u` is not
+in the option table either; a program behind a delegation that prints a path is treated as
+data only when the delegation itself is not captured.
 
-Compared with the previous release over 10,680 generated lines, no command blocked before
+Compared with the previous release over 12,580 generated lines, no command blocked before
 becomes allowed except where the same command without the prefix (or with a numeric
 duration) is allowed, and no harmless command becomes blocked except where the same command
 without the prefix is also blocked.
