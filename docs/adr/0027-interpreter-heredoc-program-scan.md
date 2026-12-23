@@ -3,7 +3,7 @@
 - Status: accepted
 - Date: 2026-12-22
 - Author: Giuseppe Trisciuoglio
-- Issues: [#109](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/109), [#114](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/114), [#132](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/132)
+- Issues: [#109](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/109), [#114](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/114), [#132](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/132), [#147](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/147)
 - Related: [ADR 0012](0012-program-and-pattern-operands.md), [ADR 0016](0016-cd-tracking.md), issue #12, issue #61
 
 ## Context
@@ -47,6 +47,20 @@ A body is simple when all of these hold:
   `python3 <<EOF 2>&1 | tail -5` is allowed; other descriptors count as
   captured. An unrelated executor (`python3 - <<EOF && sed -n 1p a.txt`) does
   not disable it.
+- A command in the same pipeline after the interpreter that cannot run its
+  stdin as code does not disable the scan (#147): an interpreter whose program
+  comes from its arguments (`python3 -m json.tool`, `node script.js`; an
+  unknown option that could take a value keeps the previous verdict), a `sed`
+  whose statically known script parses and touches no file (`sed -n 1,5p`,
+  `sed 's/1/2/'`; `-f` and a script with `w`, `r` or a write target keep the
+  previous verdict), an `awk` with an inline program (the operand tables of
+  `src/rules/program-operands.ts`; `-f prog.awk` keeps the previous verdict),
+  and `jq`, whose filter is read as the first static positional operand or,
+  when the filter cannot be told statically, whenever none of its operands
+  names an executor command. A shell, an interpreter reading the pipe as a
+  program (`python3`, `python3 -`, `node -`), `xargs` and `tee` followed by an
+  execution keep the previous verdict, as do `sed`, `awk` or `jq` stages whose
+  other operands name an executor (`jq --args .`, `sed 's/1/2/' bash`).
 - No later shell, interpreter or path command names a file that the program
   text mentions (`bash r.sh`, `./r.sh`, `source r.sh`, `bash < r.sh`), and no
   later shell runs a variable or glob path.
@@ -118,7 +132,14 @@ conditions keep the present protection until #105 is solved.
 ## Consequences
 
 Both reproductions of the issue (`Path.cwd() / 'notes.md'` and `# find the
-edge`) are allowed by `checkCommand` and `checkCommandWorkdir`.
+edge`) are allowed by `checkCommand` and `checkCommandWorkdir`, and so are the
+three pipelines of #147 (`python3 <<'EOF' | python3 -m json.tool`,
+`python3 <<'EOF' | sed -n 1,5p`, `python3 <<'EOF' | jq .`) whose division
+`print(1 / 2)` the workdir guard read as the root path. Because the literal
+scan replaces the shell analysis under a data filter, an invalid Python or
+Node body such as `rm -rf /etc` is now allowed there too, like the plain
+`python3 <<'PY'` body: it is not valid code, so the interpreter prints an
+error and pipes nothing.
 
 The accepted cost: a Ruby or Perl body, and a Python or Node body that matches
 any condition above, keeps the false positives of the shell analysis. `s.split('/')`
@@ -179,5 +200,9 @@ run by a shell, two matching interpreter heredocs, lone slash text inside progra
 followed by Node on a newline, `&&` or `;`, harmless executor arguments,
 unrelated shell scripts, matching interpreter literal scans, normalised and
 input-redirect script paths, repeated file mentions, control flow, grouping and
-pipelines. The full `npm test` and `npm run typecheck` verify that existing
+pipelines. They cover the data filters after the pipe (#147): the three
+pipelines of the issue through both guards, `sed 's/1/2/'`, `awk '{print}'` and
+Node receivers, and the kept verdicts for `python3`, `python3 -`, `xargs rm`,
+`jq --args .`, `awk -f prog.awk` and a `sed` script that
+writes a file, while `jq -f prog.jq` keeps its already allowed verdict. The full `npm test` and `npm run typecheck` verify that existing
 allowed commands retain their verdict.

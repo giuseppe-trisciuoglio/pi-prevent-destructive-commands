@@ -315,6 +315,66 @@ EOF`,
 		expectBlocked: true,
 		note: "interpreter output through a pipe counts as captured for a later executor",
 	},
+	...[
+		"python3 -m json.tool",
+		"sed -n 1,5p",
+		"sed 's/1/2/'",
+		"jq .",
+		"awk '{print}'",
+	].map((filter) => ({
+		command: `python3 <<'EOF' | ${filter}\nprint(1 / 2)\nEOF`,
+		expectBlocked: false,
+		note: `a data filter after the pipe keeps the literal scan: ${filter}`,
+	})),
+	{
+		command: `node <<'EOF' | sed -n 1,5p
+10 / 4
+EOF`,
+		expectBlocked: false,
+		note: "a read-only sed filter keeps the Node literal scan",
+	},
+	{
+		command: `python3 <<'EOF' | python3
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "an interpreter reading the pipe as a program keeps the shell verdict",
+	},
+	{
+		command: `python3 <<'EOF' | python3 -
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "an interpreter reading the pipe as a program with the dash flag keeps the shell verdict",
+	},
+	{
+		command: `python3 <<'EOF' | xargs rm
+print(1 / 2)
+EOF`,
+		expectBlocked: true,
+		note: "xargs after the pipe keeps the shell verdict",
+	},
+	{
+		command: `python3 <<'EOF' | awk -f prog.awk
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "an awk program read from a file keeps the shell verdict",
+	},
+	{
+		command: `python3 <<'EOF' | jq --args .
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "a jq filter whose arguments are data keeps the shell verdict",
+	},
+	{
+		command: `python3 <<'EOF' | sed -n 'w r.sh'
+rm -rf /etc
+EOF`,
+		expectBlocked: true,
+		note: "a sed script that writes a file keeps the shell verdict",
+	},
 	{
 		command: `tee r.sh <<'EOF' | python3
 rm -rf /etc
@@ -720,6 +780,12 @@ const guards = [
 	["command guard", (command: string) => checkCommand(command, CWD)],
 	["workdir guard", (command: string) => checkCommandWorkdir(command, CWD)],
 ] as const;
+for (const [guard, run] of guards) {
+	for (const filter of ["python3 -m json.tool", "sed -n 1,5p", "jq .", "awk '{print}'"]) {
+		const result = run(`python3 <<'EOF' | ${filter}\nprint(1 / 2)\nEOF`);
+		check(`${guard}: division after a ${filter} pipe is not an outside path`, result.dangerous, false);
+	}
+}
 const hintCases: { note: string; command: string; plain: string }[] = [
 	{ note: "$(...)", command: "cat > a.md <<EOF\n$(rm -rf /etc)\nEOF", plain: "rm -rf /etc" },
 	{ note: "Markdown backtick", command: "cat > a.md <<EOF\nRun `rm -rf /etc` to reset.\nEOF", plain: "rm -rf /etc" },
