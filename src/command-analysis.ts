@@ -5,7 +5,7 @@ import { forEachPositionalArg } from "./rules/args";
 import { interpreterLanguage, interpreterProgramInput, simpleProgramLiterals } from "./rules/program-operands";
 import { COMMAND_SEPARATORS } from "./token-segments";
 import { type CheckResult, SAFE } from "./rules/types";
-import { hasShellVariable, hasUncertainOperators, isAttachedValue, isEscapedOrQuotedOperator, isExpandableToken, isGluedToPrevious, isShellOperator, joinedWord, readStaticWord, type StaticWord, tokenize } from "./tokenizer";
+import { hasShellVariable, hasUncertainOperators, isAttachedValue, isEscapedOrQuotedOperator, isExpandableToken, isGluedToPrevious, isShellOperator, joinedWord, readStaticWord, type StaticWord, tokenize, tokenSource } from "./tokenizer";
 import { isRunAsCommand } from "./cwd-tracking";
 
 export interface CommandToken<T> {
@@ -1545,12 +1545,19 @@ export function shellCommandScripts(tokens: readonly string[], index: number): s
 	return script === undefined ? [] : scriptWordReadings(tokens, script);
 }
 
+export const UNVERIFIABLE_SED_SCRIPT = "sed script contains operations that cannot be verified against the working directory";
+
 export interface SedOperandClassification {
 	nonFileScriptIndices: Set<number>;
 	scriptFilePaths: string[];
 	fileOperands: SedFileOperand[];
 	unsafeInlineScript: boolean;
 }
+
+const MASKED_VARIABLE = "\x01";
+const MASKED_SUBSTITUTION = "\x02";
+const SED_NUMERIC_ADDRESS = /^(?:[\d\x01\x02]+(?:~[\d\x01\x02]+)?|\$)/;
+const SED_SECOND_NUMERIC_ADDRESS = /^(?:[\d\x01\x02]+(?:~[\d\x01\x02]+)?|\$|[+~][\d\x01\x02]+)/;
 
 /** Read-only sed commands that take no argument (no `w`, `r`, `e`, `s`, `y`). */
 const SED_READ_ONLY_COMMANDS = "pPdDnNhHgGxlz=";
@@ -1633,7 +1640,7 @@ function parseSedAddress(
 	second: boolean,
 	scanRegex: typeof scanSedRegex,
 ): number {
-	const numeric = (second ? /^(?:\d+~\d+|\d+|\$|[+~]\d+)/ : /^(?:\d+~\d+|\d+|\$)/).exec(script.slice(i));
+	const numeric = (second ? SED_SECOND_NUMERIC_ADDRESS : SED_NUMERIC_ADDRESS).exec(script.slice(i));
 	if (numeric) return i + numeric[0].length;
 	let delimiter: string;
 	let j: number;
@@ -1653,12 +1660,12 @@ function parseSedAddress(
 	return k;
 }
 
-const SED_SUBSTITUTION_FLAGS = "gpIiMm";
+const SED_SUBSTITUTION_FLAGS = `gpIiMm${MASKED_VARIABLE}${MASKED_SUBSTITUTION}`;
 const SED_STANDARD_STREAMS: ReadonlySet<string> = new Set(["/dev/stdin", "/dev/stdout", "/dev/stderr"]);
 
 function parseSedSubstitution(script: string, start: number): { end: number; writeTarget: string | null } | null {
 	const delimiter = script[start + 1];
-	if (delimiter === undefined || /[\s\\\n;]/.test(delimiter)) return null;
+	if (delimiter === undefined || /[\s\\\n;\x01\x02]/.test(delimiter)) return null;
 	const afterRegex = scanSedRegex(script, start + 2, delimiter);
 	if (afterRegex < 0) return null;
 	const afterReplacement = scanSedBody(script, afterRegex, delimiter);
@@ -1682,7 +1689,7 @@ function parseSedSubstitution(script: string, start: number): { end: number; wri
 
 function parseSedTransliterate(script: string, start: number): number | null {
 	const delimiter = script[start + 1];
-	if (delimiter === undefined || /[\s\\\n;]/.test(delimiter)) return null;
+	if (delimiter === undefined || /[\s\\\n;\x01\x02]/.test(delimiter)) return null;
 	const afterSource = scanSedBody(script, start + 2, delimiter);
 	if (afterSource < 0) return null;
 	const afterDestination = scanSedBody(script, afterSource, delimiter);
@@ -1743,6 +1750,8 @@ function parseSedScript(script: string, readOnly = false): SedFileOperand[] | nu
 			}
 		}
 		skipBlanks();
+		const endsCommand = script[i] === undefined || /[;\n}]/.test(script[i]!);
+		if (endsCommand && /[\x01\x02]/.test(script[first - 1] ?? "")) continue;
 		while (script[i] === "!") {
 			i++;
 			skipBlanks();
@@ -1803,11 +1812,82 @@ function parseSedScript(script: string, readOnly = false): SedFileOperand[] | nu
 	return sawCommand || script === "" ? files : null;
 }
 
+const ANSI_ESCAPES: Readonly<Record<string, string>> = { n: "\n", t: "\t", "\\": "\\", "'": "'", '"': '"' };
+
+function maskedExpansion(source: string, start: number, inDoubleQuotes: boolean): { end: number; mask: string } | null {
+	const substitutes = source[start] === "`" || source.startsWith("$(", start);
+	if (substitutes || source.startsWith("${", start)) {
+		const end = scanNested(source, start, inDoubleQuotes)?.end ?? source.length;
+		return { end, mask: substitutes ? MASKED_SUBSTITUTION : MASKED_VARIABLE };
+	}
+	const name = /^\$(?:[A-Za-z_]\w*|[0-9@*#?$!-]|\[[^\]]*\])/.exec(source.slice(start));
+	return name === null ? null : { end: start + name[0].length, mask: MASKED_VARIABLE };
+}
+
+/** The shell word at `tokens[index]` as the program receives it, with each expansion replaced by one mask character. */
+function maskedShellWord(tokens: readonly string[], index: number): string | null {
+	const origin = tokenSource(tokens);
+	const start = origin?.starts[index];
+	if (origin === undefined || start === undefined) return null;
+	const source = origin.text;
+	let word = "";
+	let quote: "'" | '"' | "$'" | null = null;
+	let i = start;
+	while (i < source.length) {
+		const character = source[i]!;
+		const next = source[i + 1] ?? "";
+		if (quote === "'" || quote === "$'") {
+			if (character === "'") {
+				quote = null;
+				i++;
+			} else if (quote === "$'" && character === "\\") {
+				word += ANSI_ESCAPES[next] ?? character + next;
+				i += 2;
+			} else {
+				word += character;
+				i++;
+			}
+			continue;
+		}
+		if (character === "\\") {
+			if (next !== "\n") word += quote === '"' && !/[$`"\\]/.test(next) ? character + next : next;
+			i += 2;
+			continue;
+		}
+		if (character === "$" || character === "`") {
+			const expansion = maskedExpansion(source, i, quote === '"');
+			if (expansion !== null) {
+				word += expansion.mask;
+				i = expansion.end;
+				continue;
+			}
+			if (quote === null && (next === "'" || next === '"')) {
+				quote = next === "'" ? "$'" : '"';
+				i += 2;
+				continue;
+			}
+		}
+		if (character === '"') {
+			quote = quote === null ? '"' : null;
+		} else if (quote === null && character === "'") {
+			quote = "'";
+		} else if (quote === null && /[\s|&;()<>]/.test(character)) {
+			break;
+		} else {
+			word += character;
+		}
+		i++;
+	}
+	return word;
+}
+
 interface SedScriptChunk {
 	script: string;
 	index: number | null;
+	files: SedFileOperand[] | null;
 	mainExempts: boolean;
 	mainBlocks: boolean;
+	unsafeVariableTarget: boolean;
 }
 
 function parseExemptibleSedScript(tokens: readonly string[], index: number, script: string): SedFileOperand[] | null {
@@ -1918,7 +1998,7 @@ export function classifySedOperands(
 	const nonFileScriptIndices = new Set<number>();
 	const scriptFilePaths: string[] = [];
 	const fileOperands: SedFileOperand[] = [];
-	const chunks: (SedScriptChunk & { files: SedFileOperand[] | null })[] = [];
+	const chunks: SedScriptChunk[] = [];
 	let cursor = sedIndex + 1;
 	let optionsEnded = false;
 	let expressionProvided = false;
@@ -1928,6 +2008,7 @@ export function classifySedOperands(
 	let emptyBackupSuffix = false;
 	let positionalCount = 0;
 	let afterEmptyToken = false;
+	let redirectsBeforeScript = false;
 
 	const addScript = (
 		tokenIndex: number,
@@ -1937,22 +2018,36 @@ export function classifySedOperands(
 		const readOnly = isReadOnlyAddressScript(script);
 		const separate = !afterEmptyToken && (form === "positional" || form === "expression");
 		const afterOperand = positionalCount > 0;
+		const files = afterOperand || redirectsBeforeScript ? null : parseExemptibleSedScript(tokens, tokenIndex, script);
+		const prefixLength = tokens[tokenIndex]!.length - script.length;
+		const word = maskedShellWord(tokens, tokenIndex)?.slice(prefixLength);
+		const unsafeVariableTarget = word !== undefined && parseSedScript(word)?.some((file) => file.path.includes(MASKED_VARIABLE)) === true;
 		chunks.push({
 			script,
 			index: form === "attached" ? null : tokenIndex,
-			files: afterOperand ? null : parseExemptibleSedScript(tokens, tokenIndex, script),
-			mainExempts: separate && readOnly,
+			files,
+			mainExempts: separate && readOnly && !redirectsBeforeScript,
 			mainBlocks:
+				!redirectsBeforeScript &&
 				!afterEmptyToken &&
 				(form === "expression" || form === "attached") &&
 				script.startsWith("/") &&
 				!readOnly,
+			unsafeVariableTarget,
 		});
 	};
 
 	while (cursor < endIndex) {
 		const token = tokens[cursor];
-		if (token === undefined || SHELL_OPERATORS.has(token)) break;
+		if (token === undefined) break;
+		if (token === ">" || token === ">>" || token === "<" || token === "2>" || token === "2>>") {
+			redirectsBeforeScript = true;
+			cursor++;
+			if (tokens[cursor] === "&") cursor += 2;
+			else if (cursor < endIndex && !SHELL_OPERATORS.has(tokens[cursor]!)) cursor++;
+			continue;
+		}
+		if (SHELL_OPERATORS.has(token)) break;
 
 		if (expectsExpression) {
 			addScript(cursor, token, "expression");
@@ -2036,7 +2131,7 @@ export function classifySedOperands(
 			}
 
 			if (/^--e[a-z]*=./.test(token)) {
-				chunks.push({ script: "", index: null, files: null, mainExempts: false, mainBlocks: false });
+				chunks.push({ script: "", index: null, files: null, mainExempts: false, mainBlocks: false, unsafeVariableTarget: false });
 				expressionProvided = true;
 			}
 			if (/^--fi[a-z]*=./.test(token)) scriptFileProvided = true;
@@ -2072,6 +2167,10 @@ export function classifySedOperands(
 		!scriptFileProvided && !onlyOperandMayBeFile && chunks.every((chunk) => chunk.files !== null);
 	let unsafeInlineScript = false;
 	for (const chunk of chunks) {
+		if (chunk.unsafeVariableTarget) {
+			unsafeInlineScript = true;
+			continue;
+		}
 		if (allParsed && /[/\\]/.test(chunk.script)) {
 			if (chunk.index !== null) nonFileScriptIndices.add(chunk.index);
 			fileOperands.push(...chunk.files!);

@@ -1,4 +1,4 @@
-import { nestedHeredocEnd } from "./command-analysis";
+import { UNVERIFIABLE_SED_SCRIPT, nestedHeredocEnd } from "./command-analysis";
 import { resolveLoopValues } from "./for-loops";
 import type { CheckResult } from "./rules/types";
 
@@ -318,7 +318,7 @@ export function removeComments(command: string): string {
 	return output + command.slice(copied);
 }
 
-export function neutralizeQuotedTexts(command: string): string | null {
+export function neutralizeQuotedTexts(command: string, keepNewlines = false): string | null {
 	if (!/[$`]/.test(command)) return null;
 	const scanner = new CommentScanner(command, true);
 	if (scanner.command(0, command.length, false) === FAILED || scanner.neutral.length === 0) return null;
@@ -326,7 +326,8 @@ export function neutralizeQuotedTexts(command: string): string | null {
 	let copied = 0;
 	for (const span of scanner.neutral.sort((a, b) => a.start - b.start)) {
 		if (span.start < copied) continue;
-		output += `${command.slice(copied, span.start)}x`;
+		const newline = keepNewlines && /^\$'.*\\n/s.test(command.slice(span.start, span.end));
+		output += command.slice(copied, span.start) + (newline ? "'\n'" : "x");
 		copied = span.end;
 	}
 	return output + command.slice(copied);
@@ -348,7 +349,8 @@ export function checkReadings(command: string, depth: number, analyze: (text: st
 	}
 	const neutral = neutralizeQuotedTexts(stripped);
 	if (neutral === null || neutral === stripped) return present;
-	const third = resolve(neutral, analyze);
+	let third = resolve(neutral, analyze);
+	if (third.reason?.startsWith(UNVERIFIABLE_SED_SCRIPT)) third = resolve(neutralizeQuotedTexts(stripped, true)!, analyze);
 	return third.dangerous ? third : present;
 }
 
