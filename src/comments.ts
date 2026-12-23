@@ -64,14 +64,12 @@ interface Span {
 class CommentScanner {
 	readonly comments: Span[] = [];
 	readonly neutral: Span[] = [];
-	readonly quoted: Span[] = [];
 	private steps: number;
 	private depth = 0;
 
 	constructor(
 		private readonly source: string,
 		private readonly collectNeutral = false,
-		private readonly collectQuoted = false,
 	) {
 		this.steps = source.length * 4 + 1000;
 	}
@@ -198,9 +196,7 @@ class CommentScanner {
 		if (quoted) return null;
 		if (character === "'") {
 			const close = source.indexOf("'", index + 1);
-			if (close < 0 || close >= limit) return FAILED;
-			if (this.collectQuoted) this.quoted.push({ start: index, end: close + 1 });
-			return close + 1;
+			return close < 0 || close >= limit ? FAILED : close + 1;
 		}
 		if (character === '"') return this.deeper(() => this.doubleQuoted(index + 1, limit));
 		if ((character === "<" || character === ">") && source[index + 1] === "(") {
@@ -218,13 +214,10 @@ class CommentScanner {
 	}
 
 	private ansiQuoted(start: number, limit: number): number {
-		const span = this.collectQuoted ? { start: start - 2, end: FAILED } : null;
-		if (span !== null) this.quoted.push(span);
 		let index = start;
 		while (index < limit) {
 			if (this.source[index] === "'") {
 				if (this.collectNeutral) this.neutral.push({ start: start - 2, end: index + 1 });
-				if (span !== null) span.end = index + 1;
 				return index + 1;
 			}
 			index += this.source[index] === "\\" ? 2 : 1;
@@ -240,8 +233,6 @@ class CommentScanner {
 	}
 
 	private doubleQuoted(start: number, limit: number): number {
-		const span = this.collectQuoted ? { start: start - 1, end: FAILED } : null;
-		if (span !== null) this.quoted.push(span);
 		let index = start;
 		let replaceable = false;
 		while (index < limit) {
@@ -249,7 +240,6 @@ class CommentScanner {
 			const character = this.source[index]!;
 			if (character === '"') {
 				if (replaceable && this.collectNeutral) this.neutral.push({ start: start - 1, end: index + 1 });
-				if (span !== null) span.end = index + 1;
 				return index + 1;
 			}
 			if (character === "\\") {
@@ -284,12 +274,10 @@ class CommentScanner {
 
 	private tryArithmetic(start: number, limit: number): number {
 		const found = this.comments.length;
-		const foundQuoted = this.quoted.length;
 		const depth = this.depth;
 		const end = this.deeper(() => this.arithmetic(start, limit));
 		if (end === FAILED) {
 			this.comments.length = found;
-			this.quoted.length = foundQuoted;
 			this.depth = depth;
 		}
 		return end;
@@ -340,21 +328,6 @@ export function neutralizeQuotedTexts(command: string, keepNewlines = false): st
 		if (span.start < copied) continue;
 		const newline = keepNewlines && /^\$'.*\\n/s.test(command.slice(span.start, span.end));
 		output += command.slice(copied, span.start) + (newline ? "'\n'" : "x");
-		copied = span.end;
-	}
-	return output + command.slice(copied);
-}
-
-export function unescapeQuotedTexts(command: string, shouldUnescape: (start: number) => boolean = () => true): string | null {
-	if (!command.includes("\\")) return command;
-	const scanner = new CommentScanner(command, false, true);
-	if (scanner.command(0, command.length, false) === FAILED) return null;
-	let output = "";
-	let copied = 0;
-	for (const span of scanner.quoted) {
-		if (span.end < 0 || span.start < copied) continue;
-		const text = command.slice(span.start, span.end);
-		output += command.slice(copied, span.start) + (shouldUnescape(span.start) ? text.replaceAll("\\", "") : text);
 		copied = span.end;
 	}
 	return output + command.slice(copied);

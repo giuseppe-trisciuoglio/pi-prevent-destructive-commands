@@ -165,66 +165,46 @@ Gaps:
 ## Quoted escaped paths
 
 A backslash before `/` is literal inside both quote styles, so the first shell
-leaves `echo "\/etc\/hosts"` as text and the path guard saw no absolute path.
-When the text reaches `xargs`, `read` or another shell, however, the backslash
-is removed and the path becomes real (`echo "\/etc\/hosts" | xargs cat`,
-`sh <<< "\/etc\/x.sh"`, `CMD="\/etc\/x.sh"; bash -c "$CMD"`).
+leaves `echo "\/etc\/hosts"` as text. `xargs`, `read` and a second shell remove
+the backslash, and the path becomes real.
 
-The workdir guard therefore reads the command a second time, without its
-comments, removing backslashes only from the quoted spans that can reach the
-consumer (`'...'`, `"..."` and `$'...'`): the arguments of `echo` and
-`printf` (also behind the known wrappers), the here-string of a shell, `read`
-or `xargs` (including a loop body) and the value of a variable assignment
-only when that variable (`$NAME` or `${NAME}`, quoted or not, including with
-`export`, `local` or `readonly`) is used later on the line in the command
-string of a shell (`-c`, also in a cluster such as `-lc`, behind wrappers,
-`xargs` or `find -exec`), an argument of `eval`, the here-string of a shell,
-`read` or `xargs`, or an argument of `echo`/`printf` when the line holds a
-consumer. Every other quoted span keeps its backslashes, including patterns of `grep`,
-`rg`, `sed`, `awk`, `perl`, `jq`, `tr` and `git`, the arguments of the
-consumer itself, and the text of `bash -c` and `eval`, which is already
-analysed as a command. The reading runs only when the processed command line
-contains a text consumer at a command position: a shell (including the shell
-names accepted elsewhere, with a path or `.exe`), `xargs` or `read`, also
-behind wrappers and their options, in a loop body, after a pipe, in a function
-or in `find -exec`. Consumer names that are ordinary arguments or appear only
-in comments do not trigger it. The scanner is the shell-aware scanner used for
-comments, keeps nested quoted spans inside their outer span, and skips a
-reading when it cannot parse the command. The new reading is checked with the
-same readings as the original command and can only add blocks. The scan is
-linear in the length of the command.
+The workdir guard checks only the text that reaches such a consumer:
+
+- the arguments of `echo` and `printf` piped to it through the same pipeline,
+  also from an enclosing group, subshell or loop and through commands in between;
+- the here-string of the consumer;
+- a variable assigned on the same line, when it is part of one of those texts,
+  of a `-c` command string or of an `eval` argument.
+
+The text is taken as the first shell passes it on. For a shell and for `eval` it
+is analysed as a nested command, so its quotes and backslashes are read as the
+second shell reads them; a block counts only when the same text without its
+backslash words is allowed. For `xargs` and `read` it is split into words and
+each word that loses a backslash is checked as a path. `read -r`, `xargs -0`
+and `xargs -d` remove nothing and get no reading, and neither does a word with
+`$(...)` or backticks, whose substitutions are analysed as commands already.
+The check only adds blocks.
 
 ### Consequences
 
-- The three commands above are blocked in both quote styles, also with
-  variable names other than `CMD`, `read -r`, `xargs` options, wrappers,
-  loops, functions, comments, redirects, line continuations and `find -exec`.
-- `echo "a..\/..\/..\/..\/x"` stays allowed, as do escaped-slash text that
-  does not reach a consumer, consumer names used as arguments
-  (`grep xargs file; echo "\/etc\/hosts"`) and escaped patterns of other
-  commands with a consumer on the line: `find src -name '*.ts' | xargs grep -l
-  "\/api\/v1"`, `git diff --name-only | xargs grep -n "from '\.\.\/"`,
-  `cat list.txt | while read -r l; do echo "$l" | sed 's/\/$//'; done` and
-  `jq -r '.a | gsub("\/"; "-")' a.json | xargs echo`.
-- Pattern variables used only by another command or script keep their
-  backslashes: `PATTERN="\/users\/"; rg -l "$PATTERN" src | xargs head -3`,
-  `sep='\/'; while read -r l; do echo "$l" | cut -d/ -f1; done < a.txt`,
-  `re='\/api'; bash scripts/run.sh "$re"`,
-  `RE='\/v1\/'; bash build.sh; grep "$RE" a.txt` and
-  `export RE='\/v1'; sh a.sh` stay allowed.
-- No command blocked before becomes allowed; the new reading is consulted
-  only after the earlier readings allow the command.
+- The three commands of issue #127 are blocked in both quote styles.
+- Text that reaches no consumer keeps its verdict, as do patterns of other
+  commands (`find src -name '*.ts' | xargs grep -l "\/api\/v1"`).
+- Printed text piped to `xargs` or `read` is checked even when the command only
+  prints it, so `echo "\/etc\/hosts" | xargs echo` is blocked.
 
 ### Known limits
 
-- A variable copied into another one (`y="$x"; sh -c "$y"`) is not followed:
-  the value of `x` keeps its backslashes because the only use of `$x` is an
-  assignment value.
-- A consumer that removes backslashes from text written in a heredoc body is
-  not covered by this reading; a shell that executes the body already
-  analyses the body as its own command line.
-- Shells and runners outside the accepted command list are not recognised as
-  consumers by name, as with the other static classifications of the guard.
+- Text that travels through a file, a process substitution or a function is not
+  followed (`echo "\/etc\/hosts" | tee l.txt; xargs cat < l.txt`,
+  `done < <(echo ...)`, `echo ... | f`).
+- Only `echo`, `printf` and the consumer's here-string are sources, so
+  `cat <<< "\/etc\/hosts" | xargs cat` and the words of a `for` list are not.
+- A variable run as a command or a script is not read (`$CMD`, `sh "$CMD"`,
+  `. $CMD`, `source <(echo "$CMD")`), and neither are `+=`, arrays and
+  `${CMD:-x}`.
+- `parallel` and a consumer inside the `-c` string of the piped shell
+  (`| sh -c 'xargs cat'`) are not recognised.
 
 ## Consequences
 
