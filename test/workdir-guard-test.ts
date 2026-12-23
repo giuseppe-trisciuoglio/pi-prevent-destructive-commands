@@ -923,6 +923,14 @@ case_('patch -p1 --input p.diff .git/config', true, "written operands: blocked")
 case_('rsync src/ .git/', true, "written operands: blocked");
 case_('sed -f script.sed -i .git/config', true, "written operands: blocked");
 case_('sed -i -e p .git/config', true, "written operands: blocked");
+case_('perl -Ilib -pe s/a/b/ .git/config', false, "perl -I is the include path, not in-place editing");
+case_('perl -I lib -pe s/a/b/ .git/config', false, "perl -I is the include path, not in-place editing");
+case_('perl -I.git -ne print .git/config', false, "perl -I is the include path, not in-place editing");
+case_('sed -I .bak s/a/b/ .git/config', true, "perl -I is the include path, not in-place editing");
+case_('perl -Ilib -i -pe s/a/b/ .git/config', true, "perl -I is the include path, not in-place editing");
+case_('perl -I lib -i -pe s/a/b/ .git/config', true, "perl -I is the include path, not in-place editing");
+case_('perl -Ilib -pi -e s/a/b/ .git/config', true, "perl -I is the include path, not in-place editing");
+case_('perl -i.bak -Ilib -pe s/a/b/ .git/config', true, "perl -I is the include path, not in-place editing");
 case_("bash -c \"cat /etc/passwd\"", true, "nested shell command is analyzed");
 case_("eval \"cat /etc/passwd\"", true, "quoted command line is analyzed");
 case_("echo hello", false, "no path");

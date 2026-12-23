@@ -34,9 +34,9 @@ function has(args: Arguments, ...names: string[]): boolean {
 	return names.some((name) => args.options.has(name));
 }
 
-function inPlace(scriptOptions: string[]): WrittenOperands {
+function inPlace(editOptions: string[], scriptOptions: string[]): WrittenOperands {
 	return (args) => {
-		if (!has(args, "i", "I", "--in-place")) return {};
+		if (!has(args, ...editOptions)) return {};
 		return { files: has(args, ...scriptOptions) ? args.operands : args.operands.slice(1) };
 	};
 }
@@ -47,13 +47,13 @@ const SED: CommandSpec = {
 	short: "ef",
 	attached: "iI",
 	long: ["--expression", "--file", "--line-length"],
-	written: inPlace(["e", "f", "--expression", "--file"]),
+	written: inPlace(["i", "I", "--in-place"], ["e", "f", "--expression", "--file"]),
 };
 
 const COMMANDS: ReadonlyMap<string, CommandSpec> = new Map<string, CommandSpec>([
 	["sed", SED],
 	["gsed", SED],
-	["perl", { short: "eEIMm", attached: "iFxdDC", stopAtOperand: true, written: inPlace(["e", "E"]) }],
+	["perl", { short: "eEIMm", attached: "iFxdDC", stopAtOperand: true, written: inPlace(["i"], ["e", "E"]) }],
 	["touch", { short: "rtdA", long: ["--reference", "--date", "--time"], written: allOperands }],
 	["mkdir", { short: "m", long: ["--mode"], written: allOperands }],
 	["rsync", {
