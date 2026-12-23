@@ -74,6 +74,7 @@ function scannedRedirectionTargetEnd(tokens: readonly string[], index: number): 
 		if (tokenStart === undefined) break;
 		if (scan.wordIndexByCharacter[tokenStart] !== -1) break;
 		if (scan.commandNumberByCharacter[tokenStart] !== command) break;
+		if (end > index && REDIRECTIONS.has(tokens[end]!) && !isEscapedOrQuotedOperator(tokens, end)) break;
 		end++;
 	}
 	return end;
@@ -90,13 +91,19 @@ function skipRedirectionTarget(tokens: readonly string[], index: number): number
 	return end;
 }
 
+export function redirectionEndAt(tokens: readonly string[], index: number): number {
+	if (!REDIRECTIONS.has(tokens[index] ?? "") || isEscapedOrQuotedOperator(tokens, index)) return index;
+	let k = index;
+	while (k + 1 < tokens.length && isRedirectionContinuation(tokens, k + 1)) k++;
+	return skipRedirectionTarget(tokens, k + 1);
+}
+
 export function argumentIndicesAroundRedirections(tokens: readonly string[], start: number, skipExpansions = false): number[] {
 	const indices: number[] = [];
 	for (let k = start; k < tokens.length; k++) {
 		const token = tokens[k]!;
 		if (REDIRECTIONS.has(token) && !isEscapedOrQuotedOperator(tokens, k)) {
-			while (k + 1 < tokens.length && isRedirectionContinuation(tokens, k + 1)) k++;
-			k = skipRedirectionTarget(tokens, k + 1) - 1;
+			k = redirectionEndAt(tokens, k) - 1;
 		} else if (
 			token === "&" &&
 			!isEscapedOrQuotedOperator(tokens, k) &&
@@ -376,9 +383,9 @@ export function isOption(arg: string): boolean {
  */
 export function findSubcommandIndex(tokens: string[], start: number, verbs: ReadonlySet<string> | string): number {
 	let afterOption = false;
-	for (let j = start; j < tokens.length; j++) {
-		const arg = tokens[j];
-		if (!arg || SHELL_OPERATORS.has(arg)) return -1;
+	for (const j of argumentIndicesAroundRedirections(tokens, start)) {
+		const arg = tokens[j]!;
+		if (!arg) return -1;
 		if (isOption(arg)) {
 			afterOption = !arg.includes("=");
 			continue;

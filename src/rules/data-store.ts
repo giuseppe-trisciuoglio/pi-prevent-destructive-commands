@@ -21,8 +21,10 @@ import {
 	type SqlClientSpec,
 } from "../config";
 import { SHELL_COMMAND_KEYWORDS, isCommandPosition, isControlOperator, isRunAsCommand } from "../cwd-tracking";
-import { isAttachedToParenthesis, isGluedToPrevious, isShellOperator } from "../tokenizer";
-import { isUnresolvable, readPayloadFile, segmentEnd } from "./remote-api";
+import { isAttachedToParenthesis, isEscapedOrQuotedOperator, isGluedToPrevious, isShellOperator } from "../tokenizer";
+import { isUnresolvable, readPayloadFile } from "./remote-api";
+import { redirectionEndAt } from "./args";
+import { COMMAND_SEPARATORS } from "../token-segments";
 import { type CheckResult, SAFE, block } from "./types";
 
 /** Redirect operators whose next token is a file (or `&fd`), not an argument. */
@@ -219,11 +221,17 @@ export function checkSqlHeredocBody(body: string | null, cwd: string): CheckResu
 
 /** End of the client's own arguments: the first shell operator, except the `&` of `2>&1`. */
 function clientEnd(tokens: readonly string[], start: number): number {
-	let end = segmentEnd(tokens, start);
-	while (end < tokens.length && tokens[end] === "&" && REDIRECT_OPERATORS.has(tokens[end - 1]!)) {
-		end = segmentEnd(tokens, end + 1);
+	let j = start;
+	while (j < tokens.length) {
+		const afterRedirect = redirectionEndAt(tokens, j);
+		if (afterRedirect !== j) {
+			j = afterRedirect;
+			continue;
+		}
+		if (COMMAND_SEPARATORS.has(tokens[j]!)) break;
+		j++;
 	}
-	return end;
+	return j;
 }
 
 /** Whether the simple command containing `tokens[i]` reads its stdin from a pipe (`... | [sudo] psql`). */
@@ -724,8 +732,8 @@ function parseSqlInputs(tokens: readonly string[], start: number, end: number, s
 	const inputs: SqlInputs = { inline: [], files: [], heredoc: false, informational: false, positionals: [] };
 	for (let j = start; j < end; j++) {
 		const token = tokens[j]!;
-		if (REDIRECT_OPERATORS.has(token)) {
-			j += tokens[j + 1] === "&" ? 2 : 1;
+		if (REDIRECT_OPERATORS.has(token) && !isEscapedOrQuotedOperator(tokens, j)) {
+			j = redirectionEndAt(tokens, j) - 1;
 		} else if (token === "<") {
 			inputs.files.push(tokens[++j] ?? "");
 		} else if (token === "<<") {
@@ -744,10 +752,16 @@ function parseSqlInputs(tokens: readonly string[], start: number, end: number, s
 			inputs.positionals.push(j);
 		} else {
 			if (spec.infoFlags.has(token)) inputs.informational = true;
-			const next = j + 1 < end ? tokens[j + 1] : undefined;
+			let nextIndex = j + 1;
+			for (;;) {
+				const afterValueRedirect = redirectionEndAt(tokens, nextIndex);
+				if (afterValueRedirect === nextIndex) break;
+				nextIndex = afterValueRedirect;
+			}
+			const next = nextIndex < end ? tokens[nextIndex] : undefined;
 			const long = token.startsWith("--") || spec.singleDashLong;
 			const consumed = long ? parseLongOption(token, next, spec, inputs, j) : parseShortCluster(token, next, spec, inputs, j);
-			if (consumed) j++;
+			if (consumed) j = nextIndex;
 		}
 	}
 	if (spec.positionalSql) {
@@ -809,11 +823,12 @@ export function checkRedisCli(tokens: readonly string[], i: number): CheckResult
 	const end = clientEnd(tokens, i + 1);
 	let afterOption = false;
 	for (let j = i + 1; j < end; j++) {
-		const token = tokens[j]!;
-		if (REDIRECT_OPERATORS.has(token) || token === "<") {
-			j++;
+		const afterRedirect = redirectionEndAt(tokens, j);
+		if (afterRedirect !== j) {
+			j = afterRedirect - 1;
 			continue;
 		}
+		const token = tokens[j]!;
 		if (token.startsWith("-") && token !== "-") {
 			afterOption = true;
 			continue;

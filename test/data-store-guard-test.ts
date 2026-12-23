@@ -94,6 +94,14 @@ const redisBlocked = [
 	"redis-cli -h host --tls FLUSHALL",
 	"docker exec cache redis-cli FLUSHALL",
 	"redis-cli $CMD",
+	"redis-cli 2>&1 FLUSHALL",
+	"redis-cli > log FLUSHALL",
+	"redis-cli >$(printf o) FLUSHALL",
+	"redis-cli 2> >(tee o) FLUSHALL",
+	"redis-cli FLUSHALL 2>&1",
+	"redis-cli FLUSHDB 2>/dev/null",
+	"redis-cli 2>/dev/null -p 6379 FLUSHALL",
+	"redis-cli -p 2>/dev/null 6379 FLUSHALL",
 ];
 for (const command of redisBlocked) check(`blocks: ${JSON.stringify(command)}`, blocked(command), true);
 
@@ -106,6 +114,9 @@ const redisAllowed = [
 	"redis-cli INFO",
 	"redis-cli -h $HOST GET k",
 	"redis-cli GET k | grep FLUSHALL",
+	"redis-cli 2>&1 GET k",
+	"redis-cli 2>/dev/null GET k",
+	"redis-cli > FLUSHALL",
 ];
 for (const command of redisAllowed) check(`allows: ${JSON.stringify(command)}`, blocked(command), false);
 
@@ -270,6 +281,23 @@ EOF`,
 	"cat f | docker exec -i db ionice -c 2 -n 7 psql",
 	"cat f | docker exec -i db time -o timings.txt psql",
 	"cat f | docker exec -i db time -f '%E' psql",
+	"psql 2>/dev/null -c \"DROP TABLE t\"",
+	"psql > log -c \"DROP TABLE t\"",
+	"psql 2>&1 -c \"DROP TABLE t\"",
+	"psql >$(printf o) -c \"DROP TABLE t\"",
+	"psql 2> >(tee o) -c \"DROP TABLE t\"",
+	"psql -c 2>/dev/null \"DROP TABLE t\"",
+	"psql -c \"DROP TABLE t\" 2>/dev/null",
+	"psql -U 2>/dev/null root -c \"DROP TABLE t\"",
+	"psql 2> >($row) -c \"DROP TABLE t\"",
+	"sqlite3 2>/dev/null my.db \"DROP TABLE t\"",
+	"sqlite3 2> >(tee o) my.db \"DROP TABLE t\"",
+	"sqlite3 2>&1 my.db \"DELETE FROM t\"",
+	"mysql 2>/dev/null -e \"DROP TABLE t\"",
+	"mysql 2> >(tee o) -e \"DROP TABLE t\"",
+	"mysql 2>&1 -e \"TRUNCATE TABLE t\"",
+	"bash -c 'psql 2> >(tee o) -c \"DROP TABLE t\"'",
+	"bash -c 'redis-cli 2>&1 FLUSHALL'",
 ];
 for (const command of sqlBlocked) check(`blocks: ${JSON.stringify(command)}`, blocked(command), true);
 
@@ -287,6 +315,13 @@ const sqlAllowed = [
 	'psql -c "DELETE FROM sessions WHERE expires < now()"',
 	'psql -c "SELECT 1" > out.txt',
 	'psql -c "SELECT 1" 2>&1 | grep drop',
+	"psql 2> >(tee o) -c \"SELECT 1\"",
+	"psql -c 2>/dev/null \"SELECT 1\"",
+	"psql 2>/dev/null -c \"SELECT 1\"",
+	"psql -U 2>/dev/null root -c \"SELECT 1\"",
+	"psql -c \"SELECT 1\" 2> >(tee o)",
+	"sqlite3 2> >(tee o) my.db \"SELECT 1\"",
+	"sqlite3 2>&1 my.db \"DELETE FROM t WHERE id=1\"",
 	'mysql -e "SHOW TABLES"',
 	"mysql -e \"SELECT * FROM t WHERE name = 'drop'\"",
 	"mysql --help",
