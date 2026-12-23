@@ -38,9 +38,6 @@ export function checkRepositoryRootDeletion(
 	return block(`${JSON.stringify(token)} targets ${repositoryRootReason(target)}`);
 }
 
-
-
-
 function collectDeleteExpansions(operands: readonly string[]): string[] {
 	const targets: string[] = [];
 	for (const operand of operands) {

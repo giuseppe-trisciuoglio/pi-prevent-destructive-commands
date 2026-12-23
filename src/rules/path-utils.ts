@@ -337,25 +337,6 @@ export function globWalk(
 	})();
 }
 
-export function findGlobDirectory(
-	p: string,
-	resolveCwd: string,
-	canContain: (directory: string) => boolean,
-	matches: (directory: string) => boolean,
-	budget: GlobBudget,
-): string | null {
-	const walk = globWalk(p, resolveCwd, canContain, matches, budget);
-	try {
-		for (const value of walk) {
-			if (value !== "tick") return value;
-			if (isGlobBudgetExhausted(budget)) return null;
-		}
-		return null;
-	} finally {
-		walk.return(null);
-	}
-}
-
 function checkGlobBoundary(
 	p: string,
 	resolveCwd: string,
