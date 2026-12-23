@@ -8,7 +8,7 @@ import {
 	sourceCommentBlockReason,
 } from "../src/comment-guard";
 import { loadProjectConfig, resetProjectConfigCache } from "../src/project-config";
-import { runIsolatedTest } from "./helpers";
+import { hasLinearScalingAsync, runIsolatedTest } from "./helpers";
 
 async function expectBlocked(
 	toolName: string,
@@ -742,14 +742,21 @@ runIsolatedTest(
 			"an added '+++ # c' line is a new comment",
 		);
 
-		writeFileSync(join(lineRoot, "big.py"), "x = 1\n".repeat(300_000));
-		const startedAt = Date.now();
-		const bigViolation = await findNewSourceComments(
-			"apply_patch",
-			{ input: `*** Begin Patch\n*** Update File: big.py\n@@\n${" x = 1\n".repeat(2999)} y = 2\n+# c\n*** End Patch` },
-			lineRoot,
-		);
-		assert.ok(Date.now() - startedAt < 200, `hunk search must stay bounded (${Date.now() - startedAt} ms)`);
+		for (const size of [75_000, 300_000]) {
+			writeFileSync(join(lineRoot, `big-${size}.py`), "x = 1\n".repeat(size));
+		}
+		let bigViolation: Awaited<ReturnType<typeof findNewSourceComments>>;
+		const hunkSearchIsLinear = await hasLinearScalingAsync(async (size) => {
+			const violation = await findNewSourceComments(
+				"apply_patch",
+				{
+					input: `*** Begin Patch\n*** Update File: big-${size}.py\n@@\n${" x = 1\n".repeat(size / 100 - 1)} y = 2\n+# c\n*** End Patch`,
+				},
+				lineRoot,
+			);
+			if (size === 300_000) bigViolation = violation;
+		}, 75_000, 300_000);
+		assert.ok(hunkSearchIsLinear, "hunk search must scale linearly");
 		assert.ok(bigViolation !== undefined);
 		writeFileSync(join(lineRoot, "a.txt"), "a\n");
 		writeFileSync(join(lineRoot, "b.py"), "b = 1\n");

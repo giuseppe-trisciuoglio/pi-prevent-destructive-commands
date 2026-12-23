@@ -4,6 +4,7 @@ import {
 	checkToolInputWorkdir,
 } from "../src/rules/workdir-guard";
 import { type CheckResult } from "../src/rules/types";
+import { hasLinearScaling } from "./helpers";
 
 const CWD = "/home/user/projects/demo";
 
@@ -763,13 +764,14 @@ case_("node -e 'var a=\"<b> ls \\\"\\\"/etc\"'", true, "markup-like literal bypa
 case_("node -e 'var a=\"<b> cat x/../../x\"'", true, "markup-like literal bypass stays blocked (#55)");
 case_("node -e 'var a=\"<b> cat ./../../../../etc/passwd\"'", true, "markup-like literal bypass stays blocked (#55)");
 {
-	const started = Date.now();
-	const r = run(`node -e 'var a="<a${" ".repeat(100000)}"'`);
-	const ms = Date.now() - started;
-	const ok = ms < 200 && !r.dangerous;
+	let dangerous = false;
+	const linear = hasLinearScaling((size) => {
+		dangerous = run(`node -e 'var a="<a${" ".repeat(size)}"'`).dangerous;
+	}, 100_000, 400_000);
+	const ok = linear && !dangerous;
 	if (ok) passed++;
 	else failed++;
-	console.log(`${ok ? "PASS" : "FAIL"} unterminated tag followed by 100k spaces is linear - ${ms} ms (#55)`);
+	console.log(`${ok ? "PASS" : "FAIL"} unterminated tag scales linearly (#55)`);
 }
 case_("perl -e 'unlink \"/\"'", true, "slash literal passed to unlink is checked");
 case_("python3 -c \"os.listdir('/ ')\"", true, "slash literal passed to os.listdir is checked");
