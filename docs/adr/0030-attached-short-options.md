@@ -29,13 +29,14 @@ The workdir guard keeps a per-command table of short options whose attached
 value is a file or directory, with the access kind of each option:
 
 - write access (`redirect`, so `/dev/null` stays a discard sink): `-o` of
-  `curl`, `sort`, `patch`, `gcc`, `cc`, `clang`, `g++`, `ld` and `go build`;
-  `-O` and `-P` of `wget`; `-t` of `cp`, `mv`, `install` and `ln`; `-d` of
-  `unzip` and `patch`; `-f` of `tar` when the command creates or updates an
+  `curl`, `sort`, `patch`, `gcc`, `cc`, `clang`, `g++`, `ld`, `go build` and
+  `p4`; `-O` and `-P` of `wget`; `-t` of `cp`, `mv`, `install` and `ln`; `-d`
+  of `unzip` and `patch`; `-f` of `tar` when the command creates or updates an
   archive; `-T` of `sort`;
 - read access: `-T` of `curl`; `-f` of `tar` otherwise; `-f` of `grep`, `awk`
   and `make`; `-a` of `xargs`; `-x` and `-d` of `p4` in global position (before
-  the subcommand).
+  the subcommand only; after it `-d` is the description text of `submit` and
+  `change`, see ADR 0025).
 
 An attached value is checked only when the option is in the table of the
 command being run. Every other attached option keeps its present verdict, so
@@ -75,8 +76,11 @@ files are created inside it.
 The command is recognised through the wrappers the guard already follows
 (`sudo`, `env`, `timeout`, `nice`, `ionice`, `time`, ...), each with its own
 list of options that take a value, including durations with a unit, through
-`xargs` and inside a `find -exec` body. The global options of `p4` that take a
-value are skipped together with it. Issue #143 adds `stdbuf`, `setsid`, `doas`,
+`xargs` and inside a `find -exec` body (`p4 print -o/etc/x //depot/x.c` is
+blocked behind `sudo -u bob`, `timeout 30`, `find -exec` and in the system
+path form, while `p4 print -oout.c //depot/x.c` and
+`p4 print -o src/out.c //depot/x.c` are allowed). The global options of `p4`
+that take a value are skipped together with it. Issue #143 adds `stdbuf`, `setsid`, `doas`,
 `flock`, `caffeinate`, `watch` and `command -p` to the wrappers, each with its
 own option table (`stdbuf -oL`, `doas -u`, `watch -n`, `caffeinate -w`, ...).
 `flock -c` is deliberately left out of the table: its value is a shell command

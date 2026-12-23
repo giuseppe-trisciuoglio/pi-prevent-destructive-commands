@@ -542,11 +542,12 @@ export function collectPerforceDepotSpecIndices(tokens: string[]): Set<number> {
 			redirectPending = false;
 			if (skipNextExempt) {
 				skipNextExempt = false;
-				for (let k = i; k < end; k++) current.add(k);
-			} else if (wordHasSubstitution) {
-				plain = false;
+				if (wordHasSubstitution || hasTokenShellVariable(word)) plain = false;
+				else for (let k = i; k < end; k++) current.add(k);
+			} else {
+				if (wordHasSubstitution) plain = false;
+				if (hasTokenShellVariable(word)) plain = false;
 			}
-			if (skipNextExempt === false && hasTokenShellVariable(word)) plain = false;
 			continue;
 		}
 		if (wordHasSubstitution || hasTokenShellVariable(word)) {
@@ -795,6 +796,7 @@ interface AttachedPathOptionSpec {
 	directories?: string;
 	subcommand?: string;
 	globalOnly?: boolean;
+	globalOptionsOnly?: ReadonlySet<string>;
 	archiveModes?: boolean;
 }
 
@@ -822,7 +824,7 @@ const ATTACHED_PATH_OPTIONS: ReadonlyMap<string, AttachedPathOptionSpec> = new M
 	["awk", { options: new Map([["f", "read"]]) }],
 	["make", { options: new Map([["f", "read"]]), flags: "BLRSbdeiknpqrstvw" }],
 	["xargs", { options: new Map([["a", "read"]]), flags: "0oprtx" }],
-	["p4", { options: new Map([["x", "read"], ["d", "read"]]), flags: "GIVahst", globalOnly: true }],
+	["p4", { options: new Map([["x", "read"], ["d", "read"], ["o", "redirect"]]), flags: "GIVahstq", globalOptionsOnly: new Set(["x", "d"]) }],
 	["tar", { options: new Map([["f", "read"]]), flags: "ABGJMOPRSUWZacdhijklmnoprtuvwxz", archiveModes: true }],
 ]);
 
@@ -879,6 +881,14 @@ function clusterPathOption(tokens: readonly string[], index: number, xargsDelega
 	let position = dashOptions ? 1 : 0;
 	while (position < token.length && !spec.options.has(token[position]!) && spec.flags?.includes(token[position]!)) position++;
 	const option = token[position];
+	if (spec.globalOptionsOnly !== undefined && option !== undefined && spec.globalOptionsOnly.has(option)) {
+		let inGlobals = true;
+		for (let k = head.index + 1; k < index; k++) {
+			if (PERFORCE_GLOBAL_VALUE_OPTIONS.has(tokens[k]!)) k++;
+			else if (!tokens[k]!.startsWith("-")) { inGlobals = false; break; }
+		}
+		if (!inGlobals) return null;
+	}
 	const access = option === undefined ? undefined : spec.options.get(option);
 	if (option === undefined || access === undefined) return null;
 	const archiveMode = spec.archiveModes === true && tarCreatesArchive(tokens, head.index);

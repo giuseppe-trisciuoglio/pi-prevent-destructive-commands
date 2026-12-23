@@ -74,7 +74,11 @@ written after an output option or a redirection in a `p4` command is a local
 file destination, not a depot spec, and stays checked, also in grouped
 form (`-qo`), while the command itself goes on after the redirection
 (`p4 files > out.txt //depot/...` is allowed, and its redirect target
-stays checked). Only `-o` is an output option of `p4`, so a clustered
+stays checked). A value attached to `-o` is checked as a write path
+through the per-command table of ADR 0030, in every form
+(`p4 print -o/etc/x //depot/x.c`, `p4 print -qo/etc/x //depot/x.c`,
+also behind wrappers, in `find -exec` and in the system path form),
+while a value inside the workdir stays allowed. Only `-o` is an output option of `p4`, so a clustered
 form whose letters carry no `o` (`p4 fstat -Ol //depot/x.c`) reads the
 following operand as a spec. The same applies to the values of the global
 options `-x` and `-d`, which name local files (`p4 -x //etc/passwd files`
