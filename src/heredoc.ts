@@ -28,6 +28,7 @@ export interface HeredocExtraction {
 	/** Heredoc bodies, in the order the shell would consume them. */
 	bodies: string[];
 	expands: boolean[];
+	openLine: boolean;
 }
 
 interface PendingHeredoc {
@@ -69,6 +70,7 @@ export function extractHeredocs(command: string): HeredocExtraction | null {
 	const textLines: string[] = [];
 	const bodies: string[] = [];
 	const expands: boolean[] = [];
+	let openLine = false;
 
 	let i = 0;
 	while (i < lines.length) {
@@ -76,6 +78,7 @@ export function extractHeredocs(command: string): HeredocExtraction | null {
 		if (pending === null) return null;
 
 		textLines.push(lines[i]);
+		if (pending.length > 0 && staysOpen(lines[i])) openLine = true;
 		i++;
 
 		// With several redirects on one line the shell reads the bodies in the
@@ -96,7 +99,37 @@ export function extractHeredocs(command: string): HeredocExtraction | null {
 		}
 	}
 
-	return { text: textLines.join("\n"), bodies, expands };
+	return { text: textLines.join("\n"), bodies, expands, openLine };
+}
+
+function staysOpen(line: string): boolean {
+	let quote: "'" | '"' | "`" | "$'" | null = null;
+	let braces = 0;
+	for (let i = 0; i < line.length; i++) {
+		const character = line[i]!;
+		if (character === "\\" && quote !== "'") {
+			if (i + 1 >= line.length) return true;
+			i++;
+			continue;
+		}
+		if (quote !== null) {
+			if (character === (quote === "$'" ? "'" : quote)) quote = null;
+			continue;
+		}
+		if (character === "#" && (i === 0 || /[\s;&|()<>]/.test(line[i - 1]!))) break;
+		if (character === "$" && line[i + 1] === "'") {
+			quote = "$'";
+			i++;
+		} else if (character === "'" || character === '"' || character === "`") {
+			quote = character;
+		} else if (character === "$" && line[i + 1] === "{") {
+			braces++;
+			i++;
+		} else if (character === "}" && braces > 0) {
+			braces--;
+		}
+	}
+	return quote !== null || braces > 0;
 }
 
 /**

@@ -59,9 +59,12 @@ A body is simple when all of these hold:
   - `sed` whose script touches no file, with the script as operand or with
     `-e`, `--expression` and the valueless options (`-n`, `-E`, `-r`, `-s`,
     `-u`, `-z`, `--quiet`, ...). The `e` command, the `s///e` flag, `-f`, `-i`,
-    `w`, `r` and any other option keep the previous verdict.
+    `w`, `r` and any other option keep the previous verdict. So do `-l` and
+    `--line-length`: GNU sed reads a value after `-l`, BSD sed does not.
   - `awk` with an inline program and only the options `-F`, `-v`,
-    `--field-separator` and `--assign`. Every other option keeps the previous
+    `--field-separator=` and `--assign=`. The long forms with a separate value
+    keep the previous verdict, because macOS awk ignores them and reads the next
+    word as the program. Every other option keeps the previous
     verdict, because `-f`, `-E`, `-i`, `-l`, `-D` and the like load or run other
     code. The program must have no `system`, no `getline`, no pipes, no output
     redirections and no `@` directives.
@@ -72,6 +75,10 @@ A body is simple when all of these hold:
   an expansion, a glob or ANSI-C quoting keeps the previous verdict, as does an
   unquoted expansion anywhere else among the arguments, which could add
   options.
+- An option is accepted only when the number of values it takes is certain.
+- None of these filters applies when a command line with a heredoc ends with an
+  unquoted backslash, inside quotes or backticks, or inside `${`: the command
+  goes on after the body, and that part is not checked.
 - An `awk` program is not taken as a file name by the next condition, so
   `awk '{ print $1 }'` is allowed with `print(...)` in the body.
 - No later shell, interpreter or path command names a file that the program
@@ -204,10 +211,22 @@ Data filters that keep the previous verdict although they are harmless (#147):
   `awk -v x=1` is blocked when the body holds `x` or `1`.
 - `sed --regexp-extended` and other long options not listed above, and the `a`,
   `i` and `c` commands (`sed '1i header'`).
-- `jq` options that take two values (`--arg name value`, `--argjson`,
-  `--slurpfile`, `--rawfile`) before the filter `.`.
+- `jq --color-output`, `jq --monochrome-output` and other options not listed
+  above, before the filter `.`.
+- `awk -F '&'`, `awk -F $'\t'` and `awk` or `sed` programs written on several
+  lines.
+- `python3 -Bm json.tool` and `python3 -m json.tool -`.
+- `sed -l` and `awk --assign x=1` or `--field-separator ,` with a separate
+  value.
 - An unquoted expansion among the arguments (`sed -n 1p $FILE`).
 - `|& jq .` and `<<-'EOF' | jq .`.
+
+One harmful case is allowed: a variable that holds an option, as in
+`sed -e 's/a/b/' "$FILE"` with `FILE=-fs.sed`, loads a script. A quoted
+variable after the script is read as a file name.
+
+A command line that ends with a backslash after a command which main already
+accepts, such as `| cat \` followed by `| bash`, is still not checked.
 
 A Python or Node body with `-c`, `-e`, `-m` or a script operand keeps the shell
 analysis for its stdin data. The existing `python3 <<'PY'` body
