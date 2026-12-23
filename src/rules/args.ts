@@ -26,7 +26,7 @@ export function expansionEnd(tokens: readonly string[], headIndex: number): numb
 	let cursor = headIndex + 1;
 	while (cursor < tokens.length) {
 		const token = tokens[cursor]!;
-		if (isShellOperator(tokens, cursor) && (token === "(" || token === "<" || token === ">")) depth++;
+		if (isShellOperator(tokens, cursor) && token === "(") depth++;
 		else if (isShellOperator(tokens, cursor) && token === ")") {
 			depth--;
 			cursor++;

