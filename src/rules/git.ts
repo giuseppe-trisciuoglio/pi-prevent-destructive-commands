@@ -5,7 +5,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { SHELL_OPERATORS } from "../config";
 import { isGluedToPrevious, isShellOperator, tokenSource } from "../tokenizer";
-import { argumentsAroundRedirections } from "./args";
+import { argumentIndicesAroundRedirections, argumentsAroundRedirections } from "./args";
 import { resolvePath } from "./path-utils";
 import { type ShellWord, scanShellWords } from "./shell-words";
 import { type CheckResult, SAFE, block } from "./types";
@@ -198,7 +198,8 @@ function hasPathLikeCheckoutOperand(args: string[]): boolean {
 }
 
 function subcommandArguments(tokens: string[], subIndex: number): SubcommandArguments {
-	const own = ownArguments(tokens.slice(subIndex + 1));
+	const indices = argumentIndicesAroundRedirections(tokens, subIndex + 1, true);
+	const own = indices.map((index) => tokens[index]!);
 	const source = tokenSource(tokens);
 	const scan = source === undefined ? null : scanShellWords(source.text);
 	const unclosedFallback = () => {
@@ -209,7 +210,7 @@ function subcommandArguments(tokens: string[], subIndex: number): SubcommandArgu
 			if (token === "") return false;
 			if (token.startsWith("\n") || token.startsWith("\r\n")) return false;
 			if (dashesBeforeNewline && k > firstNewlineIndex) return false;
-			if (token === "." && !hasNewline && isGluedToPrevious(tokens, subIndex + 1 + k)) return false;
+			if (token === "." && !hasNewline && isGluedToPrevious(tokens, indices[k]!)) return false;
 			return true;
 		});
 	};
@@ -237,7 +238,7 @@ function subcommandArguments(tokens: string[], subIndex: number): SubcommandArgu
 		words.set(id, word);
 	}
 	const leadingTokens = own.filter((_, k) => {
-		const position = source.starts[subIndex + 1 + k]!;
+		const position = source.starts[indices[k]!]!;
 		const id = scan.wordIndexByCharacter[position]!;
 		return id !== -1 && scan.words[id]!.start === position;
 	});

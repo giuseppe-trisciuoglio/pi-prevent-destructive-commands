@@ -579,6 +579,7 @@ export const HEREDOC_EXECUTOR_COMMANDS: ReadonlySet<string> = new Set([
 	"sqlite3",
 	"psql",
 	"mysql",
+	"mariadb",
 ]);
 
 /** `find` flags that delegate execution. */
@@ -767,6 +768,19 @@ export interface SqlClientSpec {
 	positionalSql: boolean;
 }
 
+const MYSQL_CLIENT_SPEC: SqlClientSpec = {
+	inlineShort: "e",
+	inlineLong: ["execute", "init-command"],
+	fileShort: "",
+	fileLong: [],
+	valueShort: "uhPDSO",
+	attachedOnlyShort: "p",
+	valueLong: new Set(["user", "host", "port", "database", "socket", "default-character-set", "protocol"]),
+	infoFlags: new Set(["-V", "--version", "-?", "--help", "-I"]),
+	singleDashLong: false,
+	positionalSql: false,
+};
+
 /** SQL clients inspected for destructive statements, keyed by command name. */
 export const SQL_CLIENTS: Readonly<Record<string, SqlClientSpec>> = {
 	psql: {
@@ -794,18 +808,8 @@ export const SQL_CLIENTS: Readonly<Record<string, SqlClientSpec>> = {
 		singleDashLong: false,
 		positionalSql: false,
 	},
-	mysql: {
-		inlineShort: "e",
-		inlineLong: ["execute", "init-command"],
-		fileShort: "",
-		fileLong: [],
-		valueShort: "uhPDSO",
-		attachedOnlyShort: "p",
-		valueLong: new Set(["user", "host", "port", "database", "socket", "default-character-set", "protocol"]),
-		infoFlags: new Set(["-V", "--version", "-?", "--help", "-I"]),
-		singleDashLong: false,
-		positionalSql: false,
-	},
+	mysql: MYSQL_CLIENT_SPEC,
+	mariadb: MYSQL_CLIENT_SPEC,
 	sqlite3: {
 		inlineShort: "",
 		inlineLong: ["cmd"],
@@ -819,6 +823,10 @@ export const SQL_CLIENTS: Readonly<Record<string, SqlClientSpec>> = {
 		positionalSql: true,
 	},
 };
+
+export function isMysqlClient(command: string): boolean {
+	return SQL_CLIENTS[command] === MYSQL_CLIENT_SPEC;
+}
 
 /** Command names of the SQL clients in `SQL_CLIENTS`. */
 export const SQL_CLIENT_COMMANDS: ReadonlySet<string> = new Set(Object.keys(SQL_CLIENTS));
@@ -944,6 +952,76 @@ export const SQL_CLIENT_LAUNCHERS: ReadonlyMap<string, readonly SqlClientLaunche
 				flags: optionSet("-4 -6 -A -a -C -f -G -g -K -k -M -N -n -q -s -T -t -V -v -X -x -Y -y"),
 			},
 		],
+	],
+]);
+
+export const ARGUMENT_ONLY_COMMANDS: ReadonlySet<string> = optionSet(
+	"cat ls head tail wc stat file diff mkdir cd cp mv touch grep egrep fgrep which systemctl service",
+);
+
+export const OUTPUT_DATA_COMMANDS: ReadonlySet<string> = optionSet("cat grep egrep fgrep head tail wc");
+
+export const ARGUMENT_ONLY_SUBCOMMANDS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+	["npm", optionSet("install i add uninstall remove view info ls")],
+	["pnpm", optionSet("install i add uninstall remove view info ls")],
+	["yarn", optionSet("add remove info")],
+	["pip", optionSet("install uninstall show")],
+	["pip3", optionSet("install uninstall show")],
+	["apt", optionSet("install remove purge show")],
+	["apt-get", optionSet("install remove purge")],
+	["brew", optionSet("install uninstall reinstall upgrade info services")],
+]);
+
+export interface ContainerCli {
+	readonly globals: SqlClientLauncher;
+	readonly idle: ReadonlySet<string>;
+	readonly groups: ReadonlyMap<string, ContainerCli>;
+}
+
+function containerCli(
+	values: readonly string[],
+	flags: readonly string[],
+	idle: string,
+	groups: readonly [string, ContainerCli][] = [],
+): ContainerCli {
+	return {
+		globals: {
+			subcommands: [],
+			operands: 0,
+			valueOptions: optionSet(...values),
+			flags: optionSet(...flags),
+			unknownOptions: "stop",
+		},
+		idle: optionSet(idle),
+		groups: new Map(groups),
+	};
+}
+
+const COMPOSE_IDLE = "up down restart logs stop start ps pull build rm kill top pause unpause port config images";
+const CONTAINER_IDLE = "logs inspect stop start restart rm pull ps kill cp top stats rmi port wait pause unpause images";
+const COMPOSE_CLI = containerCli(
+	[DOCKER_GLOBAL_VALUES, COMPOSE_GLOBAL_VALUES],
+	[DOCKER_GLOBAL_FLAGS, COMPOSE_GLOBAL_FLAGS],
+	COMPOSE_IDLE,
+);
+
+export const CONTAINER_CLIS: ReadonlyMap<string, ContainerCli> = new Map([
+	[
+		"docker",
+		containerCli([DOCKER_GLOBAL_VALUES], [DOCKER_GLOBAL_FLAGS], CONTAINER_IDLE, [
+			["compose", COMPOSE_CLI],
+			["container", containerCli([DOCKER_GLOBAL_VALUES], [DOCKER_GLOBAL_FLAGS], CONTAINER_IDLE)],
+		]),
+	],
+	["docker-compose", COMPOSE_CLI],
+	["podman", containerCli([PODMAN_GLOBAL_VALUES], [PODMAN_GLOBAL_FLAGS], CONTAINER_IDLE)],
+	[
+		"kubectl",
+		containerCli(
+			["-n --namespace --context --cluster --user --kubeconfig -s --server"],
+			["--insecure-skip-tls-verify"],
+			"logs get describe delete port-forward cp rollout scale top",
+		),
 	],
 ]);
 

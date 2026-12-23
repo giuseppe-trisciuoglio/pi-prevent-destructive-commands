@@ -14,6 +14,7 @@ const NO_NETWORK_GUARD = { gitGuardsEnabled: true, networkGuardEnabled: false };
 const project = makeProject();
 writeFileSync(join(project, "schema.sql"), "CREATE TABLE t (id int);\nSELECT 1;\n");
 writeFileSync(join(project, "wipe.sql"), "SELECT 1;\nTRUNCATE t;\n");
+writeFileSync(join(project, "drop.sql"), "DROP TABLE t;\n");
 writeFileSync(join(project, "nested.sql"), "\\i wipe.sql\n");
 writeFileSync(join(project, "include.sql"), ".read wipe.sql\n");
 
@@ -143,6 +144,21 @@ const sqlBlocked = [
 	'mysql -e "$SQL"',
 	"mysql db < wipe.sql",
 	'mysql --init-command="DROP TABLE t"',
+	'mariadb -e "DROP TABLE t"',
+	'mariadb app -e "TRUNCATE t"',
+	'mariadb -e "DELETE FROM t"',
+	'docker exec db mariadb -e "DROP TABLE t"',
+	'mariadb app < drop.sql',
+	"echo 'DROP TABLE t' | mariadb app",
+	'mariadb -e "DROP DATABASE d"',
+	'mariadb -uroot -psecret db -e "TRUNCATE t"',
+	'mariadb --execute="DROP TABLE t"',
+	'mariadb --execute "DROP TABLE t"',
+	'mariadb -eDROP\\ TABLE\\ t',
+	'mariadb -e "SELECT 1" -e "DELETE FROM t"',
+	'mariadb -e "$SQL"',
+	"mariadb db < wipe.sql",
+	'mariadb --init-command="DROP TABLE t"',
 	'sqlite3 app.db "DROP TABLE t"',
 	'sqlite3 app.db "SELECT 1" "DELETE FROM t"',
 	'sqlite3 -cmd "DROP TABLE t" app.db',
@@ -154,6 +170,7 @@ const sqlBlocked = [
 	"sqlite3 app.db < include.sql",
 	'echo "DROP TABLE t" | psql',
 	"cat dump.sql | mysql db",
+	"cat dump.sql | mariadb db",
 	"cat x.sql | psql",
 	"pg_dump a | psql b",
 	"cat x.sql | sudo -u postgres psql",
@@ -178,6 +195,12 @@ SQL`,
 	`mysql db <<'SQL'
 DELETE FROM t;
 SQL`,
+	`mariadb db <<'SQL'
+DELETE FROM t;
+SQL`,
+	`mariadb app <<'SQL'
+DROP TABLE t;
+SQL`,
 	`sqlite3 app.db <<EOF
 DROP TABLE t;
 EOF`,
@@ -196,6 +219,7 @@ EOF`,
 	"cat dump.sql | kubectl exec -i pod -- psql",
 	"cat dump.sql | ssh localhost psql",
 	'echo "DROP TABLE t" | docker exec -i db mysql',
+	'echo "DROP TABLE t" | docker exec -i db mariadb',
 	'cat dump.sql | docker exec -i -e PGPASSWORD="$PW" db psql',
 	"cat dump.sql | docker exec -i -e PGPASSWORD='x' db psql",
 	'cat dump.sql | docker exec -i --user="postgres" db psql',
@@ -269,6 +293,19 @@ const sqlAllowed = [
 	"mysql --version",
 	"mysql -uroot -psecret db",
 	"mysql db < schema.sql",
+	'mariadb -e "SHOW TABLES"',
+	"mariadb -e \"SELECT * FROM t WHERE name = 'drop'\"",
+	"mariadb --help",
+	"mariadb --version",
+	"mariadb -uroot -psecret db",
+	"mariadb db < schema.sql",
+	'mariadb -e "/* x */ SELECT 1"',
+	'mariadb -e "SELECT 1"',
+	"mariadb-dump mydb > dump.sql",
+	"mariadb-admin drop mydb",
+	"docker exec mariadb ls",
+	"docker run mariadb",
+	"docker compose up mariadb",
 	'sqlite3 app.db ".tables"',
 	'sqlite3 app.db ".schema users"',
 	'sqlite3 app.db "SELECT count(*) FROM t"',
@@ -342,6 +379,129 @@ SELECT 'drop';
 EOF`,
 ];
 for (const command of sqlAllowed) check(`allows: ${JSON.stringify(command)}`, blocked(command), false);
+
+for (const [command, expected] of [
+	...sqlBlocked.filter((command) => /\bmysql\b/.test(command)).map((command) => [command, true] as const),
+	...sqlAllowed.filter((command) => /\bmysql\b/.test(command)).map((command) => [command, false] as const),
+]) {
+	const replaced = command.replace(/\bmysql\b/g, "mariadb");
+	check(`mariadb parity: ${JSON.stringify(replaced)}`, blocked(replaced), expected);
+}
+
+const body = "<<'SQL'\nDROP TABLE t;\nSQL";
+const piped = (receiver: string) => `cat <<'SQL' | ${receiver}\nDROP TABLE t;\nSQL`;
+
+const argumentOnly = [
+	`cat > m.sql ${body}\ndocker compose up -d @`,
+	`cat > m.sql ${body}\ndocker compose restart @`,
+	`cat > m.sql ${body}\ndocker logs @`,
+	`cat > m.sql ${body}\n@ --version`,
+	`cat > m.sql ${body}\nbrew services restart @`,
+	`cat > m.sql ${body}\nnpm install @`,
+	`cat > m.sql ${body}\ngrep -c DROP m.sql && echo @`,
+	"docker exec -i @ cat < drop.sql",
+	'docker exec @ echo -e "DROP TABLE t"',
+	"docker run --rm -i @ cat < drop.sql",
+	"docker compose up @ < drop.sql",
+	"docker compose exec -T @ cat < drop.sql",
+	"docker exec -i @ sh -c 'cat > /tmp/m.sql' < drop.sql",
+	"kubectl exec -i @ -- cat < drop.sql",
+	"cat @ < drop.sql",
+	"ls @ < drop.sql",
+	"npm install @ < drop.sql",
+	"systemctl status @ < drop.sql",
+	"node --require @ app.js < drop.sql",
+	'echo @ -e "DROP TABLE t"',
+	"printf '%s\\n' @ -e \"DROP TABLE t\"",
+	piped("grep @"),
+	piped("docker exec -i @ cat"),
+	piped("docker compose exec -T @ cat"),
+	piped("ssh @ cat"),
+	`docker run --rm -i @ cat ${body}`,
+	`node --require @ app.js ${body}`,
+];
+const runsAsClient = [
+	'docker exec @ @ -e "DROP TABLE t"',
+	"docker exec -i @ @ app < drop.sql",
+	"docker exec -i @ sh -c '@ app' < drop.sql",
+	"docker exec -i $C @ app < drop.sql",
+	"kubectl exec -i @ -- @ app < drop.sql",
+	`docker run --rm -i @ @ -h db ${body}`,
+	'docker run --entrypoint @ img -e "DROP TABLE t"',
+	'sudo -u @ @ -e "DROP TABLE t"',
+	'$SUDO @ -e "DROP TABLE t"',
+	'stdbuf -o0 @ -e "DROP TABLE t"',
+	'docker exec --unknown x @ echo -e "DROP TABLE t"',
+	'ssh @ cat x ";" @ -e "DROP TABLE t"',
+	'echo @ -e "DROP TABLE t" | sh',
+	'echo @ -e "DROP TABLE t" > x.sh && sh x.sh',
+	"sh -c \"$(echo @ -e 'DROP TABLE t')\"",
+	'echo a | xargs @ -e "DROP TABLE t"',
+	'if true; then @ -e "DROP TABLE t"; fi',
+	piped("@ app"),
+	piped("docker exec -i @ @ app"),
+	piped("tee log | @ app"),
+	piped("$DB; @ --version"),
+	piped("docker exec -i db sh -c '@ app'; @ --version"),
+	`cat > m.sql ${body}\n@ app < m.sql`,
+	`cat > m.sql ${body}\ncat m.sql | @ app`,
+	`cat > schema.sql ${body}\n@ app < schema.sql`,
+	`cat > schema.sql ${body}\n@ app -e "source schema.sql"`,
+	`{ @ app; } ${body}`,
+	`(cd . && @ app) ${body}`,
+];
+for (const name of ["mariadb", "mysql", "psql"]) {
+	const forClient = (command: string) => {
+		const named = command.replaceAll("@", name);
+		return name === "psql" ? named.replaceAll('-e "DROP', '-c "DROP').replaceAll("-e 'DROP", "-c 'DROP").replaceAll('-e "source schema.sql', '-c "\\i schema.sql').replaceAll("psql -h db", "psql -d db") : named;
+	};
+	for (const command of argumentOnly.map(forClient)) check(`client word as argument: ${JSON.stringify(command)}`, blocked(command), false);
+	for (const command of runsAsClient.map(forClient)) check(`client word as command: ${JSON.stringify(command)}`, blocked(command), true);
+}
+
+const restore = (reader: string) => `cat > schema.sql ${body}\n${reader}`;
+const inputReaders = [
+	"<schema.sql Q",
+	"0<schema.sql Q",
+	"<schema.sql sudo -u postgres Q",
+	"sudo <schema.sql Q",
+	"env <schema.sql Q",
+	"A=b <schema.sql Q",
+	"<schema.sql docker exec -i db Q",
+	"docker exec -i db <schema.sql Q",
+	"<schema.sql kubectl exec -i pod -- Q",
+	"2>/dev/null <schema.sql Q",
+	"<$F Q",
+	"Q < <(cat schema.sql)",
+	"exec <schema.sql; Q",
+	"<<<'source schema.sql' Q",
+	"<schema.sql bash -c 'Q'; @ --version",
+	"bash -c 'Q < schema.sql'; @ --version",
+	"sh run.sh < schema.sql && @ --version",
+];
+const inputElsewhere = [
+	"<schema.sql wc -l; docker compose up -d @",
+	"<schema.sql docker exec -i @ cat",
+	"wc -l < schema.sql && docker logs @",
+	"<schema.sql grep -c DROP; @ --version",
+	"<schema.sql docker run --rm -i @ cat",
+];
+for (const [client, name] of [["mariadb app", "mariadb"], ["mysql app", "mysql"], ["psql -d app", "psql"], ["sqlite3 app.db", "sqlite3"]] as const) {
+	const forClient = (reader: string) => restore(reader.replace("Q", () => client).replaceAll("@", name));
+	for (const command of inputReaders.map(forClient)) check(`input redirect to client: ${JSON.stringify(command)}`, blocked(command), true);
+	for (const command of inputElsewhere.map(forClient)) check(`input redirect elsewhere: ${JSON.stringify(command)}`, blocked(command), false);
+}
+
+for (const name of ["mariadb", "mysql"]) {
+	for (const sql of ["/*M!100100 DROP TABLE t */", "/*M! DROP TABLE t */", "/*M!100100 TRUNCATE TABLE t */", "/*M!100100 DELETE FROM t */"]) {
+		for (const command of [`${name} -e "${sql}"`, `docker exec db ${name} app -e "${sql}"`, `${name} app <<< "${sql}"`, `${name} app <<'SQL'\n${sql};\nSQL`]) {
+			check(`executable comment: ${JSON.stringify(command)}`, blocked(command), true);
+		}
+	}
+	for (const sql of ["/*M!100100 SELECT 1 */", "/* M! drop table t */ SELECT 1"]) {
+		check(`harmless comment: ${name} ${sql}`, blocked(`${name} -e "${sql}"`), false);
+	}
+}
 
 // ─── Reasons ─────────────────────────────────────────────────────────────────
 

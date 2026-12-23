@@ -1228,7 +1228,17 @@ check("guards off → git push --dry-run origin main allowed", isBlocked("git pu
 check("guards off → git push origin main && npm version --f allowed", isBlocked("git push origin main && npm version --f", CWD, false), false);
 check("guards off → git push origin main; rg --de foo allowed", isBlocked("git push origin main; rg --de foo", CWD, false), false);
 check("guards off → git push origin main && rm -f a.txt allowed", isBlocked("git push origin main && rm -f a.txt", CWD, false), false);
-check("backtick substitution restoring a path blocked", checkCommand("x=`git checkout HEAD a.ts`", CWD).dangerous, true);
+for (const redirect of ["&>o", "&> o", "&>>o", "&>> o", "&> \"a b\"", "2> >(tee o)", "> >(tee o) 2>&1", "< <(printf '')", ">$(date).txt", "> a$(date)b"]) {
+	check(`git reset ${redirect} --hard blocked`, isBlocked(`git reset ${redirect} --hard HEAD`, CWD, false), true);
+	check(`git push ${redirect} --force blocked`, isBlocked(`git push ${redirect} --force origin main`, CWD, false), true);
+	check(`git tag ${redirect} -d blocked`, isBlocked(`git tag ${redirect} -d v1`, CWD, false), true);
+	check(`git clean ${redirect} -n allowed`, isBlocked(`git clean ${redirect} -n`, CWD, false), false);
+	check(`git reset ${redirect} --hard in a substitution blocked`, isBlocked(`echo $(git reset ${redirect} --hard HEAD)`, CWD, false), true);
+	check(`git clean ${redirect} -n in a substitution allowed`, isBlocked(`echo $(git clean ${redirect} -n)`, CWD, false), false);
+}
+check("redirect before -- with a multiline path blocked", isBlocked("git checkout 2>/dev/null -- a.ts 'a\nb'", CWD, false), true);
+check("quoted parenthesis before --hard blocked", isBlocked("git reset \"(\" --hard", CWD, false), true);
+check("backtick substitution restoring a path blocked",checkCommand("x=`git checkout HEAD a.ts`", CWD).dangerous, true);
 check("checkCommand allows git checkout main -- # it's a note", checkCommand("git checkout main -- # it's a note", CWD).dangerous, false);
 runCheckCases(
 	[

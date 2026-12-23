@@ -558,7 +558,7 @@ export function checkTokens(
 		}
 
 		if (SQL_CLIENT_COMMANDS.has(token)) {
-			const r = forEachCwd((candidate) => checkSqlClient(tokens, i, candidate));
+			const r = forEachCwd((candidate) => checkSqlClient(tokens, i, candidate, depth > 0));
 			if (r.dangerous) return r;
 			continue;
 		}
