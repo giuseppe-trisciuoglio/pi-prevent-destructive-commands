@@ -15,6 +15,7 @@ import {
 	FILE_READING_COMMANDS,
 	FIND_EXEC_FLAGS,
 	HEREDOC_EXECUTOR_COMMANDS,
+	HTTP_CLIENT_COMMANDS,
 	MAX_NESTING_DEPTH,
 	NULL_DEVICE_READ_COMMANDS,
 	PATH_SENSITIVE_COMMANDS,
@@ -42,8 +43,9 @@ import { hasBraceList, hasGlobMagic, hasShellVariable } from "./glob";
 import { hasUncertainOperators, isExpandableToken, isGluedToPrevious, isShellOperator, joinedWord, resetExpandableTokens, sliceTokens } from "../tokenizer";
 import { classifyProgramOperands, extractProgramLiterals, isClassifiedToolCommand, interpreterLanguage, RUNS_CD, type ProgramLanguage } from "./program-operands";
 import { collectSqlInlineInputs } from "./data-store";
+import { NETWORK_GUARD_CLIENTS } from "./network-guard";
 import { collectWrittenOperands } from "./write-operands";
-import { isAbsolute } from "node:path";
+import { basename, isAbsolute } from "node:path";
 import { COMMAND_SEPARATORS } from "../token-segments";
 import {
 	checkBraceExpansions,
@@ -777,7 +779,7 @@ function tarCreatesArchive(tokens: readonly string[], head: number): boolean {
 		const token = tokens[j]!;
 		if (COMMAND_SEPARATORS.has(token)) break;
 		if (TAR_ARCHIVE_LONG_OPTIONS.has(token)) return true;
-		const letters = /^-([A-Za-z]*)/.exec(token)?.[1];
+		const letters = (j === head + 1 ? /^-?([A-Za-z]*)/ : /^-([A-Za-z]*)/).exec(token)?.[1];
 		if (letters !== undefined && TAR_ARCHIVE_LETTERS.test(letters)) return true;
 	}
 	return false;
@@ -791,11 +793,15 @@ function clusterPathOption(tokens: readonly string[], index: number, xargsDelega
 } | null {
 	if (isGluedToPrevious(tokens, index)) return null;
 	const token = tokens[index]!;
-	if (!token.startsWith("-") || token.startsWith("--")) return null;
+	const dashOptions = token.startsWith("-") && !token.startsWith("--");
 	const head = commandHeadAt(tokens, index, xargsDelegate && simpleCommandStart(tokens, index) === 0);
 	if (head === null) return null;
-	const spec = ATTACHED_PATH_OPTIONS.get(head.word);
+	const spec = ATTACHED_PATH_OPTIONS.get(basename(head.word));
 	if (spec === undefined) return null;
+	if (!dashOptions) {
+		if (spec.archiveModes !== true || index !== head.index + 1 || !/^[A-Za-z]+$/.test(token)) return null;
+		if (![...token].every((letter) => spec.options.has(letter) || spec.flags?.includes(letter) === true)) return null;
+	}
 	if (spec.subcommand !== undefined && tokens[head.index + 1] !== spec.subcommand) return null;
 	if (spec.globalOnly) {
 		for (let k = head.index + 1; k < index; k++) {
@@ -803,7 +809,7 @@ function clusterPathOption(tokens: readonly string[], index: number, xargsDelega
 			else if (!tokens[k]!.startsWith("-")) return null;
 		}
 	}
-	let position = 1;
+	let position = dashOptions ? 1 : 0;
 	while (position < token.length && !spec.options.has(token[position]!) && spec.flags?.includes(token[position]!)) position++;
 	const option = token[position];
 	const access = option === undefined ? undefined : spec.options.get(option);
@@ -811,7 +817,7 @@ function clusterPathOption(tokens: readonly string[], index: number, xargsDelega
 	const archiveMode = spec.archiveModes === true && tarCreatesArchive(tokens, head.index);
 	return {
 		position,
-		goOption: head.word === "go",
+		goOption: basename(head.word) === "go",
 		access: archiveMode ? "redirect" : access,
 		directory: spec.directories?.includes(option) === true,
 	};
@@ -1073,6 +1079,13 @@ const WRAPPER_ARGUMENT_SPECS: ReadonlyMap<string, WrapperArgumentSpec> = new Map
 	["nohup", { shortValueLetters: "", longValueOptions: new Set<string>(), durationBeforeCommand: false }],
 	["ionice", { shortValueLetters: "cnpPu", longValueOptions: new Set(["--class", "--classdata", "--pid", "--pgid", "--uid"]), durationBeforeCommand: false }],
 	["time", { shortValueLetters: "fo", longValueOptions: new Set(["--format", "--output"]), durationBeforeCommand: false }],
+	["stdbuf", { shortValueLetters: "ioe", longValueOptions: new Set(["--input", "--output", "--error"]), durationBeforeCommand: false }],
+	["setsid", { shortValueLetters: "", longValueOptions: new Set<string>(), durationBeforeCommand: false }],
+	["doas", { shortValueLetters: "aCu", longValueOptions: new Set<string>(), durationBeforeCommand: false }],
+	["flock", { shortValueLetters: "wE", longValueOptions: new Set(["--timeout", "--conflict-exit-code"]), durationBeforeCommand: false }],
+	["caffeinate", { shortValueLetters: "tw", longValueOptions: new Set<string>(), durationBeforeCommand: false }],
+	["watch", { shortValueLetters: "n", longValueOptions: new Set(["--interval"]), durationBeforeCommand: false }],
+	["command", { shortValueLetters: "", longValueOptions: new Set<string>(), durationBeforeCommand: false }],
 ]);
 
 function shortOptionConsumesNext(token: string, valueLetters: string): boolean {
@@ -1235,7 +1248,7 @@ const COMMAND_SUBSTITUTION_START = /\$\(|`|[<>]\(/;
 function collectDdInputTargets(tokens: readonly string[], xargsDelegate: boolean): Map<number, { value: string; end: number }> {
 	const targets = new Map<number, { value: string; end: number }>();
 	for (let i = 0; i < tokens.length; i++) {
-		if (tokens[i] !== "dd") continue;
+		if (basename(tokens[i]!) !== "dd") continue;
 		const head = commandHeadAt(tokens, i, xargsDelegate);
 		if (head?.index !== i || head.word !== "dd") continue;
 		for (let j = i + 1; j < head.end;) {
@@ -1272,7 +1285,7 @@ const DIRECTORY_COMMANDS: ReadonlySet<string> = new Set([
 
 const COMMAND_RUNNERS: ReadonlySet<string> = new Set(["doas", "busybox", "chroot"]);
 
-function isKnownCommandWord(word: string): boolean {
+export function isKnownCommandWord(word: string): boolean {
 	return (
 		COMMAND_RUNNERS.has(word) ||
 		DIRECTORY_COMMANDS.has(word) ||
@@ -1288,6 +1301,8 @@ function isKnownCommandWord(word: string): boolean {
 		POWER_COMMANDS.has(word) ||
 		SQL_CLIENT_COMMANDS.has(word) ||
 		TEXT_COMMANDS.has(word) ||
+		HTTP_CLIENT_COMMANDS.has(word) ||
+		NETWORK_GUARD_CLIENTS.has(word) ||
 		isClassifiedToolCommand(word) ||
 		interpreterLanguage(word) !== null
 	);
@@ -1633,7 +1648,9 @@ function checkCommandTokens(
 	let acceptsInitialAssignments = true;
 
 	for (const entry of cursor) {
-		const { token, index: i, startsCommand } = entry;
+		const { token: rawToken, index: i, startsCommand } = entry;
+		const rawIsPathCommand = rawToken.startsWith("/") && rawToken.indexOf("/", 1) > 0;
+		const token = rawIsPathCommand && isCommandPosition(tokens, i) && isKnownCommandWord(basename(rawToken)) ? basename(rawToken) : rawToken;
 		const assignment = standaloneAssignment(tokens, i);
 		if (assignment !== null) {
 			if (acceptsInitialAssignments && isLiteralAssignmentValue(assignment.value)) {
@@ -1716,7 +1733,7 @@ function checkCommandTokens(
 		}
 		if (SQL_CLIENTS[token] !== undefined && isRunAsCommand(tokens, i) && !sqlInlineClients.has(i)) {
 			sqlInlineClients.add(i);
-			for (const input of collectSqlInlineInputs(tokens, i)) {
+			for (const input of collectSqlInlineInputs(tokens, i, token)) {
 				sqlInlineIndices.set(input.index, { client: token, text: input.text });
 			}
 		}
@@ -2100,6 +2117,8 @@ function checkCommandTokens(
 
 		// A write target is a path even when it has no `/` (`mv .git x`, `dd of=.git/index`): the
 		// VCS metadata protection must see it. `of=` is dd's operand prefix, not part of the path.
+		const headWord = simpleCommandWord(tokens, simpleCommandStart(tokens, i), simpleCommandEnd(tokens, i));
+		if (rawIsPathCommand && headWord !== null && headWord.index === i && isKnownCommandWord(basename(rawToken))) continue;
 		const expandedToken = expandLiteralAssignments(token, literalAssignments);
 		const writeOperand = writeTargets.has(i) && (!hasShellVariable(token) || expandedToken !== token);
 		const pathToken = writeOperand && expandedToken.startsWith("of=") ? expandedToken.slice("of=".length) : expandedToken;

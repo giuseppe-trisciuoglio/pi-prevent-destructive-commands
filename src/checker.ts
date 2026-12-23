@@ -26,6 +26,8 @@ import {
 	parseCdOperands,
 } from "./cwd-tracking";
 import { NestedVerdicts, checkReadings } from "./comments";
+import { basename } from "node:path";
+import { isKnownCommandWord } from "./rules/workdir-guard";
 import {
 	DELEGATION_COMMANDS,
 	FILE_READING_COMMANDS,
@@ -246,7 +248,8 @@ export function checkTokens(
 	const cursor = createCommandTokenCursor<CwdState<string | null>>(tokens, initialCwdState<string | null>(cwd));
 
 	for (const entry of cursor) {
-		const { token, index: i, startsCommand } = entry;
+		const { token: rawToken, index: i, startsCommand } = entry;
+		const token = (rawToken.startsWith("/") && rawToken.indexOf("/", 1) > 0) && isCommandPosition(tokens, i) && isKnownCommandWord(basename(rawToken)) ? basename(rawToken) : rawToken;
 		let state = entry.currentCwd;
 		if (startsCommand) {
 			state = atCommandStart(tokens, i, state);
@@ -280,11 +283,6 @@ export function checkTokens(
 			continue;
 		}
 
-		// Wrapper commands: sudo rm, env -i rm, timeout 10 rm, …
-		if (WRAPPER_COMMANDS.has(token)) {
-			continue;
-		}
-
 		// Quoted-command wrappers: the first positional argument is a command
 		if (QUOTED_COMMAND_WRAPPERS.has(token)) {
 			const result = forEachCwd((candidate) =>
@@ -298,6 +296,11 @@ export function checkTokens(
 				),
 			);
 			if (result.dangerous) return result;
+			continue;
+		}
+
+		// Wrapper commands: sudo rm, env -i rm, timeout 10 rm, …
+		if (WRAPPER_COMMANDS.has(token)) {
 			continue;
 		}
 
@@ -459,7 +462,7 @@ export function checkTokens(
 		}
 
 		if (SQL_CLIENT_COMMANDS.has(token)) {
-			const r = forEachCwd((candidate) => checkSqlClient(tokens, i, candidate));
+			const r = forEachCwd((candidate) => checkSqlClient(tokens, i, candidate, token));
 			if (r.dangerous) return r;
 			continue;
 		}

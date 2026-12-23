@@ -1,9 +1,9 @@
 # ADR 0030: A path attached to a short option
 
 - Status: accepted
-- Date: 2026-12-22
+- Date: 2026-12-22 (extended 2026-12-23 for wrappers, system paths and old-style `tar`, issue #143)
 - Author: Giuseppe Trisciuoglio
-- Issue: [#125](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/125)
+- Issue: [#125](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/125), [#143](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/143)
 - Related: [ADR 0005](0005-command-operand-classification.md), [ADR 0028](0028-quoted-prose-workdir-guard.md), [#142](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/142)
 
 ## Context
@@ -76,7 +76,30 @@ The command is recognised through the wrappers the guard already follows
 (`sudo`, `env`, `timeout`, `nice`, `ionice`, `time`, ...), each with its own
 list of options that take a value, including durations with a unit, through
 `xargs` and inside a `find -exec` body. The global options of `p4` that take a
-value are skipped together with it.
+value are skipped together with it. Issue #143 adds `stdbuf`, `setsid`, `doas`,
+`flock`, `caffeinate`, `watch` and `command -p` to the wrappers, each with its
+own option table (`stdbuf -oL`, `doas -u`, `watch -n`, `caffeinate -w`, ...).
+`flock -c` is deliberately left out of the table: its value is a shell command
+string, and consuming it would blind the guard to the string.
+
+The command word is also recognised when written with a system path
+(`/usr/bin/curl`): the option table is looked up through the basename, and the
+path form of the command word itself is not checked as a file operand, so
+`/usr/bin/curl -so /dev/null URL` is allowed while `/usr/bin/curl -so/etc/x URL`
+is blocked. The normalisation applies only to multi-segment absolute paths whose
+basename is a command the guard knows, so a single-segment form such as
+`/script` keeps its previous verdict and a path-shaped argument is never
+rewritten. Destructive rules keyed on the command word (path-sensitive
+commands, git, power commands, SQL clients) apply to the basename too, so
+`/usr/bin/psql -c 'DROP TABLE x' db` stays blocked.
+
+`tar` also accepts its options without a dash as the first argument
+(`tar czf /dev/null src`). The first argument after `tar` is read as an
+old-style option cluster when it is a word of letters that are all known `tar`
+letters, and `f` takes its value from the rest of the cluster or, when it is
+the last letter, from the next word. The archive-mode detection sees the
+old-style cluster letters, so `tar czf /etc/x.tgz src` is blocked like
+`tar -czf /etc/x.tgz src`.
 
 `tar -C/etc` and `make -C..` keep their dedicated check, which runs first and
 covers the `-C` value whatever follows it.
@@ -106,6 +129,11 @@ Known limits:
 - a redirection before the option (`2>/dev/null curl -o/etc/x`,
   `curl URL 2>&1 -o/etc/x`);
 - `go -C dir build -o=...` and `go test -o=...` are outside the table.
+- a command word with a single-segment system path (`/script`) keeps the
+  previous verdict instead of being read as the basename;
+- `flock`'s first operand is its lock file, not the command, so attached
+  options of the command behind `flock` are not found.
 
-Follow-up work, not covered here: wrappers the guard does not list (`setsid`,
-`stdbuf`, `doas`, `watch`, `flock`, `caffeinate`, `command -p`).
+Issue #143 covered the wrappers of this ADR together with system-path command
+words and old-style `tar` options. `docker exec`, `parallel`, `npx` and the
+compilers without a list of valueless letters are issue #190.

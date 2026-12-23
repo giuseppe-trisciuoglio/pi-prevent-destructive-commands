@@ -15,6 +15,7 @@ import {
 	type SqlClientSpec,
 } from "../config";
 import { isCommandPosition, isRunAsCommand } from "../cwd-tracking";
+import { basename } from "node:path";
 import { isAttachedToParenthesis, isGluedToPrevious, isShellOperator } from "../tokenizer";
 import { isUnresolvable, readPayloadFile, segmentEnd } from "./remote-api";
 import { type CheckResult, SAFE, block } from "./types";
@@ -440,8 +441,7 @@ function parseSqlInputs(tokens: readonly string[], start: number, end: number, s
 
 // ─── Handlers ────────────────────────────────────────────────────────────────
 
-export function collectSqlInlineInputs(tokens: readonly string[], i: number): SqlInlineInput[] {
-	const client = tokens[i]!;
+export function collectSqlInlineInputs(tokens: readonly string[], i: number, client: string = basename(tokens[i]!)): SqlInlineInput[] {
 	const spec = SQL_CLIENTS[client];
 	if (spec === undefined) return [];
 	return parseSqlInputs(tokens, i + 1, clientEnd(tokens, i + 1), spec).inline;
@@ -453,8 +453,7 @@ export function collectSqlInlineInputs(tokens: readonly string[], i: number): Sq
  * @param i Index of the client token in `tokens`.
  * @param cwd Directory SQL files resolve against.
  */
-export function checkSqlClient(tokens: readonly string[], i: number, cwd: string): CheckResult {
-	const client = tokens[i]!;
+export function checkSqlClient(tokens: readonly string[], i: number, cwd: string, client: string = basename(tokens[i]!)): CheckResult {
 	const spec = SQL_CLIENTS[client];
 	if (spec === undefined) return SAFE;
 	const inputs = parseSqlInputs(tokens, i + 1, clientEnd(tokens, i + 1), spec);

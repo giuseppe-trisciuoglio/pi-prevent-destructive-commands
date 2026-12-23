@@ -7,6 +7,7 @@
  * `--file`, script files) are left unclassified, so they stay checked.
  */
 
+import { basename } from "node:path";
 import { SHELL_OPERATORS } from "../config";
 import { isAttachedValue } from "../tokenizer";
 
@@ -232,14 +233,15 @@ function skipDenoOptions(tokens: readonly string[], j: number): number {
 }
 
 function specFor(command: string): { spec: ToolSpec; name: string } | null {
-	if (command === "grep" || command === "egrep" || command === "fgrep") return { spec: GREP_SPEC, name: "grep" };
-	if (command === "rg") return { spec: RG_SPEC, name: "rg" };
-	if (command === "ag") return { spec: AG_SPEC, name: "ag" };
-	if (command === "awk" || command === "gawk" || command === "mawk" || command === "nawk") return { spec: AWK_SPEC, name: "awk" };
-	if (command === "node" || command === "nodejs" || command === "bun") return { spec: NODE_SPEC, name: "node" };
-	if (/^python[0-9.]*$/.test(command)) return { spec: PYTHON_SPEC, name: "python" };
-	if (command === "ruby") return { spec: RUBY_SPEC, name: "ruby" };
-	if (command === "perl") return { spec: PERL_SPEC, name: "perl" };
+	const base = basename(command);
+	if (base === "grep" || base === "egrep" || base === "fgrep") return { spec: GREP_SPEC, name: "grep" };
+	if (base === "rg") return { spec: RG_SPEC, name: "rg" };
+	if (base === "ag") return { spec: AG_SPEC, name: "ag" };
+	if (base === "awk" || base === "gawk" || base === "mawk" || base === "nawk") return { spec: AWK_SPEC, name: "awk" };
+	if (base === "node" || base === "nodejs" || base === "bun") return { spec: NODE_SPEC, name: "node" };
+	if (/^python[0-9.]*$/.test(base)) return { spec: PYTHON_SPEC, name: "python" };
+	if (base === "ruby") return { spec: RUBY_SPEC, name: "ruby" };
+	if (base === "perl") return { spec: PERL_SPEC, name: "perl" };
 	return null;
 }
 

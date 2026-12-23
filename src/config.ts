@@ -401,6 +401,13 @@ export const WRAPPER_COMMANDS: ReadonlySet<string> = new Set([
 	"timeout",
 	"ionice",
 	"time",
+	"stdbuf",
+	"setsid",
+	"doas",
+	"flock",
+	"caffeinate",
+	"watch",
+	"command",
 ]);
 
 /**
