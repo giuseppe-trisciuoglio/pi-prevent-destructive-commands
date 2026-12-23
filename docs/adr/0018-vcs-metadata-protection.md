@@ -132,10 +132,21 @@ handling (readable, not writable; see
   `.git` is not detected; only unrestricted `find ... -delete` on a repository
   root is blocked, and the restricting-test scan does not model `find`'s
   `-o`/positional semantics (see the decision above).
-- Writes by interpreters and editors stay uncovered. The write classification
-  now also covers `touch`, `mkdir`, in-place `sed` and `perl`, the `rsync`
-  destination, the `patch` file operand, and `tar`/`unzip` extraction
-  directories, so those commands cannot write into VCS metadata directories
-  or installed-skills roots either.
+- `src/rules/write-operands.ts` holds one option table per command for `touch`,
+  `mkdir`, in-place `sed` and `perl`, the `rsync` destination, the `patch` file
+  operand and `-d`/`--directory`, and `tar`/`unzip` extraction directories. The
+  workdir guard adds a block only when a listed operand may be read but not
+  written (VCS metadata, installed skills, temp root), on top of its other
+  checks. An operand that cannot be resolved statically (`"$FILE"`, `$(...)`)
+  therefore keeps the verdict of those checks.
+- Writes by interpreters and editors stay uncovered. So do these forms:
+  `gtar`/`bsdtar`, `cp --target-directory=.git`, `tar -x`/`unzip` without
+  `-C`/`-d` after `cd .git`, operands that come from a `for` loop or a pipe
+  (`echo .git/x | xargs touch`, `find .git | xargs sed -i ...`), and, for `cp`
+  and the other write commands outside the list above, quoted paths containing
+  a space.
+- The temp root itself counts as a write target for the listed commands, so
+  `mkdir -p /tmp` and `rsync -a src/ /tmp` are blocked; paths below it, and
+  `rsync -a src/ /tmp/`, are not.
 - Block results carry `kind: "vcs-metadata"` (see `src/rules/types.ts`) so
   callers decide on the marker, not on the reason wording.

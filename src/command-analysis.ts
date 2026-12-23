@@ -1,5 +1,5 @@
 import { basename, extname, normalize } from "node:path";
-import { HEREDOC_EXECUTOR_COMMANDS, SHELL_COMMANDS, SHELL_OPERATORS, SQL_CLIENT_COMMANDS, WRITE_REDIRECT_OPERATORS, WRAPPER_COMMANDS } from "./config";
+import { HEREDOC_EXECUTOR_COMMANDS, SHELL_COMMANDS, SHELL_OPERATORS, SQL_CLIENT_COMMANDS, WRAPPER_COMMANDS } from "./config";
 import { extractHeredocs } from "./heredoc";
 import { forEachPositionalArg } from "./rules/args";
 import { interpreterLanguage, interpreterProgramInput, simpleProgramLiterals } from "./rules/program-operands";
@@ -1704,8 +1704,6 @@ export function classifySedOperands(
 	let emptyBackupSuffix = false;
 	let positionalCount = 0;
 	let afterEmptyToken = false;
-	let inPlace = false;
-	const inputIndices: number[] = [];
 
 	const addScript = (
 		tokenIndex: number,
@@ -1730,27 +1728,7 @@ export function classifySedOperands(
 
 	while (cursor < endIndex) {
 		const token = tokens[cursor];
-		if (token === undefined || (COMMAND_SEPARATORS.has(token) && SHELL_OPERATORS.has(token))) break;
-		if (token === "&") {
-			const next = tokens[cursor + 1];
-			if (next === ">" || next === ">>") {
-				const target = tokens[cursor + 2];
-				if (target === undefined || COMMAND_SEPARATORS.has(target)) break;
-				cursor += 3;
-				continue;
-			}
-		}
-		if (WRITE_REDIRECT_OPERATORS.has(token) || token === "<" || token === "<<") {
-			const target = tokens[cursor + 1];
-			if (target === undefined) break;
-			if (target === "&") {
-				if (tokens[cursor + 2] === undefined) break;
-				cursor += 3;
-			} else if (COMMAND_SEPARATORS.has(target)) break;
-			else cursor += 2;
-			continue;
-		}
-		if (SHELL_OPERATORS.has(token)) break;
+		if (token === undefined || SHELL_OPERATORS.has(token)) break;
 
 		if (expectsExpression) {
 			addScript(cursor, token, "expression");
@@ -1785,8 +1763,6 @@ export function classifySedOperands(
 			cursor++;
 			continue;
 		}
-		if (!optionsEnded && token.startsWith("--in-place")) inPlace = true;
-		if (!optionsEnded && /^-[A-Za-z]*[iI]/.test(token) && token !== "-") inPlace = true;
 		if (!optionsEnded && token.startsWith("-") && token !== "-") {
 			if ((token === "--expression=" || token === "--file=") && isAttachedValue(tokens, cursor + 1)) {
 				const value = tokens[cursor + 1]!;
@@ -1861,9 +1837,6 @@ export function classifySedOperands(
 		if (!expressionProvided && !scriptFileProvided && positionalCount === 0) {
 			const allowSlashScript = !emptyBackupSuffix || !token.startsWith("/") || sedScriptAndFileFollow(tokens, cursor, endIndex, implicitInputFiles);
 			if (allowSlashScript) addScript(cursor, token, "positional");
-			else inputIndices.push(cursor);
-		} else {
-			inputIndices.push(cursor);
 		}
 		afterEmptyToken ||= token === "";
 		positionalCount++;
@@ -1882,15 +1855,6 @@ export function classifySedOperands(
 			nonFileScriptIndices.add(chunk.index);
 		} else if (chunk.mainBlocks) {
 			unsafeInlineScript = true;
-		}
-	}
-
-	if (inPlace) {
-		for (const index of inputIndices) {
-			const path = tokens[index]!;
-			if (path === "{}") continue;
-			fileOperands.push({ path, access: "write" });
-			nonFileScriptIndices.delete(index);
 		}
 	}
 
