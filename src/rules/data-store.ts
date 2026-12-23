@@ -9,10 +9,13 @@ import {
 	REDIS_DESTRUCTIVE_COMMANDS,
 	SHELL_OPERATORS,
 	SQL_CLIENTS,
+	SQL_CLIENT_LAUNCHERS,
 	SQL_STATEMENT_CLASSES,
+	type SqlClientLauncher,
 	type SqlClientSpec,
 } from "../config";
-import { isRunAsCommand } from "../cwd-tracking";
+import { isCommandPosition, isRunAsCommand } from "../cwd-tracking";
+import { isShellOperator } from "../tokenizer";
 import { isUnresolvable, readPayloadFile, segmentEnd } from "./remote-api";
 import { type CheckResult, SAFE, block } from "./types";
 
@@ -229,6 +232,67 @@ function isPipedInto(tokens: readonly string[], i: number): boolean {
 	return false;
 }
 
+function isLauncherOption(token: string): boolean {
+	return token.startsWith("-") && token !== "-";
+}
+
+function scanStartedCommands(
+	tokens: readonly string[],
+	j: number,
+	end: number,
+	spec: SqlClientLauncher,
+	matched: number,
+	operandsLeft: number,
+	found: Set<number>,
+	seen: Set<string>,
+): void {
+	if (j >= end || isShellOperator(tokens, j)) return;
+	const state = `${j}:${matched}:${operandsLeft}`;
+	if (seen.has(state)) return;
+	seen.add(state);
+	const token = tokens[j]!;
+	if (token === "--") {
+		if (matched === spec.subcommands.length && j + 1 < end && !isShellOperator(tokens, j + 1)) found.add(j + 1);
+		return;
+	}
+	if (isLauncherOption(token)) {
+		scanStartedCommands(tokens, j + 1, end, spec, matched, operandsLeft, found, seen);
+		if (!token.includes("=")) scanStartedCommands(tokens, j + 2, end, spec, matched, operandsLeft, found, seen);
+		return;
+	}
+	if (matched < spec.subcommands.length) {
+		if (token !== spec.subcommands[matched]) return;
+		scanStartedCommands(tokens, j + 1, end, spec, matched + 1, operandsLeft, found, seen);
+		return;
+	}
+	if (operandsLeft > 0) {
+		scanStartedCommands(tokens, j + 1, end, spec, matched, operandsLeft - 1, found, seen);
+		return;
+	}
+	found.add(j);
+}
+
+function launcherSegmentEnd(tokens: readonly string[], start: number): number {
+	let j = start;
+	while (j < tokens.length && !isShellOperator(tokens, j)) j++;
+	return j;
+}
+
+export function isStartedByLauncher(tokens: readonly string[], i: number): boolean {
+	for (let k = i - 1; k >= 0; k--) {
+		if (isShellOperator(tokens, k)) break;
+		const specs = SQL_CLIENT_LAUNCHERS.get(tokens[k]!);
+		if (specs === undefined || !isCommandPosition(tokens, k)) continue;
+		const end = launcherSegmentEnd(tokens, k + 1);
+		for (const spec of specs) {
+			const found = new Set<number>();
+			scanStartedCommands(tokens, k + 1, end, spec, 0, spec.operands, found, new Set());
+			if (found.has(i)) return true;
+		}
+	}
+	return false;
+}
+
 export interface SqlInlineInput {
 	index: number;
 	text: string;
@@ -364,7 +428,8 @@ export function checkSqlClient(tokens: readonly string[], i: number, cwd: string
 
 	// The body of a heredoc on this command line is inspected by the heredoc hook.
 	const hasSource = inputs.inline.length > 0 || inputs.files.length > 0 || inputs.heredoc;
-	if (!hasSource && !inputs.informational && isRunAsCommand(tokens, i) && isPipedInto(tokens, i)) {
+	const started = isRunAsCommand(tokens, i) || isStartedByLauncher(tokens, i);
+	if (!hasSource && !inputs.informational && started && isPipedInto(tokens, i)) {
 		return uninspectable(client, "its SQL arrives through a pipe");
 	}
 	return SAFE;

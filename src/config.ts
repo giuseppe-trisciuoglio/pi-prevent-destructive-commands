@@ -656,6 +656,39 @@ export const SQL_CLIENTS: Readonly<Record<string, SqlClientSpec>> = {
 /** Command names of the SQL clients in `SQL_CLIENTS`. */
 export const SQL_CLIENT_COMMANDS: ReadonlySet<string> = new Set(Object.keys(SQL_CLIENTS));
 
+export interface SqlClientLauncher {
+	readonly subcommands: readonly string[];
+	readonly operands: number;
+}
+
+export const SQL_CLIENT_LAUNCHERS: ReadonlyMap<string, readonly SqlClientLauncher[]> = new Map<string, readonly SqlClientLauncher[]>([
+	[
+		"docker",
+		[
+			{ subcommands: ["exec"], operands: 1 },
+			{ subcommands: ["run"], operands: 1 },
+			{ subcommands: ["compose", "exec"], operands: 1 },
+			{ subcommands: ["compose", "run"], operands: 1 },
+		],
+	],
+	[
+		"docker-compose",
+		[
+			{ subcommands: ["exec"], operands: 1 },
+			{ subcommands: ["run"], operands: 1 },
+		],
+	],
+	[
+		"podman",
+		[
+			{ subcommands: ["exec"], operands: 1 },
+			{ subcommands: ["run"], operands: 1 },
+		],
+	],
+	["kubectl", [{ subcommands: ["exec"], operands: 1 }]],
+	["ssh", [{ subcommands: [], operands: 1 }]],
+]);
+
 /** A class of destructive SQL statement recognised by keyword (see `rules/data-store.ts`). */
 export interface SqlStatementClass {
 	label: string;

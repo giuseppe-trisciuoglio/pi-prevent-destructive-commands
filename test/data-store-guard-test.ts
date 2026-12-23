@@ -186,6 +186,15 @@ EOF`,
 	`psql <<EOF
 DO $$ BEGIN DROP TABLE t; END $$;
 EOF`,
+	"cat dump.sql | docker exec -i db psql -U app",
+	"cat dump.sql | docker exec -u app -i db psql",
+	"cat dump.sql | docker compose exec -T db psql",
+	"cat dump.sql | docker-compose exec -T db psql",
+	"cat dump.sql | docker run -i --rm postgres psql",
+	"cat dump.sql | podman exec -i db psql",
+	"cat dump.sql | kubectl exec -i pod -- psql",
+	"cat dump.sql | ssh localhost psql",
+	'echo "DROP TABLE t" | docker exec -i db mysql',
 ];
 for (const command of sqlBlocked) check(`blocks: ${JSON.stringify(command)}`, blocked(command), true);
 
@@ -228,6 +237,10 @@ const sqlAllowed = [
 	"ls | xargs -I{} echo psql",
 	"docker logs db 2>&1 | grep -i mysql | tail -5",
 	'docker exec db psql -c "SELECT 1"',
+	"docker logs db | grep -i mysql",
+	"docker exec db ps aux | grep psql",
+	"cat dump.sql | docker exec db grep psql",
+	'cat dump.sql | docker exec db sh -c "psql"',
 	`psql <<EOF
 SELECT 1;
 EOF`,
