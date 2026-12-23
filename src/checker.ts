@@ -24,6 +24,7 @@ import {
 	initialCwdState,
 	isCommandPosition,
 	parseCdOperands,
+	followsShellKeyword,
 } from "./cwd-tracking";
 import { NestedVerdicts, checkReadings } from "./comments";
 import {
@@ -68,7 +69,9 @@ import {
 } from "./rules/system";
 import { type CheckResult, SAFE, block } from "./rules/types";
 import { COMMAND_SEPARATORS } from "./token-segments";
-import { isShellOperator, sliceTokens } from "./tokenizer";
+import { isExpandableToken, isShellOperator, joinedWord, sliceTokens } from "./tokenizer";
+import { classifyProgramOperands, interpreterLanguage } from "./rules/program-operands";
+import { programCalls } from "./rules/program-calls";
 
 export type { CheckResult };
 
@@ -180,6 +183,20 @@ function delegatedGitArgs(tokens: string[], delegationIndex: number, command: st
 
 const nestedVerdicts = new NestedVerdicts();
 
+function isJsOrPython(command: string): boolean {
+	const language = interpreterLanguage(command);
+	return language === "js" || language === "python";
+}
+
+let suppressProgramShellRules = false;
+
+function programText(token: string): string {
+	const long = /^--[A-Za-z-]+=/.exec(token);
+	if (long) return token.slice(long[0].length);
+	const short = /^-[A-Za-z]*[A-Za-z]/.exec(token);
+	if (token.startsWith("-") && short) return token.slice(short[0].length);
+	return token;
+}
 /**
  * Heredoc-aware entry point for analyzing a raw command string.
  *
@@ -199,7 +216,7 @@ export function checkCommand(
 	boundaryCwd: string = cwd,
 	options: CheckerOptions = DEFAULT_CHECKER_OPTIONS,
 ): CheckResult {
-	return nestedVerdicts.get(depth, `${cwd}\0${boundaryCwd}\0${command}`, () =>
+	return nestedVerdicts.get(depth, `${cwd}\0${boundaryCwd}\0${suppressProgramShellRules ? 1 : 0}\0${command}`, () =>
 		checkReadings(command, depth, (text) => analyzeCommand(text, cwd, depth, boundaryCwd, options)),
 	);
 }
@@ -226,10 +243,27 @@ function analyzeCommand(
 	return analyzeHeredocCommand(
 		command,
 		(tokens) => checkTokens(tokens, cwd, depth, false, boundaryCwd, options),
-		(body) => checkCommand(body, cwd, depth + 1, boundaryCwd, options),
+		(body, data = false) => {
+			const previous = suppressProgramShellRules;
+			suppressProgramShellRules = previous || data;
+			try {
+				return checkCommand(body, cwd, depth + 1, boundaryCwd, options);
+			} finally {
+				suppressProgramShellRules = previous;
+			}
+		},
 		(body) => checkSqlHeredocBody(body, cwd),
 		undefined,
 		substitution,
+		(program, language) => {
+			if (suppressProgramShellRules) return SAFE;
+			for (const literal of programCalls(program, language)) {
+				if (literal.call !== "shell") continue;
+				const result = checkCommand(literal.value, cwd, depth + 1, boundaryCwd, options);
+				if (result.dangerous) return result;
+			}
+			return SAFE;
+		},
 	);
 }
 
@@ -360,6 +394,24 @@ export function checkTokens(
 			}
 			return SAFE;
 		};
+
+		if ((startsCommand || (followsShellKeyword(tokens, i) && isJsOrPython(token))) && !suppressProgramShellRules) {
+			const operands = classifyProgramOperands(tokens, i);
+			if (operands !== null) {
+				for (const [index, language] of operands.programIndices) {
+					if (language !== "js" && language !== "python") continue;
+					const programToken = tokens[index];
+					if (programToken === undefined || isExpandableToken(programToken)) continue;
+					for (const literal of programCalls(programText(joinedWord(tokens, index).word), language)) {
+						if (literal.call !== "shell") continue;
+						const result = forEachCwd((candidate) =>
+							checkCommand(literal.value, candidate, depth + 1, boundaryCwd, options),
+						);
+						if (result.dangerous) return result;
+					}
+				}
+			}
+		}
 
 		// `cd`: updates the candidate cwds used to resolve relative paths for
 		// path-sensitive commands later in this same chain. An argument that

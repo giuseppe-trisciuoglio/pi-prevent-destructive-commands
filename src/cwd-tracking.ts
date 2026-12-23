@@ -90,6 +90,14 @@ const COMMAND_PREFIX_WORDS: ReadonlySet<string> = new Set([...WRAPPER_COMMANDS, 
 
 const ANY_WORD_WRAPPER_PREFIXES: ReadonlySet<string> = new Set([...ANY_WORD_WRAPPERS, ...SHELL_PREFIX_WORDS]);
 
+const KEYWORD_PREFIXES: ReadonlySet<string> = new Set([...SHELL_COMMAND_KEYWORDS, "time"]);
+
+export function followsShellKeyword(tokens: readonly string[], index: number): boolean {
+	const previous = tokens[index - 1];
+	if (previous === undefined || !KEYWORD_PREFIXES.has(previous)) return false;
+	return (previous === "{" && tokens[index - 3] === "function") || isCommandPosition(tokens, index, KEYWORD_PREFIXES);
+}
+
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
 
 const REDIRECT_OPERATOR_WORDS: ReadonlySet<string> = new Set([">", "<", ">>", "<<", "2>", "2>>"]);

@@ -629,7 +629,7 @@ interface PathJoinScanBudget {
 const MAX_PATH_JOIN_SCAN_CHARACTERS = 100_000;
 const MAX_INTERPOLATED_STRING_NESTING = 64;
 
-function skipProgramString(program: string, start: number, language: "js" | "python"): number | null {
+export function skipProgramString(program: string, start: number, language: "js" | "python"): number | null {
 	const quote = program[start]!;
 	const delimiter = language === "python" && program.startsWith(quote.repeat(3), start) ? quote.repeat(3) : quote;
 	for (let index = start + delimiter.length; index < program.length; index++) {

@@ -77,7 +77,8 @@ export function extractHeredocs(command: string): HeredocExtraction | null {
 		const pending = scanForHeredocs(lines[i]);
 		if (pending === null) return null;
 
-		textLines.push(lines[i]);
+		const carriage = pending.some((heredoc) => heredoc.quoted && heredoc.delimiter.endsWith("\r"));
+		textLines.push(carriage ? lines[i].replace(/\r$/, "") : lines[i]);
 		if (pending.length > 0 && staysOpen(lines[i])) openLine = true;
 		i++;
 
@@ -94,7 +95,8 @@ export function extractHeredocs(command: string): HeredocExtraction | null {
 				return null;
 			}
 			i++; // skip the terminator line
-			bodies.push(body.join("\n"));
+			const carried = heredoc.quoted && heredoc.delimiter.endsWith("\r");
+			bodies.push(body.map((line) => carried ? line.replace(/\r$/, "") : line).join("\n"));
 			expands.push(!heredoc.quoted);
 		}
 	}
@@ -247,6 +249,7 @@ function parseDelimiter(line: string, start: number): ParsedDelimiter | null {
 		const next = line[close + 1];
 		// Words like `<<'E'OF` concatenate into a different delimiter than the
 		// one read here: refuse instead of guessing.
+		if (next === "\r" && close + 2 === line.length) return { delimiter: `${delimiter}\r`, next: close + 2, quoted: true };
 		if (next !== undefined && next !== " " && next !== "\t" && !OPERATOR_BOUNDARY.has(next)) {
 			return null;
 		}

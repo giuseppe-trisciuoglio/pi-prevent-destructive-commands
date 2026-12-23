@@ -3,7 +3,7 @@
 - Status: accepted
 - Date: 2026-12-05
 - Author: Giuseppe Trisciuoglio
-- Issue: [#79](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/79), [#181](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/181), [#188](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/188), [#189](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/189), [#231](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/231)
+- Issue: [#79](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/79), [#181](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/181), [#188](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/188), [#189](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/189), [#231](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/231), [#232](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/232)
 
 ## Context
 
@@ -190,6 +190,42 @@ handling (readable, not writable; see
   given to shells retain the command analysis. Thus an `exec > a.sh` followed by
   a later shell running that file, and a function whose output is evaluated by
   an `eval` on the same line, cannot use either exemption.
+- **Inline Node and Python programs.** `src/rules/program-calls.ts` reads an
+  inline Node or Python program once, skipping comments, and returns the string
+  literals that are an argument of a write or a shell call. The workdir guard
+  checks a literal of a write call (Node `fs` deleting, writing, moving,
+  creating or permission-changing calls, `mkdtemp` included; Python `shutil`
+  delete/move/copy calls, `os` remove/unlink/rmdir/rename/replace/mkdir/
+  makedirs/truncate/chmod/symlink calls, `open` and pathlib `Path` calls with a
+  writing mode, and the pathlib methods such as `unlink()`, `write_text()`,
+  `mkdir()`, `rename()` and `open("w")`) with the VCS segment rule, even when the
+  path has no slash. A literal passed to `exec`, `execSync`, `os.system`,
+  `os.popen`, `asyncio.create_subprocess_shell` or `subprocess` with
+  `shell=True` is analysed as a shell command by both guards, substitutions
+  included, with the same working directory, depth limit and git/network guard
+  options as a `bash -c` string. A `${...}` interpolation of a JavaScript
+  template is an unknown value, written `_` in the checked text. These checks are
+  added to the earlier checks of program literals, which are unchanged.
+- **Heredocs.** A program read by `node` or `python3` from a heredoc, directly,
+  after a shell keyword or through a script that the line writes and runs, gets
+  the same checks. In an unquoted heredoc the program is the text the shell
+  gives to the interpreter: `\\`, `\$`, `` \` `` and a line continuation are
+  resolved, and each expansion or substitution is an unknown value, written `_`.
+  So `"$HOME/.git"` is blocked and `"$OUT/a.txt"` is allowed; the earlier
+  analysis of the body still applies.
+- **Shell keywords.** An inline Node or Python program after `then`, `do`,
+  `else`, `elif`, `if`, `while`, `until`, `{`, `!` or `time`, function bodies
+  included, is classified like one at the start of a command.
+- **Data heredocs.** A body that `cat` or `tee` writes to a file keeps the
+  verdict it had without these rules, whatever the file or the later commands.
+  A file written on the same line is analysed with these rules only in the
+  simple written-and-run form (`cat > a.mjs <<'EOF' ... EOF`, then `node a.mjs`).
+  A body that a shell or an interpreter reads itself (`bash <<'EOF' > notes.txt`,
+  `cat <<'EOF' | bash`, also through `tee`) is analysed with them. `<<-` with a
+  quoted delimiter is read like `<<`.
+- **CRLF.** A quoted delimiter followed by a carriage return at the end of its
+  line is accepted; the closing line carries the same carriage return, as in the
+  shell, and the body is analysed without them.
 - **Reason.** The block names the path and states that VCS metadata directories
   are read-only for the agent because deleting or altering them loses repository
   history.
@@ -235,12 +271,26 @@ handling (readable, not writable; see
   a listed operand may be read but not written (VCS metadata, installed skills,
   temp root), on top of its other checks. An operand that cannot be resolved
   statically (`"$FILE"`, `$(...)`) therefore keeps the verdict of those checks.
-- Writes by interpreters and editors stay uncovered, except for the existing
-  literal analysis. So do these forms: `gtar`/`bsdtar`, `tar -x`/`unzip` without
-  an extraction directory after `cd .git`, operands that come from a `for` loop
-  or a pipe (`echo .git/x | xargs touch`, `find .git | xargs sed -i ...`), and,
-  for `cp` and the other write commands outside the list above, quoted paths
-  containing a space.
+- Writes by interpreters and editors outside the literal calls above stay
+  uncovered, including paths built at runtime or kept in a variable, paths
+  passed to an unknown call, other languages, script files run by an interpreter
+  (except a script written by a heredoc and run on the same line), and programs
+  behind a wrapper such as `env` or `sudo`. Known limits of the program calls:
+  import and function aliases (`import shutil as sh`), optional or computed
+  calls (`fs.rmSync?.()`, `fs["rmSync"]()`, `getattr(...)`), spread and
+  conditional arguments, the list form of `subprocess`, calls inside a Python
+  f-string, a regular expression written directly after `)` that contains `//`
+  or a quote, a program piped to the interpreter (`cat <<EOF | node`), an
+  inline program after a variable assignment or a redirection (`X=1 node -e ...`,
+  `2>/dev/null node -e ...`; see #213), a CRLF line where the quoted delimiter is
+  followed by more than the carriage return (`node <<'EOF' > out.txt`), mixed
+  line endings. In
+  JavaScript a method named like an `fs` write call on another object
+  (`store.unlink(".git")`) is blocked. So do these forms: `gtar`/`bsdtar`,
+  `tar -x`/`unzip` without an extraction directory after `cd .git`, operands
+  that come from a `for` loop or a pipe (`echo .git/x | xargs touch`,
+  `find .git | xargs sed -i ...`), and, for `cp` and the other write commands
+  outside the list above, quoted paths containing a space.
 - A function that prints through `cat <<<` is not linked to later execution
   unless a listed executor appears on the line. Output run through `$(f)`,
   `f > a.sh; ./a.sh`, `x=$(f); $x`, or `read`/`while` from `<(f)` is a known
