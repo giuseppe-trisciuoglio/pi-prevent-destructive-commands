@@ -42,7 +42,8 @@ import {
 } from "../cwd-tracking";
 import { NestedVerdicts, checkReadings } from "../comments";
 import { hasBraceList, hasGlobMagic, hasShellVariable } from "./glob";
-import { hasUncertainOperators, hasShellVariable as hasTokenShellVariable, isAttachedValue, isEscapedOrQuotedOperator, isExpandableToken, isGluedToPrevious, isShellOperator, joinedWord, resetExpandableTokens, sliceTokens } from "../tokenizer";
+import { lineMayExpandQuotedTilde } from "./quoted-tilde";
+import { hasUncertainOperators, hasShellVariable as hasTokenShellVariable, isAttachedValue, isEscapedOrQuotedOperator, isExpandableToken, isGluedToPrevious, isShellOperator, joinedWord, resetExpandableTokens, sliceTokens, startsWithQuotedTilde } from "../tokenizer";
 import { classifyProgramOperands, extractProgramLiterals, isClassifiedToolCommand, interpreterLanguage, RUNS_CD, type ProgramLanguage } from "./program-operands";
 import { collectSqlInlineInputs, isLaunchedSqlClient } from "./data-store";
 import { NETWORK_GUARD_CLIENTS } from "./network-guard";
@@ -683,6 +684,8 @@ const TMPDIR_MENTION = /(?:^|[^\w${])TMPDIR\b/;
 
 /** Whether the top-level command being analysed may change `TMPDIR` (set per top-level command). */
 let tmpdirMayChange = false;
+
+let quotedTildeIsLiteral = false;
 
 /**
  * Replaces `$TMPDIR`/`${TMPDIR}` in a bash path with the value of `TMPDIR` in the environment, the
@@ -1787,6 +1790,7 @@ function checkCommandTokens(
 	const xargsPlaceholderIndices = new Set<number>();
 	const literalAssignments = new Map<string, string>();
 	let acceptsInitialAssignments = true;
+	let tildeScope = { end: 0, relative: false };
 
 	for (const entry of cursor) {
 		const { token, index: i, startsCommand } = entry;
@@ -2264,7 +2268,21 @@ function checkCommandTokens(
 		// VCS metadata protection must see it. `of=` is dd's operand prefix, not part of the path.
 		const expandedToken = expandLiteralAssignments(token, literalAssignments);
 		const writeOperand = writeTargets.has(i) && (!hasShellVariable(token) || expandedToken !== token);
-		const pathToken = writeOperand && expandedToken.startsWith("of=") ? expandedToken.slice("of=".length) : expandedToken;
+		let relativeQuotedTilde = false;
+		if (depth === 0 && quotedTildeIsLiteral && startsWithQuotedTilde(tokens, i)) {
+			if (i >= tildeScope.end) {
+				const end = simpleCommandEnd(tokens, i);
+				const relative = !simpleCommandHasExecutor(tokens, simpleCommandStart(tokens, i), end)
+					&& !PATH_SENSITIVE_COMMANDS.has(commandHeadAt(tokens, i, xargsDelegate)?.word ?? "");
+				tildeScope = { end, relative };
+			}
+			relativeQuotedTilde = tildeScope.relative;
+		}
+		const pathToken = writeOperand && expandedToken.startsWith("of=")
+			? expandedToken.slice("of=".length)
+			: relativeQuotedTilde
+				? `./${expandedToken}`
+				: expandedToken;
 		if ((looksLikePath(expandedToken) || writeOperand) && !checkedAsWord.has(i)) {
 			// `dd of=/dev/null` is a discard sink like `> /dev/null`.
 			const isDiscardSink =
@@ -2287,7 +2305,14 @@ function checkCommandTokens(
 
 const nestedVerdicts = new NestedVerdicts();
 
-export function checkCommandWorkdir(command: string, cwd: string, depth = 0, runsSubstitutions = true): CheckResult {
+export function checkCommandWorkdir(
+	command: string,
+	cwd: string,
+	depth = 0,
+	runsSubstitutions = true,
+	shellExpandsQuotedTilde = false,
+): CheckResult {
+	if (depth === 0) quotedTildeIsLiteral = !shellExpandsQuotedTilde && !lineMayExpandQuotedTilde(command);
 	return nestedVerdicts.get(depth, `${cwd}\0${runsSubstitutions}\0${command}`, () =>
 		checkReadings(command, depth, (text) => analyzeCommandWorkdir(text, cwd, depth, runsSubstitutions)),
 	);
