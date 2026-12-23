@@ -51,11 +51,11 @@ import { checkGh } from "./rules/gh";
 import { checkGit } from "./rules/git";
 import { checkHttpClient } from "./rules/http-client";
 import { NETWORK_GUARD_CLIENTS, checkNetworkAccess } from "./rules/network-guard";
-import { checkPathSensitive, checkRepositoryRootDeletion } from "./rules/path-sensitive";
+import { checkDeleteRepositoryRoot, checkPathSensitive } from "./rules/path-sensitive";
 import { checkCloud } from "./rules/cloud";
 import { checkRegistry } from "./rules/registry";
 import { checkVcs } from "./rules/vcs";
-import { isOutsideCwd, resolvePath } from "./rules/path-utils";
+import { createGlobBudget, isOutsideCwd, resolvePath } from "./rules/path-utils";
 import {
 	checkCrontab,
 	checkInitPowerCommand,
@@ -201,12 +201,13 @@ function checkFindDelete(
 	// option value and the real start path the implicit `.`.
 	const roots = startPaths.length === 0 || skippedLeadingDash ? [...startPaths, "."] : startPaths;
 	const namePathRestricted = hasFindNamePathTest(tokens, from);
+	const globBudget = createGlobBudget();
 	for (const root of roots) {
 		const r = forEachCwd((candidate) => {
 			const base = checkPathSensitive(["find", root], 0, "find -delete", candidate, boundaryCwd, false, false);
 			if (base.dangerous) return base;
 			if (namePathRestricted) return SAFE;
-			return checkRepositoryRootDeletion("find -delete", root, candidate, boundaryCwd);
+			return checkDeleteRepositoryRoot("find -delete", root, candidate, boundaryCwd, globBudget);
 		});
 		if (r.dangerous) return r;
 	}

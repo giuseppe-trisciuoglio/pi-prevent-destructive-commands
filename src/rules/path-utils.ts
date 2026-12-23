@@ -229,9 +229,13 @@ export function isRepositoryRoot(resolved: string): boolean {
 const MAX_GLOB_DIRECTORIES = 4096;
 const MAX_GLOB_ENTRIES = 100_000;
 
-interface GlobBudget {
+export interface GlobBudget {
 	directories: number;
 	entries: number;
+}
+
+export function createGlobBudget(): GlobBudget {
+	return { directories: MAX_GLOB_DIRECTORIES, entries: MAX_GLOB_ENTRIES };
 }
 
 function isDirectoryEntry(path: string, followSymlink: boolean): boolean {
@@ -278,13 +282,14 @@ export function findGlobDirectory(
 	resolveCwd: string,
 	canContain: (directory: string) => boolean,
 	matches: (directory: string) => boolean,
+	budget: GlobBudget,
 ): string | null {
 	const { prefix, rest } = splitGlobPattern(expandTilde(p));
 	const resolvedPrefix = resolvePath(prefix, resolveCwd);
 	if (resolvedPrefix === null || !canContain(resolvedPrefix)) return null;
 	const segments = rest.split("/").filter((segment) => segment !== "" && segment !== ".");
+	if (segments.length === 0) return matches(resolvedPrefix) ? resolvedPrefix : null;
 	const trailingSlash = rest.endsWith("/");
-	const budget: GlobBudget = { directories: MAX_GLOB_DIRECTORIES, entries: MAX_GLOB_ENTRIES };
 	const visit = (base: string, depth: number): string | null => {
 		const last = depth === segments.length - 1;
 		for (const path of matchingDirectories(base, segments[depth]!, !last || trailingSlash, budget)) {
@@ -300,7 +305,7 @@ export function findGlobDirectory(
 		}
 		return null;
 	};
-	return segments.length === 0 ? null : visit(resolvedPrefix, 0);
+	return visit(resolvedPrefix, 0);
 }
 
 function checkGlobBoundary(

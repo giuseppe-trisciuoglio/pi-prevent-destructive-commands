@@ -10,6 +10,8 @@ mkdirSync(join(CWD, ".git"), { recursive: true });
 mkdirSync(join(CWD, "packages", "sub", ".git"), { recursive: true });
 mkdirSync(join(CWD, "packages", "plain"), { recursive: true });
 mkdirSync(join(CWD, "dist"), { recursive: true });
+writeFileSync(join(CWD, "dist", "old.log"), "");
+mkdirSync(join(CWD, "build"), { recursive: true });
 
 const blockedByBothGates: string[] = [
 	"rm -rf .git",
@@ -93,6 +95,13 @@ const blockedByCheckerOnly: string[] = [
 	"rm -r packages/sub",
 	"unlink packages/*",
 	"shred packages/*",
+	"find packages/* -delete",
+	"find packages/s* -delete",
+	"find packages/{sub,plain} -delete",
+	"rm -rf packages/{sub,plain}",
+	"rmdir packages/{sub,plain}",
+	"unlink packages/{sub,plain}",
+	"shred packages/{sub,plain}",
 ];
 
 const blockedByWorkdirGuard: string[] = [
@@ -186,6 +195,11 @@ const allowedByBothGates: string[] = [
 	"find . -iname \"*.LOG\" -delete",
 	"find . -path ./dist -prune -delete",
 	"find dist -delete",
+	"find dist/* -delete",
+	"rm -rf {dist,build}",
+	"rm -rf dist/*",
+	"rm -rf packages/{plain,dist}",
+	"find packages/{plain,dist} -delete",
 	"find dist -mindepth 1 -delete",
 	"find node_modules -delete",
 	"git status",
@@ -317,6 +331,11 @@ const linkedCases: Array<[string, boolean]> = [
 	["cd dist && rm -rf *", false],
 	["rm -rf mixed/*", true],
 	["rm -rf many/*", false],
+	["rm -rf mixed/* many/*", true],
+	["rm -rf many/* mixed/*", false],
+	["find mixed/* -delete", true],
+	["find mixed/* many/* -delete", true],
+	["find many/* mixed/* -delete", false],
 	["rm -rf many/*/*", false],
 	["rm -rf node_modules/*", false],
 	["rm -f links/*", false],

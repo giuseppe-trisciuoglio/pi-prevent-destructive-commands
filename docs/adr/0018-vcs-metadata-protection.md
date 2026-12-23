@@ -3,7 +3,7 @@
 - Status: accepted
 - Date: 2026-12-05
 - Author: Giuseppe Trisciuoglio
-- Issue: [#79](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/79), [#181](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/181)
+- Issue: [#79](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/79), [#181](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/181), [#188](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/188)
 
 ## Context
 
@@ -50,11 +50,11 @@ handling (readable, not writable; see
   `.hg` or `.svn` (`rm -rf .`, `rm -rf ../<cwd-name>`, `rm -rf packages/sub`
   when `packages/sub/.git` exists). Only the target itself is checked with
   `existsSync`; there is no recursive walk, so `rm -rf packages` is allowed when
-  only `packages/sub` is a repository. A glob operand is expanded against the
-  file system, one directory level per glob segment, and blocked when an
-  expansion is a repository root (`rm -rf packages/*`, `rm -rf packages/s*`,
-  `unlink packages/*`), without a dot-file rule change: `*` still does not match
-  `.git` itself, and `rm -rf dist/*`, `rm -rf packages/plain/*` stay allowed.
+  only `packages/sub` is a repository. A glob or a brace list without a glob is
+  expanded for the repository-root rule (`rm -rf packages/*`, `rm -rf
+  packages/s*`, `rm -rf {packages/sub,dist}`, `unlink packages/*`), without a
+  dot-file rule change: `*` still does not match `.git` itself, and
+  `rm -rf dist/*`, `rm -rf {dist,build}`, `rm -rf packages/plain/*` stay allowed.
   Intermediate directories of the expansion are not checked, so
   `rm -rf packages/*/node_modules` is allowed. `cp x .`, `mv a/b .`,
   `chmod -R u+w .`, `touch .` and `tar -C .` are not deletions and stay allowed.
@@ -69,17 +69,24 @@ handling (readable, not writable; see
   (`links/*/`) is treated as following the link, so a link to a repository is
   blocked. This is a cautious choice; the behaviour of `rm` for this form was not
   tested. A literal operand (`rm -rf node_modules/mylib`) is unchanged.
-- **Expansion bound.** One operand reads at most 100000 directory entries
-  (`MAX_GLOB_ENTRIES`) and examines at most 4096 matching directories
-  (`MAX_GLOB_DIRECTORIES`). Repository roots found within the bound are blocked.
-  When the bound is reached the rest is not examined and the command is allowed:
-  blocking it would stop ordinary clean-ups of large folders.
+- **Expansion bound.** One expansion budget is created per deletion command
+  (`rm`, `rmdir`, `unlink`, `shred` and unrestricted `find ... -delete`) and
+  shared by its operands, its brace expansions and its `find` start paths: at
+  most 100000 directory entries (`MAX_GLOB_ENTRIES`) read and at most 4096
+  matching directories (`MAX_GLOB_DIRECTORIES`) examined in total. Repository
+  roots found within the budget are blocked. When the budget is reached the rest
+  is not examined and the command keeps the verdict it has today (allowed unless
+  another rule blocks it): blocking it would stop ordinary clean-ups of large
+  folders.
 - **`find ... -delete` start paths.** When the expression contains no test that
   restricts the matches by name or path (`-name`, `-iname`, `-path`, `-ipath`,
   `-wholename`, `-regex`, `-iregex`), the repository-root rule applies to every
   start path: `find . -delete`, `find . -type f -delete`,
   `find . -mindepth 1 -delete` and `find packages/sub -delete` are blocked in a
-  repository root. A filtered deletion stays allowed
+  repository root. Start paths are expanded like deletion operands, globs and
+  brace lists included, so `find packages/* -delete`, `find packages/s* -delete`
+  and `find packages/{sub,plain} -delete` are blocked too while
+  `find dist/* -delete` stays allowed. A filtered deletion stays allowed
   (`find . -name "*.log" -delete`); the residual risk of a match inside `.git`
   is accepted and documented here. The simple scan treats a test anywhere in the
   expression as restricting, so `find . -delete -name a` and
@@ -137,12 +144,10 @@ handling (readable, not writable; see
   `cp`, redirects, `tee`, `chmod`, `truncate`, `dd` and the file tools are no
   longer covered while the workdir guard is off.
 - Symlinks are not resolved: a link pointing to `.git` is not recognized.
-- A repository root beyond the expansion bound is not detected.
-- `find` start paths with globs or braces are not expanded for the
-  repository-root rule: `find packages/* -delete`, `find packages/s* -delete` and
-  `find packages/{sub,plain} -delete` are allowed.
-- A brace list without a glob is not expanded for the repository-root rule:
-  `rm -rf packages/{sub,plain}` is allowed.
+- A repository root beyond the expansion budget is not detected, and a command
+  whose earlier operand or brace expansion uses up the shared budget leaves its
+  later operands unexamined (`rm -rf mixed/* many/*` is blocked, `rm -rf many/*
+  mixed/*` is allowed once `many/*` has exhausted the budget).
 - Negated name or path tests count as restricting, so
   `find . -not -name x -delete` and `find . ! -name x -delete` are allowed in a
   repository root although they reach `.git`.

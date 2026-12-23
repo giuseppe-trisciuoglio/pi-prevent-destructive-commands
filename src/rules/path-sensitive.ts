@@ -3,16 +3,18 @@
 import { SHELL_OPERATORS } from "../config";
 import {
 	checkBraceExpansions,
+	createGlobBudget,
 	findGlobDirectory,
 	isOutsideCwd,
 	isRepositoryRoot,
 	isSystemTempRoot,
 	isVcsMetadataBlock,
 	resolvePath,
+	type GlobBudget,
 } from "./path-utils";
 import { type CheckResult, SAFE, block } from "./types";
 import { argumentsAroundRedirections } from "./args";
-import { hasGlobMagic } from "./glob";
+import { hasBraceList, hasGlobMagic } from "./glob";
 
 /** `true` when `resolved` is the working directory or below it. */
 function isWithinBoundary(resolved: string, boundaryCwd: string): boolean {
@@ -42,6 +44,7 @@ function checkGlobRepositoryRootDeletion(
 	operand: string,
 	resolveCwd: string,
 	boundaryCwd: string,
+	globBudget: GlobBudget,
 ): CheckResult {
 	return checkBraceExpansions(operand, (expansion) => {
 		const match = findGlobDirectory(
@@ -49,12 +52,26 @@ function checkGlobRepositoryRootDeletion(
 			resolveCwd,
 			(directory) => isWithinBoundary(directory, boundaryCwd) || isWithinBoundary(boundaryCwd, directory),
 			(directory) => isWithinBoundary(directory, boundaryCwd) && isRepositoryRoot(directory),
+			globBudget,
 		);
 		if (match === null) return SAFE;
 		return block(
 			`${JSON.stringify(token)} targets ${repositoryRootReason(expansion)} — it expands to ${JSON.stringify(match)}`,
 		);
 	});
+}
+
+export function checkDeleteRepositoryRoot(
+	token: string,
+	target: string,
+	resolveCwd: string,
+	boundaryCwd: string,
+	globBudget: GlobBudget,
+): CheckResult {
+	const literal = checkRepositoryRootDeletion(token, target, resolveCwd, boundaryCwd);
+	if (literal.dangerous) return literal;
+	if (!hasGlobMagic(target) && !hasBraceList(target)) return SAFE;
+	return checkGlobRepositoryRootDeletion(token, target, resolveCwd, boundaryCwd, globBudget);
 }
 
 /**
@@ -83,6 +100,7 @@ export function checkPathSensitive(
 		break;
 	}
 	let hasExplicitTarget = false;
+	const globBudget = createGlobBudget();
 	for (const arg of argumentsAroundRedirections(tokens, i + 1)) {
 		if (!arg) break;
 		if (arg === "--") continue;
@@ -99,8 +117,8 @@ export function checkPathSensitive(
 		if (!r.dangerous && protectRepositoryRoot && resolvedTarget !== null && isWithinBoundary(resolvedTarget, boundaryCwd) && isRepositoryRoot(resolvedTarget)) {
 			return block(`${JSON.stringify(token)} targets ${repositoryRootReason(arg)}`);
 		}
-		if (!r.dangerous && protectRepositoryRoot && hasGlobMagic(arg)) {
-			const globRoot = checkGlobRepositoryRootDeletion(token, arg, resolveCwd, boundaryCwd);
+		if (!r.dangerous && protectRepositoryRoot && (hasGlobMagic(arg) || hasBraceList(arg))) {
+			const globRoot = checkGlobRepositoryRootDeletion(token, arg, resolveCwd, boundaryCwd, globBudget);
 			if (globRoot.dangerous) return globRoot;
 		}
 		if (r.dangerous) {
