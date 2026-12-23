@@ -76,7 +76,10 @@ a `/*` differently from the guard, which hid executed SQL from the scan.
   (`docker exec db psql -c "COPY t FROM/* c */'/etc/passwd'"` is blocked).
 - `psql -c "/* x */ DROP TABLE t"` stays blocked by the data-store guard, also
   behind these commands.
-- SQL files and heredocs are unchanged: their content is not path-scanned.
+- SQL files are unchanged: their content is not path-scanned. The body of a
+  heredoc fed to a SQL client is scanned, so a block comment inside it does not
+  exempt it (`psql <<EOF` with `/* … */` in the body is blocked, also when the
+  client runs behind `docker exec -i db psql`).
 
 ### Accepted cost
 
@@ -93,6 +96,19 @@ equivalent forms that build the path are allowed without this change.
 `ssh` joins its arguments into one string that the remote shell reads again, so
 a client behind `ssh` — directly, behind `sudo` or `timeout`, or with
 `docker exec` after it — keeps the generic analysis, like on `main`.
+
+Harmless forms keep the verdict they already had on `main` and stay blocked:
+
+- a client started through `--entrypoint`
+  (`docker run --rm --entrypoint psql postgres -c …`), a launcher outside the
+  list (`nerdctl exec`, `oc exec`), a client behind a wrapper the guard does not
+  follow (`watch -n 5 docker exec …`, `find . -exec docker exec …`), or a client
+  written with a path (`docker exec db /usr/bin/psql -c …`);
+- a client the guard does not know as a SQL client
+  (`docker exec db mariadb -e …`, blocked like `mariadb -e …` run directly);
+- an operand that is not statically known (`kubectl exec pod/$POD -- psql -c …`);
+- SQL holding the word `program`, which keeps the comment markers even inside a
+  comment.
 
 Clients started through a nested shell string (`docker exec db sh -c "psql …"`)
 keep the generic analysis, and so does a client started by a launcher outside
