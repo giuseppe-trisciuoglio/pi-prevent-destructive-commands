@@ -7,7 +7,7 @@
 
 import { isEscapedOrQuotedOperator, isShellOperator, sliceTokens, tokenize } from "../src/tokenizer";
 import { checkCommand, checkTokens } from "../src/checker";
-import { type CheckCase, check, finishTest, runCheckCases } from "./helpers";
+import { type CheckCase, check, finishTest, isBlocked, runCheckCases } from "./helpers";
 
 const CWD = "/home/user/projects/demo";
 
@@ -50,6 +50,17 @@ const cases: CheckCase[] = [
 	{ command: "git reflog delete HEAD@{1}", expectBlocked: true },
 	{ command: "git prune", expectBlocked: true },
 	{ command: "sudo git prune", expectBlocked: true },
+	{ command: "git prune -n", expectBlocked: false },
+	{ command: "git prune --dry-run", expectBlocked: false },
+	{ command: "git prune --expire now", expectBlocked: true },
+	{ command: "git checkout HEAD~1 src/a.ts", expectBlocked: true },
+	{ command: "git checkout main src/a.ts src/b.ts", expectBlocked: true },
+	{ command: "git checkout --pathspec-from-file=list.txt", expectBlocked: true },
+	{ command: "git checkout --pathspec-from-file list.txt", expectBlocked: true },
+	{ command: "git checkout --pathspec-from list.txt", expectBlocked: true, note: "prefix of --pathspec-from-file" },
+	{ command: "git reset --har", expectBlocked: true, note: "prefix of --hard" },
+	{ command: "git tag --dele v1.0", expectBlocked: true, note: "prefix of --delete" },
+	{ command: "git update-ref --dele refs/heads/x", expectBlocked: true, note: "prefix of --delete" },
 	{ command: "bash -c \"git stash clear\"", expectBlocked: true },
 	{ command: "bash -lc \"git reset --hard\"", expectBlocked: true },
 	{ command: "bash -lc \"npm test\"", expectBlocked: false },
@@ -67,7 +78,13 @@ const cases: CheckCase[] = [
 	{ command: "git restore -S file.ts", expectBlocked: false },
 	{ command: "git restore --source=HEAD --staged .", expectBlocked: false },
 	{ command: "git checkout main", expectBlocked: false },
+	{ command: "git checkout -", expectBlocked: false },
 	{ command: "git checkout -b feature", expectBlocked: false },
+	{ command: "git checkout -b feature origin/main", expectBlocked: false },
+	{ command: "git checkout -B feature origin/main", expectBlocked: false },
+	{ command: "git checkout --track origin/x", expectBlocked: false },
+	{ command: "git checkout --orphan feature", expectBlocked: false },
+	{ command: "git reset --soft HEAD~1", expectBlocked: false },
 	{ command: "git checkout feature --", expectBlocked: false },
 	{ command: "git switch x", expectBlocked: false },
 	{ command: "git reflog", expectBlocked: false },
@@ -667,6 +684,14 @@ check(
 	checkCommand('echo `git reset --hard`', CWD).reason.includes('in a command substitution'),
 	true,
 );
+
+check("guards off → git push --mirr origin blocked", isBlocked("git push --mirr origin", CWD, false), true);
+check("guards off → git push --prun origin blocked", isBlocked("git push --prun origin", CWD, false), true);
+check("guards off → git push --force-with-leas blocked", isBlocked("git push --force-with-leas origin", CWD, false), true);
+check("guards off → git push --dele blocked", isBlocked("git push --dele origin/x", CWD, false), true);
+check("guards off → git push --dry-run origin main allowed", isBlocked("git push --dry-run origin main", CWD, false), false);
+check("guards off → git reset --har blocked", isBlocked("git reset --har", CWD, false), true);
+check("guards off → git reset --soft HEAD~1 allowed", isBlocked("git reset --soft HEAD~1", CWD, false), false);
 
 check('double-quoted backslash before slash is kept', tokenize('echo "a\\/b"'), ["echo", "a\\/b"]);
 check('double-quoted backslash before dot is kept', tokenize('echo "a\\.b"'), ["echo", "a\\.b"]);

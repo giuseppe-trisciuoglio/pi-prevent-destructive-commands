@@ -203,11 +203,29 @@ function restoreTouchesWorktree(args: string[]): boolean {
 	return !staged || worktree;
 }
 
-/** Whether `git checkout` args restore paths: `-- <pathspec>...` or the pathspec `.`. */
+function longOptionMatches(arg: string, name: string): boolean {
+	if (!arg.startsWith("--")) return false;
+	const equals = arg.indexOf("=");
+	const option = equals === -1 ? arg : arg.slice(0, equals);
+	if (option.length <= 2) return false;
+	return option === name || (option.length < name.length && name.startsWith(option));
+}
+
 function checkoutRestoresPaths(args: string[]): boolean {
 	const dashes = args.indexOf("--");
 	if (dashes !== -1) return dashes < args.length - 1;
-	return args.includes(".");
+	if (args.includes(".")) return true;
+	if (args.some((a) => longOptionMatches(a, "--pathspec-from-file"))) return true;
+	let positionals = 0;
+	for (let k = 0; k < args.length; k++) {
+		const arg = args[k]!;
+		if (!arg.startsWith("-")) {
+			positionals++;
+			continue;
+		}
+		if (arg === "-b" || arg === "-B" || longOptionMatches(arg, "--orphan")) k++;
+	}
+	return positionals > 1;
 }
 
 /** Checks the destructive forms of stash, restore, checkout, reflog, prune and remote. */
@@ -227,6 +245,7 @@ function checkLocalDataLoss(sub: string, args: string[]): CheckResult {
 		return block("git reflog delete removes recovery references");
 	}
 	if (sub === "prune") {
+		if (args.includes("-n") || args.includes("--dry-run")) return SAFE;
 		return block("git prune permanently deletes unreachable objects");
 	}
 	if (sub === "remote") {
@@ -263,7 +282,7 @@ export function checkGit(
 	const own = checkLocalDataLoss(sub, ownArguments(rest));
 	if (own.dangerous) return own;
 
-	if (sub === "reset" && rest.includes("--hard")) {
+	if (sub === "reset" && rest.some((t) => longOptionMatches(t, "--hard"))) {
 		return block("git reset --hard discards all local changes");
 	}
 	if (sub === "clean" && !rest.includes("-n") && !rest.includes("--dry-run")) {
@@ -272,20 +291,20 @@ export function checkGit(
 	if (sub === "push") {
 		// Forceful and deleting pushes stay blocked unconditionally: they are
 		// destructive regardless of any per-project opt-out.
-		if (rest.includes("--force") || rest.includes("-f")) {
+		if (rest.some((t) => longOptionMatches(t, "--force")) || rest.includes("-f")) {
 			return block("git push --force overwrites remote history (destructive)");
 		}
-		if (rest.includes("--force-with-lease")) {
+		if (rest.some((t) => longOptionMatches(t, "--force-with-lease"))) {
 			return block("git push --force-with-lease can overwrite remote history");
 		}
-		if (rest.includes("--delete")) {
+		if (rest.some((t) => longOptionMatches(t, "--delete"))) {
 			return block("git push --delete removes remote branches/tags");
 		}
 		const pushArgs = ownArguments(rest);
-		if (pushArgs.includes("--mirror")) {
+		if (pushArgs.some((t) => longOptionMatches(t, "--mirror"))) {
 			return block("git push --mirror overwrites and deletes remote refs to match the local repository");
 		}
-		if (pushArgs.includes("--prune")) {
+		if (pushArgs.some((t) => longOptionMatches(t, "--prune"))) {
 			return block("git push --prune deletes remote refs that have no local counterpart");
 		}
 		if (gitGuardsEnabled) {
@@ -295,10 +314,10 @@ export function checkGit(
 	if (sub === "branch" && rest.includes("-D")) {
 		return block("git branch -D force-deletes the branch without checks");
 	}
-	if (sub === "tag" && (rest.includes("-d") || rest.includes("--delete"))) {
+	if (sub === "tag" && (rest.includes("-d") || rest.some((t) => longOptionMatches(t, "--delete")))) {
 		return block("git tag -d deletes the tag");
 	}
-	if (sub === "checkout" && (rest.includes("-f") || rest.includes("--force"))) {
+	if (sub === "checkout" && (rest.includes("-f") || rest.some((t) => longOptionMatches(t, "--force")))) {
 		return block("git checkout -f forcefully discards local changes");
 	}
 	if (sub === "rebase") {
@@ -310,7 +329,7 @@ export function checkGit(
 	if (sub === "reflog" && rest.includes("expire")) {
 		return block("git reflog expire deletes recovery references");
 	}
-	if (sub === "update-ref" && (rest.includes("-d") || rest.includes("--delete"))) {
+	if (sub === "update-ref" && (rest.includes("-d") || rest.some((t) => longOptionMatches(t, "--delete")))) {
 		return block("git update-ref -d directly deletes git references");
 	}
 	if (gitGuardsEnabled && sub === "add") {
