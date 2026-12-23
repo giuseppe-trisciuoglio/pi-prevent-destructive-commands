@@ -303,7 +303,70 @@ for (const invocation of clientInvocations) {
 	}
 }
 
+const quotedOperatorPipelines: readonly ((command: string) => string)[] = [
+	(command) => `cat a | grep ">" | ${command}`,
+	(command) => `cat a | tr -d '>' | ${command}`,
+	(command) => `cat a | tr '<' '>' | ${command}`,
+	(command) => `cat a | cut -f2 -d'>' | ${command}`,
+	(command) => `cat a | grep -v "<" | ${command}`,
+	(command) => `echo ">" | ${command}`,
+	(command) => `cat a | grep '>>' | ${command}`,
+	(command) => `cat a | grep '<<' | ${command}`,
+	(command) => `cat a | grep '2>' | ${command}`,
+	(command) => `cat a | grep \\> | ${command}`,
+	(command) => `cat a | grep \\< | ${command}`,
+	(command) => `cat a | grep ">" & ${command}`,
+	(command) => `cat a | grep '<' & ${command}`,
+	(command) => `cat a | grep ">" | sudo ${command}`,
+	(command) => `cat a | grep ">" | env X=1 ${command}`,
+	(command) => `cat a | grep ">" |& ${command}`,
+];
+
+const splitTargetPrefixes = [
+	'> out-"$i".json',
+	'>> logs/"$name".log',
+	"> /tmp/'a b'/c",
+	"> logs/$(date +%F).log",
+	"> o-`date +%s`",
+	'> out-"$(date +%F)".log',
+	"> o-${x:-a b}.log",
+	"2> >(tee err.log)",
+	"< <(cat a)",
+	"> function",
+	"> coproc",
+];
+
+const splitTargetForms: readonly ((command: string) => string)[] = splitTargetPrefixes.flatMap((prefix) => [
+	(command: string) => `${prefix} ${command}`,
+	(command: string) => `${prefix} 2>&1 ${command}`,
+]);
+
+const redirectScriptForms = [
+	{ name: "one line", run: (command: string) => command },
+	{ name: "multi-line", run: (command: string) => `echo a\n${command.replaceAll("| ", "|\n")}\necho b` },
+	{ name: "bash -c", run: (command: string) => `bash -c ${JSON.stringify(command).replaceAll("$", "\\$").replaceAll("`", "\\`")}` },
+	{ name: "command substitution", run: (command: string) => `echo $(${command})` },
+] as const;
+
+const redirectCommands: { name: string; external: string; loopback: string }[] = [];
+for (const invocation of clientInvocations) {
+	for (const form of [...quotedOperatorPipelines, ...splitTargetForms]) {
+		for (const scriptForm of redirectScriptForms) {
+			redirectCommands.push({
+				name: `${invocation.client} after a redirect-like word, ${scriptForm.name}`,
+				external: scriptForm.run(form(invocation.external)),
+				loopback: scriptForm.run(form(invocation.loopback)),
+			});
+		}
+	}
+}
+
 runCheckCases([...cases, ...keywordCases], (command) => checkCommand(command, cwd));
+
+for (const { name, external, loopback } of redirectCommands) {
+	check(`${name}: ${external}`, checkCommand(external, cwd).dangerous, true);
+	check(`${name}: ${loopback}`, checkCommand(loopback, cwd).dangerous, false);
+}
 
 // Opt-out: with the guard disabled external requests pass, while the GitHub
 // API destructive-request check still applies.
