@@ -3,7 +3,7 @@
 - Status: accepted
 - Date: 2026-12-22
 - Author: Giuseppe Trisciuoglio
-- Issues: [#109](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/109), [#114](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/114), [#132](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/132), [#147](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/147)
+- Issues: [#109](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/109), [#114](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/114), [#132](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/132), [#134](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/134), [#147](https://github.com/giuseppe-trisciuoglio/pi-prevent-destructive-commands/issues/147)
 - Related: [ADR 0012](0012-program-and-pattern-operands.md), [ADR 0016](0016-cd-tracking.md), issue #12, issue #61
 
 ## Context
@@ -153,7 +153,28 @@ Written and executed paths are compared by base name, ignoring case, so an
 absolute path, `pushd` or `..` cannot hide the written file. A written Node or
 Python file receives the program scan whenever its matching interpreter runs
 on the line, whatever script is named; this also covers a module imported by
-another script. Another mention of the written file, `cd`, `mv`, `cp`, `ln`, `chmod`, a pipe, grouping, control
+another script. `<<-` with a quoted or unquoted delimiter is accepted like
+`<<`.
+
+The data-heredoc line is read twice. The reading without redirect support runs
+first; only when it refuses the line is the second reading tried, and when that
+also refuses, the previous verdict stands. When the second reading accepts a
+line that runs the written script, the direct-join check (ADR 0036) applies to
+it, so such a line can be blocked although the previous verdict allowed it. The second reading accepts
+descriptor duplication `2>&1`, discard to `/dev/null` (`2>/dev/null`,
+`2>>/dev/null`) on any command, and `>`/`>>` to a static file on commands
+naming a shell or interpreter and on a `tee` receiving the heredoc, before,
+between or after their operands. Redirects of other commands and quoted or
+escaped `>` stay ordinary words. It refuses a redirect to the written file,
+another stderr file, `>&2`, a dynamic or quote-glued path, a `2>` glued to the
+word before it, and a redirected output that goes to a `Makefile`, `justfile`
+or `package.json` or that a later command names (`bash f.sh`, `time ./f.sh`,
+`npx tsx f.ts`, `git apply f.patch`; a glob counts as naming it, and a
+`.js`-like file also by its name without extension), unless that command only
+reads text and redirects nowhere but `/dev/null`. A file run without being
+named (`run-parts` on its folder, an import from another script) is not
+detected. Another mention
+of the written file, `cd`, `mv`, `cp`, `ln`, `chmod`, a pipe, grouping, control
 flow, a function, substitution, backtick, `eval`, `source`, `.`, `exec`, alias,
 background execution, a dynamic or quote-glued path, or multiple heredocs keeps
 the previous verdict. SQL analysis is unchanged.
@@ -251,7 +272,13 @@ nothing; the literal scan only allows it.
 
 `npm run test:heredoc` and `npm run test:workdir-guard` cover the reproductions,
 the outside-path blocks, the fallbacks and the existing `python3 <<'PY'`
-expectation. They cover captured subshell output, written scripts run later,
+expectation. `npm run test:workdir-guard` also covers `2>&1`, `2>/dev/null`,
+`>`/`>>` redirects to another static file, redirects before and between the
+operands, `<<-` with quoted delimiters and tab-indented terminators, and the
+kept verdicts for stderr to a file, `>&2`, a pipe, redirects to the written file
+and an output redirect run later (`bash f.sh`, `./f.sh`, `node f.sh`,
+`bash < f.sh`, wrappers, `make -f`, `git apply`), and that unrelated redirects,
+quoted `>` and text readings of the output stay allowed. They cover captured subshell output, written scripts run later,
 descriptor duplication, `exec`, quoted operators and literals starting with a
 file command. They cover every interpreter heredoc form with options and
 wrappers, blocked literal bodies, unrelated and receiving executors, multiple

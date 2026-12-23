@@ -1253,6 +1253,128 @@ case_('perl -Ilib -i -pe s/a/b/ .git/config', true, "perl -I is the include path
 case_('perl -I lib -i -pe s/a/b/ .git/config', true, "perl -I is the include path, not in-place editing");
 case_('perl -Ilib -pi -e s/a/b/ .git/config', true, "perl -I is the include path, not in-place editing");
 case_('perl -i.bak -Ilib -pe s/a/b/ .git/config', true, "perl -I is the include path, not in-place editing");
+
+for (const command of [
+	"cp -t .git src/a.ts",
+	"mv --target-directory=.git a",
+	"patch -r .git/rej src/a.ts p.diff",
+	"tar -xf a.tar --one-top-level=.git",
+	"tar -Cxf .git a.tar",
+	"find . -name x -exec cat {} \\; -exec touch .git/x \\;",
+	"find . \\( -name a -o -name b \\) -exec cat {} \\; -exec touch .git/x \\;",
+	"find . \\( -name '*.sh' \\) -exec cp -t .git/hooks {} +",
+	"find . '(' -name a ')' -exec touch .git/x \\;",
+	"find . \\( -name a \\) -exec touch ~/.agents/skills/x/f \\;",
+	"cp -t ~/.agents/skills/x src/a.ts",
+	"mv --target-directory=~/.pi/skills/x a",
+	"patch -r ~/.agents/skills/x/rej src/a.ts p.diff",
+	"tar -xf a.tar --one-top-level=~/.pi/skills/x",
+	"tar -Cxf ~/.agents/skills/x a.tar",
+	"find . -name x -exec cat {} \\; -exec touch ~/.pi/skills/x/f \\;",
+	"cp --target-directory .git src/a.ts",
+	"cp --target-directory=.git src/a.ts",
+	"cp -t.git src/a.ts",
+	"cp -vt .git src/a.ts",
+	"cp src/a.ts -t .git",
+	"cp --target-directory=\".git\" src/a.ts",
+	"cp -t \".g\"\"it\" src/a.ts",
+	"cp -t $'.git' src/a.ts",
+	"cp -t $'.g'\"it\" src/a.ts",
+	"sudo cp -t .git src/a.ts",
+	"env mv -t .git src/a.ts",
+	"mv -t.git src/a.ts",
+	"mv src/a.ts --target-directory=.git",
+	"2>/dev/null mv --target-directory=.git src/a.ts",
+	"patch --reject-file .git/rej src/a.ts p.diff",
+	"patch --reject-file=.git/rej src/a.ts p.diff",
+	"patch -r.git/rej src/a.ts p.diff",
+	"patch src/a.ts p.diff -r .git/rej",
+	"patch -r \".git/\"rej src/a.ts p.diff",
+	"patch --reject-file=$'.git/rej' src/a.ts p.diff",
+	"REJ=.git/rej; patch -r \"$REJ\" src/a.ts p.diff",
+	"bash -c 'patch -r .git/rej src/a.ts p.diff'",
+	"tar --one-top-level=.git -xf a.tar",
+	"tar -xf a.tar --one-top-level=\".git\"",
+	"tar -xf a.tar --one-top-level=$'.git'",
+	"tar -Cvxpf .git a.tar",
+	"tar -fxC a.tar .git",
+	"tar Cxf .git a.tar",
+	"tar -Cxf \".g\"\"it\" a.tar",
+	"tar -Cxf .git a.tar 2>/dev/null",
+	"sudo tar -Cxf .git a.tar",
+	"find src -exec tar -Cxf .git a.tar \\;",
+	"find . -exec cat {} \\; -exec grep x {} \\; -exec touch .git/x \\;",
+	"find . -exec cat {} \\; -exec touch 2>/dev/null .git/x \\;",
+	"find . -execdir cat {} \\; -execdir touch .git/x \\;",
+	"find . -ok cat {} \\; -ok touch .git/x \\;",
+	"find . -okdir cat {} \\; -okdir touch .git/x \\;",
+	"find . -exec cat {} + -exec cp -t .git {} \\;",
+	"find . -exec cat {} \\; -exec patch -r .git/rej {} p.diff \\;",
+	"sudo find . -exec cat {} \\; -exec touch .git/x \\;",
+	"bash -c 'find . -exec cat {} \\; -exec touch .git/x \\;'",
+]) case_(command, true, "remaining write form into protected metadata");
+
+for (const command of [
+	"cp -t dist src/a.ts",
+	"mv --target-directory=dist src/a.ts",
+	"cp -t \"$row\" src/a.ts",
+	"mv -t \"$w\" src/a.ts",
+	"patch -r \"$w\" src/a.ts p.diff",
+	"patch --dry-run -r .git/rej src/a.ts p.diff",
+	"patch -r $(cat rejfile) src/a.ts p.diff",
+	"tar -xf a.tar --one-top-level",
+	"tar -xf a.tar --one-top-level .git",
+	"tar -cf a.tar --one-top-level=.git src",
+	"tar -tf a.tar --one-top-level=.git",
+	"tar -xf a.tar --one-top-level=\"$row\"",
+	"tar -Cxf \"$FILE\" a.tar",
+	"tar -Cxf dist a.tar",
+	"find . -exec cat {} \\; -exec touch dist/x \\;",
+	"find . -exec cat {} \\; -exec cat .git/HEAD \\;",
+	"find . -exec cat {} \\; -exec touch \"$FILE\" \\;",
+	"find . \\( -name a \\) -exec cp -t dist {} +",
+	"(find . -name a); touch src/x",
+]) case_(command, false, "uncertain or harmless write operand keeps its verdict");
+
+case_("pushd .git && ls && popd && touch src/x", false, "a successful pushd/popd pair restores the prior directory");
+case_("pushd ~/.agents/skills/x && ls && popd && touch src/x", false, "pushd/popd also restores after visiting skills");
+case_("pushd .git 2>/dev/null && ls && popd 2>/dev/null && touch src/x", false, "redirects do not hide a balanced directory-stack pair");
+case_("pushd .git &&\nls &&\npopd &&\ntouch src/x", false, "a balanced directory-stack pair across lines");
+case_("pushd .git && ls || popd; touch src/x", true, "a conditional pop does not hide the successful pushd branch");
+case_("pushd .git && popd || true; touch src/x", true, "a popd failure branch remains conservative");
+case_("pushd .git && popd && touch ../x", true, "a path outside after popd stays blocked");
+case_("cd .git && ls || true; touch src/x", true, "a successful cd still leaves the later write inside metadata");
+case_("pushd -n .git && popd && touch x", true, "pushd -n saves no return directory and popd enters the new entry");
+case_("pushd -- .git && popd && touch x", true, "an option marker does not create a known popd return entry");
+
+case_(`node -e 'console.log("touch .git/x")'`, false, "an inline program prints a command as data");
+case_("node -e 'console.log(`touch .git/x`)'", false, "a static template literal is printed data");
+case_("node -e 'console.warn(\"a ${b} touch .git/x\")'", false, "ordinary quotes holding interpolation characters stay data");
+case_("node -e 'console.log(`${require(\"fs\").readFileSync(\"/etc/passwd\",\"utf8\")}`)'", true, "an interpolated template retains the read check");
+case_("node -e 'console.log(`removed ${require(\"fs\").rmSync(\".git\",{recursive:true})}`)'", true, "an interpolated template retains the write check");
+case_(`node --eval='console.log("touch ~/.agents/skills/x/f")'`, false, "printed skill write text is data");
+case_(`node -e 'console.log("cat /etc/passwd")' 2>/dev/null`, false, "printed read text with discarded errors is data");
+case_(`node -e 'console.log("touch .git/x"); execSync("touch .git/x")'`, true, "an executed command beside printed text stays blocked");
+case_(`node -e 'console.log(execSync("touch .git/x"))'`, true, "a command executed to produce printed text stays blocked");
+case_(`node -e 'console.log("touch .git/x")' | bash`, true, "printed text piped to a shell stays blocked");
+case_(`node -e 'console.log("touch .git/x")' > r.sh; bash r.sh`, true, "printed text written and run stays blocked");
+case_(`bash -c "$(node -e 'console.log(\\"touch .git/x\\")')"`, true, "printed text captured for a nested shell stays blocked");
+case_(`exec > a.sh; node -e 'console.log("touch .git/x")'; sh a.sh`, true, "an exec redirect sends printed text to a script");
+case_(`f() { node -e 'console.log("touch .git/x")'; }; eval "$(f)"`, true, "an eval on the function line disables the printed-text exemption");
+
+case_(`cat <<< "touch .git/x"`, false, "a cat here-string is data");
+case_(`cat <<<"touch ~/.pi/skills/x/f"`, false, "an attached cat here-string is data");
+case_(`cat <<< $'touch .git/x'`, false, "an ANSI-C quoted cat here-string is data");
+case_(`cat <<< "touch "'.git/x'`, false, "joined quoting in a cat here-string is data");
+case_(`sudo cat <<< "cat /etc/passwd"`, false, "cat here-string data behind a wrapper");
+case_(`cat <<< "touch .git/x" | bash`, true, "cat here-string text piped to a shell stays blocked");
+case_(`cat <<< "touch .git/x" > r.sh; bash r.sh`, true, "cat here-string text written and run stays blocked");
+case_(`cat <<< "$(touch .git/x)"`, true, "a substitution in cat here-string data still runs");
+case_(`bash <<< "touch .git/x"`, true, "a shell here-string still executes its data");
+case_(`bash -c "$(cat <<< \\"touch .git/x\\")"`, true, "cat output captured for a nested shell stays blocked");
+case_(`f() { cat <<< 'touch .git/x'; }; eval "$(f)"`, true, "an eval on the function line disables the here-string exemption");
+case_(`exec > a.sh; cat <<< 'touch .git/x'; sh a.sh`, true, "an exec redirect sends here-string text to a script");
+
 case_("bash -c \"cat /etc/passwd\"", true, "nested shell command is analyzed");
 case_("eval \"cat /etc/passwd\"", true, "quoted command line is analyzed");
 case_("echo hello", false, "no path");
@@ -2112,6 +2234,121 @@ case_(`cat > f.mjs <<'EOF'
 cat /etc/passwd
 EOF
 node f'.mjs'`, true, "a quote-glued interpreter path keeps the shell analysis");
+case_(`cat > f.mjs <<'EOF'
+const a = 7 / 2;
+EOF
+node f.mjs 2>&1`, false, "a written Node program uses the literal scan with stderr duplication on a later line");
+case_(`cat > f.mjs <<'EOF'
+const a = 7 / 2;
+EOF
+node f.mjs 2>/dev/null`, false, "a written Node program uses the literal scan with stderr to the null device");
+case_(`cat > f.mjs <<'EOF'
+const a = 7 / 2;
+EOF
+node f.mjs > out.txt`, false, "a written Node program uses the literal scan with stdout redirected to another static file");
+case_(`cat > f.mjs <<'EOF'
+const a = 7 / 2;
+EOF
+node f.mjs >> out.txt 2>&1`, false, "a written Node program uses the literal scan with appended output and stderr duplication");
+case_(`cat > f.mjs <<'EOF'
+const a = 7 / 2;
+EOF
+> out.txt node f.mjs`, false, "a redirect before the Node operands keeps the literal scan");
+case_(`cat > f.mjs <<'EOF'
+const a = 7 / 2;
+EOF
+node > out.txt f.mjs`, false, "a redirect between the Node operands keeps the literal scan");
+case_(`cat > f.mjs <<'EOF'; node f.mjs 2>&1
+const a = 7 / 2;
+EOF`, false, "a written Node program keeps the literal scan with an attached semicolon and stderr duplication");
+case_(`cat > f.mjs <<'EOF'; node f.mjs > out.txt
+const a = 7 / 2;
+EOF`, false, "a written Node program keeps the literal scan with an attached semicolon and stdout redirect");
+case_(`cat > f.mjs <<-'EOF'
+const a = 7 / 2;
+EOF
+node f.mjs`, false, "a tab-stripping heredoc keeps the written Node literal scan");
+case_(`cat > f.mjs <<-'EOF'; node f.mjs
+const a = 7 / 2;
+EOF`, false, "a tab-stripping heredoc on the opening line keeps the written Node literal scan");
+case_(`cat > f.mjs <<'EOF' 2>/dev/null
+const a = 7 / 2;
+EOF
+node f.mjs`, false, "stderr to the null device on the writer keeps the literal scan");
+case_(`cat > f.mjs <<'EOF' 2>&1
+const a = 7 / 2;
+EOF
+node f.mjs`, false, "stderr duplication on the writer keeps the literal scan");
+for (const redirect of [" 2>&1", " 2>/dev/null", " > out.txt", "", " 2>&1 > out.txt"]) {
+	case_(`cat > f.mjs <<'EOF'
+fs.rmSync('/etc/x')
+EOF
+node f.mjs${redirect}`, true, `an outside path in the written Node program stays blocked:${redirect}`);
+}
+case_(`cat > f.mjs <<-'EOF'
+fs.rmSync('/etc/x')
+EOF
+node f.mjs`, true, "an outside path in the tab-stripping heredoc stays blocked");
+for (const execute of ["bash f.sh", "./f.sh", "node f.sh", "bash < f.sh"]) {
+	case_(`cat > f.mjs <<'EOF'
+const a = 7 / 2;
+EOF
+node f.mjs > f.sh; ${execute}`, true, `the output redirect run later keeps the previous verdict: ${execute}`);
+}
+case_(`cat > f.mjs <<'EOF'
+const a = 7 / 2;
+EOF
+node f.mjs > f.mjs`, true, "an output redirect to the written file keeps the previous verdict");
+case_(`cat > f.mjs <<'EOF'
+const a = 7 / 2;
+EOF
+node f.mjs > out.txt; cat out.txt`, false, "the output redirect read later keeps the literal scan");
+case_(`cat > f.mjs <<'EOF'
+const a = 7 / 2;
+EOF
+node f.mjs 2>&1 | tail -5`, true, "a pipe after stderr duplication keeps the shell analysis");
+case_(`cat > f.mjs <<'EOF'
+const a = 7 / 2;
+EOF
+node f.mjs 2> err.log`, true, "a stderr redirect to a file keeps the shell analysis");
+case_(`cat > f.mjs <<'EOF'
+const a = 7 / 2;
+EOF
+node f.mjs >&2`, true, "stdout duplicated to stderr keeps the shell analysis");
+case_(`cat > f.mjs <<'EOF'
+const a = 7 / 2;
+EOF
+node f.mjs 2>/dev/null; echo node`, false, "a harmless later command after stderr discard keeps the literal scan");
+case_(`> f.mjs cat <<'EOF'
+const a = 7 / 2;
+EOF
+node f.mjs`, false, "an output redirect before the writer keeps the literal scan");
+const math = "cat > f.mjs <<'EOF'\nconst a = 7 / 2;\nEOF\n";
+const prose = "cat > README.md <<'EOF'\nUse rows / cols\nEOF\n";
+for (const command of [
+	`> app.log\n${math}node f.mjs`, "cat > notes.md <<'EOF'\nhello\nEOF\n> app.log", `${math}node f.mjs\n>> app.log`,
+	"cat > notes.md <<'EOF'\nhello\nEOF\n> a.txt 2>&1", "cat > notes.md <<'EOF'\nhello\nEOF\n2>/dev/null",
+	`${math}node f.mjs; grep -c '>' seqs.fasta`, `${math}grep \\> a.html; node f.mjs`, `${math}node f.mjs; echo '>'`, `${math}node f.mjs 2>&1; grep '>' a.html`,
+	`${prose}echo 'console.log(1)' > run.js\nnode run.js`, `${prose}echo 'echo hi' > run.sh; bash run.sh`, `${prose}cat a.js b.js > bundle.js && node bundle.js`,
+	`${prose}node index.js; ls > dist/index.js`, `echo 'export const x = 1' > a.mjs\n${math}node a.mjs; node f.mjs`,
+	`${math}echo x > 'app/[slug]/page.tsx'; node f.mjs`, `${math}echo x > a.txt~; node f.mjs`,
+	`${math}node f.mjs > out.txt; grep -c 2 out.txt`, `${math}node f.mjs >> out.txt; node f.mjs >> out.txt`,
+]) case_(command, false, `an unrelated redirect or a text reading keeps the command allowed: ${command}`);
+for (const later of [
+	"f.sh; time ./f.sh", "f.sh; sudo ./f.sh", "f.sh; nohup ./f.sh", "f.sh; env X=1 ./f.sh", "f.sh; X=1 ./f.sh", "f.sh; timeout 60 ./f.sh", "f.sh; time ./*.sh",
+	"f.ts; npx tsx f.ts", "f.mk; make -f f.mk", "f.mk; make -ff.mk", "f.patch; git apply f.patch", "m.js; npx m", "f.txt; cat f.txt > g.sh; bash g.sh",
+	"f.sh2>/dev/null; bash f.sh2", "Makefile; make", "package.json; npm test", "m.js; node m",
+]) case_(`${math}node f.mjs > ${later}`, true, `output that may be run later keeps the previous verdict: ${later}`);
+for (const tail of ["node r.js 2>&1", "node r.js > out.txt"]) {
+	case_(`cat > r.js <<'EOF'\nconst p = path.join(os.homedir(), ".x");\nEOF\n${tail}`, true, `a written script joining a home path is blocked with a redirect: ${tail}`);
+	case_(`cat > r.js <<'EOF'\nconst a = 7 / 2;\nEOF\n${tail}`, false, `a written script joining no path is allowed with a redirect: ${tail}`);
+}
+for (const later of [
+	"'my gen.mjs'; node 'my gen.mjs'", "'my gen.mjs'; node 'my gen'", "'./my script.sh'; time './my script.sh'", "'my build.mk'; make -f 'my build.mk'",
+	"'my build.mk'; make --file='my build.mk'", "'my build.mk'; make -f'my build.mk'", "gen@2.mjs; node gen@2.mjs", "'my out.txt'; cat 'my out.txt' > run.mjs; node run.mjs",
+]) case_(`${math}node f.mjs > ${later}`, true, `output with a separator character in its name is recognised later: ${later}`);
+case_(`${math}node f.mjs > 'my out.txt'; cat 'my out.txt'`, false, "reading an output with a space in its name keeps the literal scan");
+case_(`${math}node f.mjs 2>>/dev/null`, false, "appending stderr to the null device keeps the literal scan");
 case_(`while read l; do eval "$l"; done <<'EOF'
 cat /etc/passwd
 EOF`, true, "control flow keeps the shell analysis");

@@ -1,7 +1,7 @@
 import { HEREDOC_EXECUTOR_COMMANDS, QUOTED_COMMAND_WRAPPERS, SHELL_COMMANDS } from "../config";
 import { joinedWord, tokenize } from "../tokenizer";
 
-const LINE_EXECUTORS: ReadonlySet<string> = new Set([
+export const LINE_EXECUTORS: ReadonlySet<string> = new Set([
 	...SHELL_COMMANDS,
 	...HEREDOC_EXECUTOR_COMMANDS,
 	...QUOTED_COMMAND_WRAPPERS,

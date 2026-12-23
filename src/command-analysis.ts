@@ -699,6 +699,9 @@ interface PlainDataHeredoc {
 
 const SIMPLE_SEPARATORS: ReadonlySet<string> = new Set([";", "&&", "||"]);
 const ECHO_LIKE_COMMANDS: ReadonlySet<string> = new Set(["echo", "printf", "grep", "rg"]);
+const TEXT_READER_COMMANDS: ReadonlySet<string> = new Set(["cat", "head", "tail", "grep", "egrep", "fgrep", "rg", "wc", "ls", "diff", "stat", "file", "echo", "printf", "cut"]);
+const IMPLICITLY_RUN_FILES: ReadonlySet<string> = new Set(["makefile", "gnumakefile", "justfile", "package.json"]);
+const WORD_SPLITTERS = /[\s;&|<>()'"`=:,@]+/;
 const DATA_EXTENSIONS: ReadonlySet<string> = new Set([".md", ".txt", ".json", ".yml", ".yaml", ".toml", ".csv", ".html", ".css"]);
 const NODE_EXTENSIONS: ReadonlySet<string> = new Set([".js", ".mjs", ".cjs", ".ts"]);
 const REJECTED_SIMPLE_TOKENS: ReadonlySet<string> = new Set([
@@ -707,9 +710,18 @@ const REJECTED_SIMPLE_TOKENS: ReadonlySet<string> = new Set([
 	"eval", "source", ".", "exec", "alias", "cd", "mv", "cp", "ln", "chmod",
 ]);
 
+interface DataToken {
+	token: string;
+	index: number;
+}
+
 function plainDataHeredoc(tokens: readonly string[], body: string, expands: boolean): PlainDataHeredoc | null {
 	if (expands && /[$`\\]/.test(body)) return null;
 	if (tokens.filter((token) => token === "<<").length !== 1) return null;
+	return strictDataHeredoc(tokens) ?? redirectedDataHeredoc(tokens);
+}
+
+function strictDataHeredoc(tokens: readonly string[]): PlainDataHeredoc | null {
 	if (tokens.some((token, index) => REJECTED_SIMPLE_TOKENS.has(token) || /[$`\\]/.test(token) || isGluedToPrevious(tokens, index))) return null;
 	const commands = simpleCommandList(tokens);
 	if (commands === null) return null;
@@ -717,7 +729,47 @@ function plainDataHeredoc(tokens: readonly string[], body: string, expands: bool
 	if (receiverIndex < 0) return null;
 	const writtenFile = dataReceiverFile(commands[receiverIndex]!);
 	if (writtenFile === null) return null;
+	return dataHeredocUse(commands, receiverIndex, writtenFile);
+}
 
+function redirectedDataHeredoc(tokens: readonly string[]): PlainDataHeredoc | null {
+	const rawCommands = indexedSimpleCommandList(tokens);
+	if (rawCommands === null) return null;
+	const receiverIndex = rawCommands.findIndex((command) => command.some((entry) => entry.token === "<<"));
+	if (receiverIndex < 0) return null;
+	const cores: DataToken[][] = [];
+	const captured: { path: string; commandIndex: number }[] = [];
+	for (let index = 0; index < rawCommands.length; index++) {
+		const unmuted = stripStderrRedirects(rawCommands[index]!, tokens);
+		if (unmuted === null) return null;
+		const ordered = index === receiverIndex ? moveLeadingRedirects(unmuted, tokens) : unmuted;
+		const takesOutput = index === receiverIndex
+			? ordered[0]?.token === "tee"
+			: unmuted.some((entry) => HEREDOC_EXECUTOR_COMMANDS.has(systemPathCommandName(entry.token) ?? entry.token));
+		if (!takesOutput) {
+			cores.push(ordered);
+			continue;
+		}
+		const split = splitOutputRedirects(ordered, tokens);
+		if (split === null) return null;
+		cores.push(split.core);
+		for (const path of split.outputs) {
+			if (path !== "/dev/null") captured.push({ path, commandIndex: index });
+		}
+	}
+	const rejected = cores.some((core) => core.some((entry) => REJECTED_SIMPLE_TOKENS.has(entry.token)
+		|| /[$`\\]/.test(entry.token)
+		|| (isGluedToPrevious(tokens, entry.index) && !isHeredocDashDelimiter(tokens, entry.index))));
+	if (rejected) return null;
+	const commands = cores.map((core) => core.map((entry) => entry.token));
+	const writtenFile = dataReceiverFile(commands[receiverIndex]!);
+	if (writtenFile === null) return null;
+	if (captured.some((output) => samePath(output.path, writtenFile) || IMPLICITLY_RUN_FILES.has(basename(output.path).toLowerCase()))) return null;
+	if (captured.some((output) => usedLater(cores.slice(output.commandIndex + 1), tokens, output.path))) return null;
+	return dataHeredocUse(commands, receiverIndex, writtenFile);
+}
+
+function dataHeredocUse(commands: readonly string[][], receiverIndex: number, writtenFile: string): PlainDataHeredoc | null {
 	const extension = extname(writtenFile);
 	const matchingKind = extension === ".py" ? "python" : NODE_EXTENSIONS.has(extension) ? "node" : null;
 	const executorKinds: string[] = [];
@@ -765,17 +817,102 @@ function plainDataHeredoc(tokens: readonly string[], body: string, expands: bool
 }
 
 function simpleCommandList(tokens: readonly string[]): string[][] | null {
-	const commands: string[][] = [[]];
-	for (const token of tokens) {
+	return indexedSimpleCommandList(tokens)?.map((command) => command.map((entry) => entry.token)) ?? null;
+}
+
+function indexedSimpleCommandList(tokens: readonly string[]): DataToken[][] | null {
+	const commands: DataToken[][] = [[]];
+	for (let index = 0; index < tokens.length; index++) {
+		const token = tokens[index]!;
 		if (SIMPLE_SEPARATORS.has(token)) {
 			if (commands.at(-1)!.length === 0) return null;
 			commands.push([]);
 		} else {
-			commands.at(-1)!.push(token);
+			commands.at(-1)!.push({ token, index });
 		}
 	}
 	if (commands.at(-1)!.length === 0) commands.pop();
 	return commands.length > 0 && commands.every((command) => command.length > 0) ? commands : null;
+}
+
+function isHeredocDashDelimiter(tokens: readonly string[], index: number): boolean {
+	return tokens[index - 1] === "-" && tokens[index - 2] === "<<";
+}
+
+function isRedirectOperator(tokens: readonly string[], entry: DataToken | undefined, operators: readonly string[]): boolean {
+	return entry !== undefined && operators.includes(entry.token) && !isEscapedOrQuotedOperator(tokens, entry.index);
+}
+
+function startsShellWord(tokens: readonly string[], index: number): boolean {
+	const source = tokenSource(tokens);
+	const start = source?.starts[index];
+	return source !== undefined && start !== undefined && (start === 0 || /[\s;&|]/.test(source.text[start - 1]!));
+}
+
+function stripStderrRedirects(entries: readonly DataToken[], tokens: readonly string[]): DataToken[] | null {
+	const kept: DataToken[] = [];
+	for (let index = 0; index < entries.length; index++) {
+		const entry = entries[index]!;
+		if (!isRedirectOperator(tokens, entry, ["2>", "2>>"])) {
+			kept.push(entry);
+			continue;
+		}
+		if (!startsShellWord(tokens, entry.index)) return null;
+		const target = entries[index + 1];
+		if (target?.token === "/dev/null") {
+			index += 1;
+		} else if (entry.token === "2>" && isRedirectOperator(tokens, target, [">"]) && entries[index + 2]?.token === "/dev/null") {
+			index += 2;
+		} else if (entry.token === "2>" && isRedirectOperator(tokens, target, ["&"]) && entries[index + 2]?.token === "1") {
+			index += 2;
+		} else {
+			return null;
+		}
+	}
+	return kept;
+}
+
+function splitOutputRedirects(entries: readonly DataToken[], tokens: readonly string[]): { core: DataToken[]; outputs: string[] } | null {
+	const core: DataToken[] = [];
+	const outputs: string[] = [];
+	for (let index = 0; index < entries.length; index++) {
+		const entry = entries[index]!;
+		if (!isRedirectOperator(tokens, entry, [">", ">>"])) {
+			core.push(entry);
+			continue;
+		}
+		const path = staticPath(entries[index + 1]?.token);
+		if (path === null) return null;
+		outputs.push(path);
+		index += 1;
+	}
+	return { core, outputs };
+}
+
+function moveLeadingRedirects(entries: readonly DataToken[], tokens: readonly string[]): DataToken[] {
+	let start = 0;
+	while (isRedirectOperator(tokens, entries[start], [">", ">>"])) start += 2;
+	return [...entries.slice(start), ...entries.slice(0, start)];
+}
+
+function usedLater(commands: readonly DataToken[][], tokens: readonly string[], output: string): boolean {
+	const name = basename(output).toLowerCase();
+	const extension = extname(name);
+	const names = new Set(NODE_EXTENSIONS.has(extension) ? [name, name.slice(0, -extension.length)] : [name]);
+	const mayName = (word: string) => {
+		if (/[*?[{]/.test(word)) return true;
+		const lower = word.toLowerCase();
+		if (WORD_SPLITTERS.test(name) && lower.includes(name)) return true;
+		const values = [lower, lower.slice(lower.indexOf("=") + 1), ...(/^-[a-z]/.test(lower) ? [lower.slice(2)] : [])];
+		return [...values, ...lower.split(WORD_SPLITTERS)].some((value) => names.has(basename(value)));
+	};
+	return commands.some((command) => {
+		const mentioned = command.some((entry, index) => !isRedirectOperator(tokens, command[index - 1], [">", ">>"]) && mayName(entry.token));
+		if (!mentioned) return false;
+		return !TEXT_READER_COMMANDS.has(command[0]!.token)
+			|| command.some((entry) => entry.token.startsWith("--pre"))
+			|| command.some((entry, index) => isRedirectOperator(tokens, entry, [">", ">>"]) && command[index + 1]?.token !== "/dev/null");
+	});
 }
 
 function staticPath(token: string | undefined): string | null {
