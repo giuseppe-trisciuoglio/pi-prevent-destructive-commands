@@ -4,7 +4,7 @@
  */
 
 import { SHELL_OPERATORS } from "../config";
-import { isAttachedValue, isEscapedOrQuotedOperator, isGluedToPrevious, tokenSource } from "../tokenizer";
+import { isAttachedValue, isEscapedOrQuotedOperator, isGluedToPrevious, joinedWord, tokenSource } from "../tokenizer";
 import { scanShellWords, type ShellScan } from "./shell-words";
 
 const REDIRECTIONS: ReadonlySet<string> = new Set([">", "<", ">>", "<<", "2>", "2>>"]);
@@ -142,6 +142,172 @@ export function matchLongestSubcommand(parts: string[], table: ReadonlySet<strin
 		if (table.has(sub)) return sub;
 	}
 	return null;
+}
+
+function shellWordsScan(tokens: readonly string[]) {
+	const source = tokenSource(tokens);
+	if (source === undefined) return null;
+	let scan = scannedShellWords.get(source);
+	if (scan === undefined) {
+		scan = scanShellWords(source.text);
+		scannedShellWords.set(source, scan);
+	}
+	return scan === null ? null : { source, scan };
+}
+
+function shellWordEnd(tokens: readonly string[], index: number, end: number): number {
+	const source = tokenSource(tokens);
+	const start = source?.starts[index];
+	if (source !== undefined && start !== undefined) {
+		let scan = scannedShellWords.get(source);
+		if (scan === undefined) {
+			scan = scanShellWords(source.text);
+			scannedShellWords.set(source, scan);
+		}
+		if (scan !== null) {
+			const wordIndex = scan.wordIndexByCharacter[start];
+			if (wordIndex !== -1) {
+				const wordEnd = scan.words[wordIndex]!.end;
+				let next = index + 1;
+				while (next < end && source.starts[next] !== undefined && source.starts[next]! < wordEnd) next++;
+				return next;
+			}
+		}
+	}
+	return Math.min(joinedWord(tokens, index).end, end);
+}
+
+function isBoundaryToken(tokens: readonly string[], index: number, end: number): boolean {
+	if (index >= end) return true;
+	const token = tokens[index]!;
+	return SHELL_OPERATORS.has(token) && !isEscapedOrQuotedOperator(tokens, index);
+}
+
+export interface SubcommandCandidate {
+	start: number;
+	firstEnd: number;
+	parts: string[];
+}
+
+function skipOptionsForValue(
+	tokens: readonly string[],
+	valueStart: number,
+	end: number,
+	valueOptions: ReadonlySet<string>,
+	shortValueLetters: string,
+): number {
+	const scanned = shellWordsScan(tokens);
+	let j = valueStart;
+	while (j < end) {
+		const token = tokens[j]!;
+		if (REDIRECTIONS.has(token) && !isEscapedOrQuotedOperator(tokens, j)) {
+			j = Math.min(skipRedirectionTarget(tokens, j + 1), end);
+			continue;
+		}
+		if (SHELL_OPERATORS.has(token) && !isEscapedOrQuotedOperator(tokens, j)) {
+			break;
+		}
+		const wordEnd = shellWordEnd(tokens, j, end);
+		const word = tokens.slice(j, wordEnd).join("");
+		if (word !== "--" && word.startsWith("-") && word !== "-") {
+			if (valueOptions.has(word) || (!word.startsWith("--") && /^-[A-Za-z][^=-]*$/.test(word) && word.length === 2 && shortValueLetters.includes(word[1]!))) {
+				j = wordEnd;
+				continue;
+			}
+			if (word.includes("=")) {
+				j = wordEnd;
+				continue;
+			}
+			const following = Math.min(wordEnd, end);
+			if (scanned !== null) {
+				const followingStart = scanned.source.starts[following];
+				if (followingStart !== undefined && scanned.scan.wordIndexByCharacter[followingStart] === -1) {
+					j = Math.min(skipRedirectionTarget(tokens, following), end);
+					continue;
+				}
+			}
+			return following;
+		}
+		return Math.min(wordEnd, end);
+	}
+	return j;
+}
+
+export function candidateSubcommandParts(
+	tokens: readonly string[],
+	start: number,
+	end: number,
+	max: number,
+	valueOptions: ReadonlySet<string>,
+	shortValueLetters = "",
+): SubcommandCandidate[] {
+	const starts = new Set<number>();
+	const pending: number[] = [start];
+	const seen = new Set<number>();
+	while (pending.length > 0) {
+		let j = pending.pop()!;
+		if (seen.has(j)) continue;
+		seen.add(j);
+		while (j < end) {
+			const token = tokens[j]!;
+			if (REDIRECTIONS.has(token) && !isEscapedOrQuotedOperator(tokens, j)) {
+				j = Math.min(skipRedirectionTarget(tokens, j + 1), end);
+				continue;
+			}
+			if (SHELL_OPERATORS.has(token) && !isEscapedOrQuotedOperator(tokens, j)) break;
+			const wordEnd = shellWordEnd(tokens, j, end);
+			const word = tokens.slice(j, wordEnd).join("");
+			if (word === "--") {
+				starts.add(Math.min(wordEnd, end));
+				break;
+			}
+			if (word.startsWith("-") && word !== "-") {
+				if (word.includes("=")) {
+					j = wordEnd;
+					continue;
+				}
+				const shortLetter = !word.startsWith("--") && /^-[A-Za-z]/.test(word) ? word[1]! : "";
+				const knownShort = shortLetter !== "" && shortValueLetters.includes(shortLetter);
+				if (valueOptions.has(word) || (knownShort && word.length === 2)) {
+					j = isBoundaryToken(tokens, wordEnd, end) ? wordEnd : skipOptionsForValue(tokens, wordEnd, end, valueOptions, shortValueLetters);
+					continue;
+				}
+				if (knownShort && word.length > 2) {
+					j = wordEnd;
+					continue;
+				}
+				pending.push(wordEnd);
+				pending.push(isBoundaryToken(tokens, wordEnd, end) ? wordEnd : skipOptionsForValue(tokens, wordEnd, end, valueOptions, shortValueLetters));
+				break;
+			}
+			starts.add(j);
+			break;
+		}
+	}
+	const candidates: SubcommandCandidate[] = [];
+	for (const candidateStart of starts) {
+		const parts: string[] = [];
+		let firstEnd = candidateStart;
+		let j = candidateStart;
+		while (j < end && parts.length < max) {
+			const token = tokens[j]!;
+			if (REDIRECTIONS.has(token) && !isEscapedOrQuotedOperator(tokens, j)) {
+				j = Math.min(skipRedirectionTarget(tokens, j + 1), end);
+				continue;
+			}
+			if (SHELL_OPERATORS.has(token) && !isEscapedOrQuotedOperator(tokens, j)) break;
+			const wordEnd = shellWordEnd(tokens, j, end);
+			const word = tokens.slice(j, wordEnd).join("");
+			if (word.startsWith("-")) break;
+			if (parts.length === 0 && isBoundaryToken(tokens, j, end) && tokens[j] === "--") break;
+			if (parts.length === 0 && SHELL_OPERATORS.has(token)) break;
+			parts.push(word);
+			if (parts.length === 1) firstEnd = wordEnd;
+			j = wordEnd;
+		}
+		candidates.push({ start: candidateStart, firstEnd, parts });
+	}
+	return candidates;
 }
 
 /** True for global options (`-f`, `--registry`) and cargo `+toolchain` selectors. */
